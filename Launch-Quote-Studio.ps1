@@ -18,6 +18,7 @@ if ($Server) {
         '/favicon.ico' = 'assets/icon.svg'
         '/assets/icon.svg' = 'assets/icon.svg'
         '/assets/la-casa-logo.png' = 'assets/la-casa-logo.png'
+        '/assets/html2pdf.bundle.min.js' = 'assets/html2pdf.bundle.min.js'
     }
     $contentTypes = @{
         '.html' = 'text/html; charset=utf-8'
@@ -76,6 +77,7 @@ if ($Server) {
             $headers = $ascii.GetBytes(
                 "HTTP/1.1 $statusCode $reason`r`nContent-Length: $($body.Length)`r`n" +
                 "Content-Type: $contentType`r`nConnection: close`r`n" +
+                "Cache-Control: no-store`r`n" +
                 "X-Content-Type-Options: nosniff`r`n" +
                 "Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; form-action 'self' https://accounts.google.com; manifest-src 'self'; worker-src 'self'`r`n" +
                 "Referrer-Policy: no-referrer`r`nServer: LaCasaQuoteStudio/1.0`r`n`r`n"

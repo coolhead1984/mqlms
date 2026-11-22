@@ -1,4 +1,4 @@
-const CACHE_NAME = 'la-casa-quote-studio-v7';
+const CACHE_NAME = 'la-casa-quote-studio-v25';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -6,7 +6,8 @@ const APP_SHELL = [
   '/app.js',
   '/manifest.json',
   '/assets/icon.svg',
-  '/assets/la-casa-logo.png'
+  '/assets/la-casa-logo.png',
+  '/assets/html2pdf.bundle.min.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -28,6 +29,23 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(request).then((response) => {
+        if (!response.ok) throw new Error(`App resource returned ${response.status}`);
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        return response;
+      }).catch(async () => {
+        const cached = await caches.match(request);
+        if (cached) return cached;
+        if (request.mode === 'navigate') return caches.match('/index.html');
+        throw new Error('The app resource is unavailable.');
+      })
+    );
+    return;
+  }
   event.respondWith(
     caches.match(request).then((cached) => cached || fetch(request).then((response) => {
       if (new URL(request.url).origin !== self.location.origin || !response.ok) return response;
