@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="Private quotation and lead management with history stored in Google Drive.">
+  <meta name="description" content="Private quotation, invoice, lead and project management with history stored in Google Drive.">
   <title>La Casa | Quote Studio</title>
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.json">
@@ -22,17 +22,29 @@
       <nav class="navigation" aria-label="Main navigation">
         <button class="nav-link" type="button" data-nav="dashboard">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg>
-          <span>Overview</span>
+          <span>Dashboard</span>
         </button>
-        <button class="nav-link" type="button" data-nav="quotes">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l5 5v12a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v6h6M9 14h7M9 17h7"/></svg>
-          <span>Quotations</span>
-          <span class="nav-count" id="quoteCount">0</span>
-        </button>
+        <div class="sales-navigation" id="salesNavigation">
+          <button class="nav-link" type="button" data-nav="quotes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l5 5v12a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v6h6M9 14h7M9 17h7"/></svg>
+            <span>Quotations</span>
+            <span class="nav-count" id="quoteCount">0</span>
+          </button>
+          <button class="nav-link" type="button" data-nav="invoices">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>
+            <span>Invoices</span>
+            <span class="nav-count" id="invoiceCount">0</span>
+          </button>
+        </div>
         <button class="nav-link" type="button" data-nav="leads">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1zM16 5.5a3 3 0 0 1 0 5.8M17 14a4.5 4.5 0 0 1 3.5 4.4v.6h-3"/></svg>
           <span>Leads</span>
           <span class="nav-count" id="leadCount">0</span>
+        </button>
+        <button class="nav-link" type="button" data-nav="projects">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6M7 16h3"/></svg>
+          <span>Projects</span>
+          <span class="nav-count" id="projectCount">0</span>
         </button>
         <button class="nav-link" type="button" data-nav="catalog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h7v6H4zM14 14h6v6h-6z"/><path d="M9 7h.01M16 17h.01"/></svg>
@@ -46,8 +58,8 @@
 
       <div class="sidebar-footer">
         <span class="privacy-indicator"><span></span>GOOGLE DRIVE HISTORY</span>
-        <p>Your quotation and lead history is stored in your Google Drive account.</p>
-        <span class="sidebar-version">Quote Studio <span>·</span> v1.0</span>
+        <p>Your quotation, invoice, lead and project history is stored in your Google Drive account.</p>
+        <span class="sidebar-version">Quote Studio <span>·</span> v2.0</span>
       </div>
     </aside>
 

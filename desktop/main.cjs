@@ -56,6 +56,20 @@ function sendText(response, statusCode, message) {
   response.end(message);
 }
 
+function isGoogleDriveFolderUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:'
+      && url.hostname === 'drive.google.com'
+      && !url.port
+      && !url.username
+      && !url.password
+      && /^\/drive\/(?:u\/\d+\/)?folders\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function serve(request, response) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     response.setHeader('Allow', 'GET, HEAD');
@@ -132,10 +146,22 @@ function createWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
-      const origin = new URL(url).origin;
-      return origin === APP_ORIGIN || origin === 'https://accounts.google.com'
-        ? { action: 'allow' }
-        : { action: 'deny' };
+      const target = new URL(url);
+      if (target.origin === APP_ORIGIN || target.origin === 'https://accounts.google.com') {
+        return { action: 'allow' };
+      }
+      if (isGoogleDriveFolderUrl(target.href)) {
+        void shell.openExternal(target.href).catch((error) => {
+          console.error('Could not open the Google Drive folder:', error);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            dialog.showErrorBox(
+              'Could not open the Google Drive folder',
+              'Check that a default browser is available, then try again.'
+            );
+          }
+        });
+      }
+      return { action: 'deny' };
     } catch {
       return { action: 'deny' };
     }
@@ -164,6 +190,9 @@ function createWindow() {
 }
 
 function makePdfFileName(details) {
+  const documentType = details?.documentType === 'Project payment statement'
+    ? 'Project payment statement'
+    : details?.documentType === 'Invoice' ? 'Invoice' : 'Quote';
   const quoteNumber = typeof details?.number === 'string' ? details.number : '';
   const clientName = typeof details?.clientName === 'string' ? details.clientName : '';
   const safePart = (value) => value
@@ -171,7 +200,7 @@ function makePdfFileName(details) {
     .replace(/[. ]+$/g, '')
     .trim()
     .slice(0, 80);
-  const name = ['Quote', safePart(quoteNumber), safePart(clientName)].filter(Boolean).join(' - ');
+  const name = [documentType, safePart(quoteNumber), safePart(clientName)].filter(Boolean).join(' - ');
   return `${name || 'Quote'}.pdf`;
 }
 
@@ -247,10 +276,10 @@ async function loadGoogleRefreshToken(clientId) {
     throw error;
   }
 
-  if (saved.version !== 1 || typeof saved.clientId !== 'string' || typeof saved.encryptedRefreshToken !== 'string') {
+  if (saved.version !== 1 || typeof saved.clientId !== 'string') {
     throw new Error('Saved Google Drive authorization is invalid. Use Connect Google Drive to authorize again.');
   }
-  if (saved.clientId !== clientId) return null;
+  if (saved.clientId !== clientId || typeof saved.encryptedRefreshToken !== 'string') return null;
 
   try {
     return safeStorage.decryptString(Buffer.from(saved.encryptedRefreshToken, 'base64'));
@@ -259,16 +288,69 @@ async function loadGoogleRefreshToken(clientId) {
   }
 }
 
+async function loadGoogleClientSecret(clientId) {
+  let saved;
+  try {
+    saved = JSON.parse(await fs.promises.readFile(googleDriveAuthFile(), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    if (error instanceof SyntaxError) {
+      throw new Error('Saved Google Drive authorization is unreadable. Connect again to authorize your account.');
+    }
+    throw error;
+  }
+  if (saved.version !== 1 || saved.clientId !== clientId || typeof saved.encryptedClientSecret !== 'string') return '';
+
+  try {
+    return safeStorage.decryptString(Buffer.from(saved.encryptedClientSecret, 'base64'));
+  } catch {
+    throw new Error('Saved Google OAuth client secret could not be decrypted. Enter it again to reconnect.');
+  }
+}
+
+async function saveGoogleClientSecret(clientId, clientSecret) {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure credential storage is unavailable on this computer. The OAuth client secret was not saved.');
+  }
+
+  let saved = { version: 1, clientId };
+  try {
+    const existing = JSON.parse(await fs.promises.readFile(googleDriveAuthFile(), 'utf8'));
+    if (existing.version === 1 && existing.clientId === clientId) saved = existing;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
+
+  saved.encryptedClientSecret = safeStorage.encryptString(clientSecret).toString('base64');
+  const authFile = googleDriveAuthFile();
+  await fs.promises.mkdir(path.dirname(authFile), { recursive: true });
+  await fs.promises.writeFile(authFile, JSON.stringify(saved), { encoding: 'utf8', mode: 0o600 });
+}
+
 async function saveGoogleRefreshToken(clientId, refreshToken) {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('Secure credential storage is unavailable on this computer. Google Drive authorization was not saved.');
   }
   const encryptedRefreshToken = safeStorage.encryptString(refreshToken).toString('base64');
   const authFile = googleDriveAuthFile();
+  let encryptedClientSecret = '';
+  try {
+    const saved = JSON.parse(await fs.promises.readFile(authFile, 'utf8'));
+    if (saved.version === 1 && saved.clientId === clientId && typeof saved.encryptedClientSecret === 'string') {
+      encryptedClientSecret = saved.encryptedClientSecret;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+  }
   await fs.promises.mkdir(path.dirname(authFile), { recursive: true });
   await fs.promises.writeFile(
     authFile,
-    JSON.stringify({ version: 1, clientId, encryptedRefreshToken }),
+    JSON.stringify({
+      version: 1,
+      clientId,
+      ...(encryptedClientSecret ? { encryptedClientSecret } : {}),
+      encryptedRefreshToken
+    }),
     { encoding: 'utf8', mode: 0o600 }
   );
 }
@@ -296,14 +378,18 @@ async function requestGoogleOAuthToken(parameters) {
     throw new Error(`Google OAuth returned an invalid response (${response.status}).`);
   }
   if (!response.ok) {
-    const error = new Error(`Google OAuth token request failed: ${result.error_description || result.error || response.statusText}`);
+    const detail = result.error_description || result.error || response.statusText;
+    const message = /client_secret.{0,30}missing/i.test(detail)
+      ? 'Google requires a client secret for this OAuth client. Enter its OAuth client secret in Quote Studio to connect; it will be encrypted on this computer.'
+      : `Google OAuth token request failed: ${detail}`;
+    const error = new Error(message);
     error.oauthError = result.error;
     throw error;
   }
   return result;
 }
 
-async function authorizeGoogleDrive(clientId) {
+async function authorizeGoogleDrive(clientId, clientSecret) {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('Secure credential storage is unavailable on this computer. Google Drive authorization cannot be saved.');
   }
@@ -399,7 +485,8 @@ async function authorizeGoogleDrive(clientId) {
       code,
       code_verifier: codeVerifier,
       grant_type: 'authorization_code',
-      redirect_uri: redirectUri
+      redirect_uri: redirectUri,
+      ...(clientSecret ? { client_secret: clientSecret } : {})
     });
     if (!tokens.access_token || !tokens.refresh_token) {
       throw new Error('Google did not return the access and refresh tokens required for secure auto-connect.');
@@ -414,11 +501,17 @@ async function authorizeGoogleDrive(clientId) {
   }
 }
 
-async function getGoogleDriveAccessToken(clientId, { forceAccountChooser, allowInteractive }) {
+async function getGoogleDriveAccessToken(clientId, { forceAccountChooser, allowInteractive, clientSecret }) {
   if (!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId)) {
     throw new Error('The Google OAuth Desktop Client ID format is invalid. It should end in .apps.googleusercontent.com.');
   }
-  if (forceAccountChooser) return authorizeGoogleDrive(clientId);
+  if (typeof clientSecret === 'string' && clientSecret.trim()) {
+    await saveGoogleClientSecret(clientId, clientSecret.trim());
+  }
+  const savedClientSecret = typeof clientSecret === 'string' && clientSecret.trim()
+    ? clientSecret.trim()
+    : await loadGoogleClientSecret(clientId);
+  if (forceAccountChooser) return authorizeGoogleDrive(clientId, savedClientSecret);
 
   const refreshToken = await loadGoogleRefreshToken(clientId);
   if (refreshToken) {
@@ -426,7 +519,8 @@ async function getGoogleDriveAccessToken(clientId, { forceAccountChooser, allowI
       const tokens = await requestGoogleOAuthToken({
         client_id: clientId,
         refresh_token: refreshToken,
-        grant_type: 'refresh_token'
+        grant_type: 'refresh_token',
+        ...(savedClientSecret ? { client_secret: savedClientSecret } : {})
       });
       if (!tokens.access_token) throw new Error('Google did not return an access token while refreshing Drive access.');
       return tokens;
@@ -439,7 +533,7 @@ async function getGoogleDriveAccessToken(clientId, { forceAccountChooser, allowI
   }
 
   if (!allowInteractive) return null;
-  return authorizeGoogleDrive(clientId);
+  return authorizeGoogleDrive(clientId, savedClientSecret);
 }
 
 ipcMain.handle('quote-studio:drive-access-token', async (event, clientId, options = {}) => {
@@ -459,10 +553,15 @@ ipcMain.handle('quote-studio:drive-access-token', async (event, clientId, option
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new Error('Google Drive authorization options are invalid.');
   }
+  if (options.clientSecret !== undefined
+    && (typeof options.clientSecret !== 'string' || options.clientSecret.length > 1024)) {
+    throw new Error('The Google OAuth client secret is invalid.');
+  }
 
   const tokens = await getGoogleDriveAccessToken(clientId, {
     forceAccountChooser: options.forceAccountChooser === true,
-    allowInteractive: options.allowInteractive === true
+    allowInteractive: options.allowInteractive === true,
+    clientSecret: options.clientSecret
   });
   return tokens
     ? { accessToken: tokens.access_token, expiresIn: Number(tokens.expires_in) || 3600 }
@@ -510,7 +609,9 @@ ipcMain.handle('quote-studio:export-pdf', async (event, details) => {
   }
 
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Export quotation as PDF',
+    title: details?.documentType === 'Project payment statement'
+      ? 'Export project payment statement as PDF'
+      : details?.documentType === 'Invoice' ? 'Export invoice as PDF' : 'Export quotation as PDF',
     defaultPath: path.join(app.getPath('documents'), makePdfFileName(details)),
     buttonLabel: 'Export PDF',
     filters: [{ name: 'PDF document', extensions: ['pdf'] }]

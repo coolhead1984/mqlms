@@ -1,9 +1,9 @@
 {
   "name": "la-casa-quote-studio",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "private": true,
   "author": "La Casa Interiors",
-  "description": "Private quotation and lead management for La Casa Interiors.",
+  "description": "Private quotation, lead and project management for La Casa Interiors.",
   "main": "desktop/main.cjs",
   "scripts": {
     "start": "electron .",
@@ -15,7 +15,6 @@
   "devDependencies": {
     "electron": "^45.1.0",
     "electron-builder": "^26.18.0",
-    "html2pdf.js": "^0.14.0",
     "html2pdf.js": "^0.14.0",
     "sharp": "^0.35.5"
   },
