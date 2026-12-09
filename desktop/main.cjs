@@ -190,8 +190,8 @@ function createWindow() {
 }
 
 function makePdfFileName(details) {
-  const documentType = details?.documentType === 'Project payment statement'
-    ? 'Project payment statement'
+  const documentType = ['Project payment statement', 'Invoice payment statement', 'Payslip'].includes(details?.documentType)
+    ? details.documentType
     : details?.documentType === 'Invoice' ? 'Invoice' : 'Quote';
   const quoteNumber = typeof details?.number === 'string' ? details.number : '';
   const clientName = typeof details?.clientName === 'string' ? details.clientName : '';
@@ -609,8 +609,10 @@ ipcMain.handle('quote-studio:export-pdf', async (event, details) => {
   }
 
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: details?.documentType === 'Project payment statement'
-      ? 'Export project payment statement as PDF'
+    title: details?.documentType === 'Payslip'
+      ? 'Export payslip as PDF'
+      : ['Project payment statement', 'Invoice payment statement'].includes(details?.documentType)
+      ? 'Export payment statement as PDF'
       : details?.documentType === 'Invoice' ? 'Export invoice as PDF' : 'Export quotation as PDF',
     defaultPath: path.join(app.getPath('documents'), makePdfFileName(details)),
     buttonLabel: 'Export PDF',

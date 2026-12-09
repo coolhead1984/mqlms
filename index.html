@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,12 +17,16 @@
         <img class="brand-logo" src="assets/la-casa-logo.png" alt="La Casa Interiors">
         <span class="brand-caption">INTERIORS QUOTE STUDIO</span>
       </div>
-
       <div class="sidebar-label">WORKSPACE</div>
       <nav class="navigation" aria-label="Main navigation">
         <button class="nav-link" type="button" data-nav="dashboard">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></svg>
           <span>Dashboard</span>
+        </button>
+        <button class="nav-link" type="button" data-nav="customers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20v-1a8 8 0 0 1 16 0v1z"/></svg>
+          <span>Customers</span>
+          <span class="nav-count" id="customerCount">0</span>
         </button>
         <div class="sales-navigation" id="salesNavigation">
           <button class="nav-link" type="button" data-nav="quotes">
@@ -46,6 +50,18 @@
           <span>Projects</span>
           <span class="nav-count" id="projectCount">0</span>
         </button>
+        <button class="nav-link" type="button" data-nav="hr">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19v-1a6 6 0 0 1 12 0v1zM17 7h4M19 5v4M17 13h4M17 17h4"/></svg>
+          <span>HRMS</span>
+        </button>
+        <button class="nav-link" type="button" data-nav="accounting">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h4M15 13h2M7 17h4M15 17h2"/></svg>
+          <span>Accounting</span>
+        </button>
+        <button class="nav-link" type="button" data-nav="reports">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 17v-5M12 17V5M18 17V9"/></svg>
+          <span>Reports</span>
+        </button>
         <button class="nav-link" type="button" data-nav="catalog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h7v6H4zM14 14h6v6h-6z"/><path d="M9 7h.01M16 17h.01"/></svg>
           <span>Line item library</span>
@@ -58,7 +74,7 @@
 
       <div class="sidebar-footer">
         <span class="privacy-indicator"><span></span>GOOGLE DRIVE HISTORY</span>
-        <p>Your quotation, invoice, lead and project history is stored in your Google Drive account.</p>
+        <p>Your business history, including accounting entries, is stored in your Google Drive account.</p>
         <span class="sidebar-version">Quote Studio <span>·</span> v2.0</span>
       </div>
     </aside>

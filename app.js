@@ -1,6 +1,8 @@
 'use strict';
 
 const STORAGE_KEY = 'la-casa-quote-studio-v1';
+const QUOTE_DRAFTS_KEY = 'la-casa-quote-editor-drafts-v1';
+const INVOICE_DRAFTS_KEY = 'la-casa-invoice-editor-drafts-v1';
 const PACKAGE_PRESETS = [
   { id: 'silver', name: 'Silver', description: 'VS Neem Ply\nEbco Hardware', finishOptions: ['VS Neem Ply · Ebco Hardware'] },
   { id: 'gold', name: 'Gold', description: 'Greenply\nHettich Hardware', finishOptions: ['Greenply · Hettich Hardware'] },
@@ -49,6 +51,29 @@ const CURRENCY_OPTIONS = [
   ['AED', 'UAE Dirham (AED)']
 ];
 
+const ACCOUNTING_CATEGORIES = {
+  income: ['Sales', 'Other income'],
+  expense: ['Materials', 'Salaries', 'Rent', 'Utilities', 'Travel', 'Marketing', 'Other expense']
+};
+const ACCOUNTING_MAX_CENTS = 100000000000;
+const LEDGER_DEFAULT_ACCOUNTS = [
+  { id: 'cash', name: 'Cash and bank', type: 'cash' },
+  { id: 'receivable', name: 'Accounts receivable', type: 'asset' },
+  { id: 'other-asset', name: 'Other assets', type: 'asset' },
+  { id: 'payable', name: 'Accounts payable', type: 'liability' },
+  { id: 'tax-payable', name: 'Sales tax payable', type: 'liability' },
+  { id: 'customer-advances', name: 'Customer advances', type: 'liability' },
+  { id: 'equity', name: 'Opening balances and equity', type: 'equity' },
+  { id: 'sales', name: 'Sales income', type: 'income' },
+  { id: 'other-income', name: 'Other income', type: 'income' },
+  { id: 'materials', name: 'Materials expense', type: 'expense' },
+  { id: 'salaries', name: 'Salaries expense', type: 'expense' },
+  { id: 'operating-expense', name: 'Operating expenses', type: 'expense' }
+];
+const LEDGER_TYPES = ['asset', 'liability', 'equity', 'income', 'expense'];
+const LEDGER_CASH_FLOWS = ['operating', 'investing', 'financing'];
+const LEDGER_JOURNAL_CASH_FLOWS = [...LEDGER_CASH_FLOWS, 'opening'];
+
 const PROJECT_STAGES = [
   ['planning', 'Planning'],
   ['design', 'Design'],
@@ -60,11 +85,19 @@ const PROJECT_STAGES = [
 ];
 const PROJECT_STATUS_COLORS = ['#a99b80', '#8d78b0', '#d09543', '#b87969', '#6b95b8', '#739054', '#75828c'];
 
+const HR_ATTENDANCE_STATUSES = [
+  ['present', 'Present'], ['absent', 'Unpaid absence'], ['half', 'Half day (unpaid half)'],
+  ['paid-leave', 'Paid leave'], ['holiday', 'Holiday / weekly off']
+];
+const HR_DEDUCTION_FIELDS = [['pf', 'PF'], ['esi', 'ESI'], ['professionalTax', 'Professional tax'], ['tds', 'TDS'], ['other', 'Other deductions']];
+
 const ROLE_DEFINITIONS = [
   { id: 'admin', name: 'Admin', description: 'Full access to all workspace data and settings.', permissions: ['*'] },
-  { id: 'sales', name: 'Sales', description: 'Manage leads, quotations, invoices, exports and projects.', permissions: ['view.dashboard', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.invoices', 'view.invoiceDetails', 'invoices.edit', 'invoices.export', 'view.leads', 'leads.edit', 'leads.export', 'view.projects', 'projects.edit'] },
-  { id: 'designer', name: 'Designer', description: 'Manage quotations and project tasks; view the line item library.', permissions: ['view.dashboard', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.projects', 'projects.edit', 'view.catalog'] },
-  { id: 'viewer', name: 'Viewer', description: 'Read-only access to the dashboard, quotations, invoices, leads, projects and library.', permissions: ['view.dashboard', 'view.quotes', 'view.quoteDetails', 'view.invoices', 'view.invoiceDetails', 'view.leads', 'view.projects', 'view.catalog'] }
+  { id: 'accountant', name: 'Accountant', description: 'Manage cashbook entries and journals; view financial statements.', permissions: ['view.dashboard', 'view.accounting', 'accounting.edit'] },
+  { id: 'hr', name: 'HR', description: 'Manage attendance and payroll drafts.', permissions: ['view.dashboard', 'view.hr', 'hr.edit'] },
+  { id: 'sales', name: 'Sales', description: 'Manage customers, leads, quotations, invoices, exports and projects.', permissions: ['view.dashboard', 'view.customers', 'customers.edit', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.invoices', 'view.invoiceDetails', 'invoices.edit', 'invoices.export', 'view.leads', 'leads.edit', 'leads.export', 'view.projects', 'projects.edit'] },
+  { id: 'designer', name: 'Designer', description: 'Manage customers, quotations and project tasks; view the line item library.', permissions: ['view.dashboard', 'view.customers', 'customers.edit', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.projects', 'projects.edit', 'view.catalog'] },
+  { id: 'viewer', name: 'Viewer', description: 'Read-only access to the dashboard, customers, quotations, invoices, leads, projects and library.', permissions: ['view.dashboard', 'view.customers', 'view.quotes', 'view.quoteDetails', 'view.invoices', 'view.invoiceDetails', 'view.leads', 'view.projects', 'view.catalog'] }
 ];
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -126,14 +159,22 @@ function currentActor() {
   };
 }
 
-function currentRole() {
-  const assignments = state.settings.roleAssignments || [];
+function roleForSettings(settings) {
+  const assignments = settings.roleAssignments || [];
   if (!assignments.length) return 'admin';
   return assignments.find((entry) => entry.email === driveAccountEmail.toLocaleLowerCase())?.role || 'viewer';
 }
 
+function currentRole() {
+  return roleForSettings(state.settings);
+}
+
 function hasPermission(permission) {
-  const role = ROLE_DEFINITIONS.find((entry) => entry.id === currentRole());
+  return hasPermissionForSettings(state.settings, permission);
+}
+
+function hasPermissionForSettings(settings, permission) {
+  const role = ROLE_DEFINITIONS.find((entry) => entry.id === roleForSettings(settings));
   return Boolean(role && (role.permissions.includes('*') || role.permissions.includes(permission)));
 }
 
@@ -145,8 +186,12 @@ function permissionForView(view) {
     invoices: 'view.invoices',
     invoice: 'view.invoiceDetails',
     'invoice-conversion': 'invoices.edit',
+    customers: 'view.customers',
     leads: 'view.leads',
     projects: 'view.projects',
+    reports: 'view.dashboard',
+    accounting: 'view.accounting',
+    hr: 'view.hr',
     catalog: 'view.catalog',
     settings: 'settings.edit'
   })[view] || 'view.dashboard';
@@ -156,7 +201,9 @@ const ACTION_PERMISSIONS = {
   'new-quote': 'quotes.edit',
   'edit-quote': 'view.quoteDetails',
   'duplicate-quote': 'quotes.edit',
+  'approve-quote': 'quotes.edit',
   'delete-quote': 'quotes.edit',
+  'bulk-delete-quotes': 'quotes.edit',
   'save-quote': 'quotes.edit',
   'print-quote': 'quotes.edit',
   'export-quote-pdf': 'quotes.edit',
@@ -164,16 +211,26 @@ const ACTION_PERMISSIONS = {
   'create-invoice-from-quote': 'invoices.edit',
   'confirm-create-invoice': 'invoices.edit',
   'open-invoice': 'view.invoiceDetails',
+  'open-invoice-version': 'view.invoiceDetails',
   'edit-invoice': 'invoices.edit',
+  'bulk-delete-invoices': 'invoices.edit',
   'cancel-invoice-edit': 'invoices.edit',
+  'save-invoice-draft': 'invoices.edit',
   'add-invoice-item': 'invoices.edit',
   'add-invoice-heading': 'invoices.edit',
   'move-invoice-line': 'invoices.edit',
   'remove-invoice-line': 'invoices.edit',
   'print-invoice': 'invoices.export',
   'export-invoice-pdf': 'invoices.export',
+  'export-invoice-statement': 'invoices.export',
+  'new-customer': 'customers.edit',
+  'edit-customer': 'customers.edit',
+  'save-inline-customer': 'customers.edit',
+  'open-customer': 'view.customers',
+  'create-customer-quote': 'quotes.edit',
   'add-item': 'quotes.edit',
   'add-heading': 'quotes.edit',
+  'add-room-heading': 'quotes.edit',
   'move-line': 'quotes.edit',
   'remove-line': 'quotes.edit',
   'save-library': 'catalog.edit',
@@ -186,6 +243,8 @@ const ACTION_PERMISSIONS = {
   'export-all-leads-xls': 'leads.export',
   'new-project': 'projects.edit',
   'create-project-from-lead': 'projects.edit',
+  'create-project-from-invoice': 'projects.edit',
+  'view-invoice-project': 'view.projects',
   'edit-project': 'projects.edit',
   'delete-project': 'projects.edit',
   'add-project-task': 'projects.edit',
@@ -202,24 +261,57 @@ const ACTION_PERMISSIONS = {
   'remove-sales-executive': 'settings.edit',
   'remove-role-assignment': 'settings.edit',
   'sync-drive': 'view.dashboard',
+  'replace-with-sample-data': 'settings.edit',
   'change-drive-account': 'settings.edit',
-  'upload-drive-pdf': 'settings.edit'
+  'upload-drive-pdf': 'settings.edit',
+  'settings-section': 'settings.edit',
+  'hr-employee-new': 'settings.edit',
+  'hr-employee-edit': 'settings.edit',
+  'hr-employee-cancel': 'settings.edit',
+  'hr-generate-drafts': 'hr.edit',
+  'hr-edit-payslip': 'hr.edit',
+  'hr-cancel-payslip': 'hr.edit',
+  'hr-issue-payslip': 'hr.edit',
+  'hr-export-payslip': 'view.hr',
+  'accounting-edit': 'accounting.edit',
+  'accounting-cancel': 'accounting.edit',
+  'accounting-delete': 'accounting.edit',
+  'ledger-open': 'view.accounting',
+  'cashbook-open': 'view.accounting',
+  'ledger-activate': 'settings.edit',
+  'ledger-add-line': 'accounting.edit',
+  'ledger-remove-line': 'accounting.edit'
 };
 
 function permissionForInput(target) {
+  if (target.dataset.bulkSelect !== undefined || target.dataset.bulkSelectAll !== undefined) {
+    return currentView === 'invoices' ? 'invoices.edit' : 'quotes.edit';
+  }
+  if (target.closest('#hrEmployeeForm')) return 'settings.edit';
+  if (target.closest('#hrAttendanceForm') || target.closest('#hrPayslipForm')) return 'hr.edit';
+  if (target.closest('#customerForm') || target.closest('[data-inline-customer]')) return 'customers.edit';
+  if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
   if (target.closest('#leadForm')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
+  if (target.closest('#accountingForm') || target.closest('#ledgerJournalForm')) return 'accounting.edit';
+  if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
+  if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
+  if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
+  if (target.closest('[data-invoice-payment-date-form]')) return 'invoices.edit';
+  if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
   if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined) return 'invoices.edit';
-  if (target.closest('#roleAssignmentForm')
+  if (target.closest('#roleAssignmentForm') || target.closest('#salesExecutiveForm')
     || target.dataset.settingField
     || target.dataset.packageField
     || target.dataset.packageFinishOptionName !== undefined
     || target.dataset.packageFinishOptionDescription !== undefined
     || target.dataset.salesExecutiveIndex !== undefined
+    || target.dataset.salesExecutiveTitle !== undefined
     || target.dataset.roleAssignmentEmail) return 'settings.edit';
   if (target.dataset.libraryId || target.dataset.libraryRate) return 'catalog.edit';
-  if (target.dataset.quoteField || target.dataset.itemId || target.dataset.selectCatalog
+  if (target.dataset.quoteField || target.dataset.personTitle !== undefined || target.dataset.itemId || target.dataset.catalogSearch
     || target.dataset.itemPricingBasis || target.dataset.packageFinish) return 'quotes.edit';
   return '';
 }
@@ -304,7 +396,505 @@ function invoicePaymentTotals(invoice) {
   };
 }
 
+function projectFinancials(project) {
+  if (!project.sourceInvoiceId) {
+    return {
+      budget: project.budget,
+      ...projectPaymentTotals(project),
+      payments: project.payments,
+      currency: state.settings.currency,
+      invoice: null
+    };
+  }
+  if (!hasPermission('view.invoices')) return null;
+  if (state.projects.filter((entry) => entry.sourceInvoiceId === project.sourceInvoiceId).length > 1) return null;
+  const invoice = state.invoices.find((entry) => entry.id === project.sourceInvoiceId);
+  if (!invoice) return null;
+  const totals = invoicePaymentTotals(invoice);
+  return {
+    budget: totals.invoiceTotal,
+    received: totals.received,
+    due: totals.due,
+    credit: totals.credit,
+    payments: invoice.payments,
+    currency: invoice.snapshot.companyDetails.currency,
+    invoice
+  };
+}
+
+function projectFinancialIssue(project) {
+  if (state.projects.filter((entry) => entry.sourceInvoiceId === project.sourceInvoiceId).length > 1) {
+    return 'Multiple projects link to this invoice. Remove the duplicate project to restore financials.';
+  }
+  return 'The linked invoice is unavailable or your role cannot view invoices.';
+}
+
+function projectFinancialGroups(projects) {
+  const groups = new Map();
+  let unavailable = 0;
+  for (const project of projects) {
+    const finance = projectFinancials(project);
+    if (!finance) {
+      unavailable += 1;
+      continue;
+    }
+    const group = groups.get(finance.currency) || { count: 0, budget: 0, cost: 0, received: 0, due: 0, credit: 0, receivedAgainstBudget: 0 };
+    group.count += 1;
+    group.budget += Math.round(finance.budget * 100);
+    group.cost += Math.round(project.estimatedCost * 100);
+    group.received += Math.round(finance.received * 100);
+    group.due += Math.round(finance.due * 100);
+    group.credit += Math.round(finance.credit * 100);
+    group.receivedAgainstBudget += Math.min(Math.round(finance.received * 100), Math.round(finance.budget * 100));
+    groups.set(finance.currency, group);
+  }
+  return { groups, unavailable };
+}
+
+function mergeInvoiceDraft(first, second, number) {
+  if (!first) return second || null;
+  if (!second) return first;
+  if (first.id === second.id) {
+    if (JSON.stringify(first) !== JSON.stringify(second)) throw new Error(`Invoice ${number} has conflicting draft data.`);
+    return first;
+  }
+  if (first.ancestors.includes(second.id)) return first;
+  if (second.ancestors.includes(first.id)) return second;
+  throw new Error(`Invoice ${number} has conflicting drafts. Preserve both copies and resolve the conflict before syncing.`);
+}
+
+function validAccountingDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+  const date = new Date(`${value}T00:00:00`);
+  return !Number.isNaN(date.getTime()) && localDateString(date) === value;
+}
+
+const REPORT_PERIOD_OPTIONS = [
+  ['custom', 'Custom dates'], ['all', 'All dates'], ['today', 'Today'],
+  ['this-month', 'This month'], ['last-month', 'Last month'],
+  ['this-quarter', 'This quarter'], ['last-quarter', 'Last quarter'],
+  ['this-half', 'This half-year'], ['last-half', 'Last half-year'],
+  ['this-year', 'This financial year'], ['last-year', 'Last financial year']
+];
+
+function reportPresetDates(preset, today = new Date()) {
+  if (preset === 'all') return { start: '', end: '' };
+  if (preset === 'custom') return null;
+  if (preset === 'today') return { start: localDateString(today), end: localDateString(today) };
+  const month = today.getMonth();
+  const financialYear = today.getFullYear() - (month < 3 ? 1 : 0);
+  const financialMonth = (month + 9) % 12;
+  let year = today.getFullYear();
+  let firstMonth;
+  let months;
+  if (preset === 'this-month' || preset === 'last-month') {
+    firstMonth = month - (preset === 'last-month' ? 1 : 0);
+    months = 1;
+  } else if (preset === 'this-quarter' || preset === 'last-quarter') {
+    year = financialYear;
+    firstMonth = 3 + Math.floor(financialMonth / 3) * 3 - (preset === 'last-quarter' ? 3 : 0);
+    months = 3;
+  } else if (preset === 'this-half' || preset === 'last-half') {
+    year = financialYear;
+    firstMonth = 3 + Math.floor(financialMonth / 6) * 6 - (preset === 'last-half' ? 6 : 0);
+    months = 6;
+  } else if (preset === 'this-year' || preset === 'last-year') {
+    year = financialYear - (preset === 'last-year' ? 1 : 0);
+    firstMonth = 3;
+    months = 12;
+  } else {
+    throw new Error('Choose a valid report period.');
+  }
+  return {
+    start: localDateString(new Date(year, firstMonth, 1, 12)),
+    end: localDateString(new Date(year, firstMonth + months, 0, 12))
+  };
+}
+
+function reportPeriodFields(period, allowAll = true) {
+  const options = REPORT_PERIOD_OPTIONS.filter(([value]) => allowAll || value !== 'all')
+    .map(([value, label]) => `<option value="${value}" ${period.preset === value ? 'selected' : ''}>${label}</option>`).join('');
+  const required = period.preset === 'all' ? '' : 'required';
+  return `<label class="field-group"><span class="field-label">Period</span><select class="form-control" name="preset" data-period-preset>${options}</select></label>
+    <label class="field-group"><span class="field-label">From</span><input class="form-control" name="start" type="date" ${required} value="${escapeHtml(period.start)}"></label>
+    <label class="field-group"><span class="field-label">Through</span><input class="form-control" name="end" type="date" ${required} value="${escapeHtml(period.end)}"></label>`;
+}
+
+function readReportPeriod(form, allowAll = true) {
+  const preset = form.querySelector('[name="preset"]').value;
+  const start = form.querySelector('[name="start"]').value;
+  const end = form.querySelector('[name="end"]').value;
+  if (!REPORT_PERIOD_OPTIONS.some(([value]) => value === preset) || (!allowAll && preset === 'all')) {
+    throw new Error('Choose a valid report period.');
+  }
+  if (preset === 'all') return { preset, start: '', end: '' };
+  if (!validAccountingDate(start) || !validAccountingDate(end) || start > end) throw new Error('Choose a valid date range.');
+  const expected = reportPresetDates(preset);
+  return { preset: expected && (start !== expected.start || end !== expected.end) ? 'custom' : preset, start, end };
+}
+
+function dateInReportPeriod(date, period) {
+  return period.preset === 'all' || (validAccountingDate(date) && date >= period.start && date <= period.end);
+}
+
+function normalizeAccountingEntries(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('Accounting history is invalid. Preserve the backup before reconnecting.');
+  const entries = new Map();
+  for (const raw of value) {
+    if (!raw || typeof raw.id !== 'string' || !raw.id
+      || !['income', 'expense'].includes(raw.type)
+      || !validAccountingDate(raw.date)
+      || !Number.isSafeInteger(raw.amountCents) || raw.amountCents < 1 || raw.amountCents > ACCOUNTING_MAX_CENTS) {
+      throw new Error('Accounting history contains an invalid entry. Preserve the backup before reconnecting.');
+    }
+    const categories = ACCOUNTING_CATEGORIES[raw.type];
+    const now = new Date().toISOString();
+    const entry = {
+      id: raw.id,
+      type: raw.type,
+      date: raw.date,
+      category: categories.includes(raw.category) ? raw.category : categories[categories.length - 1],
+      party: String(raw.party || '').trim().slice(0, 160),
+      description: String(raw.description || '').trim().slice(0, 500),
+      paymentMethod: String(raw.paymentMethod || '').trim().slice(0, 40),
+      reference: String(raw.reference || '').trim().slice(0, 100),
+      amountCents: raw.amountCents,
+      createdAt: String(raw.createdAt || raw.updatedAt || now),
+      updatedAt: String(raw.updatedAt || raw.createdAt || now)
+    };
+    const previous = entries.get(entry.id);
+    if (!previous || entry.updatedAt >= previous.updatedAt) entries.set(entry.id, entry);
+  }
+  return [...entries.values()].sort((first, second) =>
+    second.date.localeCompare(first.date) || second.updatedAt.localeCompare(first.updatedAt));
+}
+
+function mergeAccountingEntries(local, remote, deletedIds = []) {
+  const entries = new Map();
+  for (const entry of [...(remote || []), ...(local || [])]) {
+    if (!entry || deletedIds.includes(entry.id)) continue;
+    const previous = entries.get(entry.id);
+    if (!previous || String(entry.updatedAt || '') >= String(previous.updatedAt || '')) {
+      entries.set(entry.id, entry);
+    }
+  }
+  return [...entries.values()].sort((first, second) =>
+    String(second.date || '').localeCompare(String(first.date || ''))
+      || String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+}
+
+function accountingTotals(entries) {
+  return entries.reduce((totals, entry) => {
+    if (entry.type === 'income') totals.incomeCents += entry.amountCents;
+    else totals.expenseCents += entry.amountCents;
+    totals.netCents = totals.incomeCents - totals.expenseCents;
+    return totals;
+  }, { incomeCents: 0, expenseCents: 0, netCents: 0 });
+}
+
+function mergeLedgerRecords(first, second, label) {
+  const records = new Map();
+  for (const record of [...first, ...second]) {
+    const previous = records.get(record.id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(record)) {
+      throw new Error(`${label} contains conflicting records. Preserve both copies and resolve the conflict before syncing.`);
+    }
+    records.set(record.id, record);
+  }
+  return [...records.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function normalizeLedgerAccounts(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('Chart of accounts is invalid.');
+  const accounts = value.map((account) => {
+    if (!account || typeof account.id !== 'string' || !account.id
+      || LEDGER_DEFAULT_ACCOUNTS.some((item) => item.id === account.id)
+      || typeof account.name !== 'string' || !account.name.trim() || account.name.length > 100
+      || !LEDGER_TYPES.includes(account.type)) {
+      throw new Error('Chart of accounts contains an invalid account.');
+    }
+    return { id: account.id, name: account.name.trim(), type: account.type };
+  });
+  const result = mergeLedgerRecords([], accounts, 'Chart of accounts');
+  const names = [...LEDGER_DEFAULT_ACCOUNTS, ...result].map((account) => account.name.toLocaleLowerCase());
+  if (new Set(names).size !== names.length) throw new Error('Chart of accounts contains duplicate account names.');
+  return result;
+}
+
+function normalizeLedgerVendors(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('Vendor directory is invalid.');
+  const vendors = value.map((vendor) => {
+    if (!vendor || typeof vendor.id !== 'string' || !vendor.id
+      || typeof vendor.name !== 'string' || !vendor.name.trim() || vendor.name.length > 120
+      || typeof vendor.phone !== 'string' || vendor.phone.length > 40
+      || typeof vendor.email !== 'string' || vendor.email.length > 180
+      || typeof vendor.address !== 'string' || vendor.address.length > 260
+      || typeof vendor.updatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(vendor.updatedAt)
+      || !Number.isFinite(Date.parse(vendor.updatedAt))) {
+      throw new Error('Vendor directory contains an invalid vendor.');
+    }
+    return { id: vendor.id, name: vendor.name.trim(), phone: vendor.phone.trim(), email: vendor.email.trim(), address: vendor.address.trim(), updatedAt: vendor.updatedAt };
+  });
+  return mergeLedgerVendors([], vendors);
+}
+
+function mergeLedgerVendors(first, second) {
+  const vendors = new Map();
+  for (const vendor of [...first, ...second]) {
+    const previous = vendors.get(vendor.id);
+    if (previous && vendor.updatedAt === previous.updatedAt && JSON.stringify(vendor) !== JSON.stringify(previous)) {
+      throw new Error('Vendor directory contains conflicting records. Preserve both copies and resolve the conflict before syncing.');
+    }
+    if (!previous || vendor.updatedAt > previous.updatedAt) vendors.set(vendor.id, vendor);
+  }
+  return [...vendors.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function ledgerPartySnapshot(type, party) {
+  return { type, id: party.id, name: party.name.trim() || party.phone.trim() || 'Customer', phone: party.phone, email: party.email, address: party.address };
+}
+
+function normalizeLedgerParty(party) {
+  if (party === undefined || party === null) return null;
+  if (!party || !['customer', 'vendor'].includes(party.type)
+    || typeof party.id !== 'string' || !party.id || typeof party.name !== 'string' || !party.name.trim()
+    || typeof party.phone !== 'string' || typeof party.email !== 'string' || typeof party.address !== 'string') {
+    throw new Error('Journal history contains an invalid customer or vendor.');
+  }
+  return ledgerPartySnapshot(party.type, party);
+}
+
+function normalizeLedgerJournals(value, customAccounts) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('Journal history is invalid.');
+  const accounts = new Map([...LEDGER_DEFAULT_ACCOUNTS, ...customAccounts].map((account) => [account.id, account]));
+  const journals = value.map((journal) => {
+    if (!journal || typeof journal.id !== 'string' || !journal.id
+      || !validAccountingDate(journal.date)
+      || !CURRENCY_OPTIONS.some(([code]) => code === journal.currency)
+      || typeof journal.description !== 'string' || !journal.description.trim() || journal.description.length > 500
+      || typeof journal.actor !== 'string' || typeof journal.actorEmail !== 'string' || typeof journal.at !== 'string'
+      || !Array.isArray(journal.lines) || journal.lines.length < 2 || journal.lines.length > 100) {
+      throw new Error('Journal history contains an invalid entry.');
+    }
+    let balance = 0;
+    let cash = 0;
+    let cashDebits = 0;
+    let cashCredits = 0;
+    for (const line of journal.lines) {
+      if (!line || !accounts.has(line.accountId) || !Number.isSafeInteger(line.amountCents)
+        || !line.amountCents || Math.abs(line.amountCents) > ACCOUNTING_MAX_CENTS) {
+        throw new Error('Journal history contains an invalid line or missing account.');
+      }
+      normalizeLedgerParty(line.party);
+      balance += line.amountCents;
+      if (accounts.get(line.accountId).type === 'cash') {
+        cash += line.amountCents;
+        if (line.amountCents > 0) cashDebits += line.amountCents;
+        else cashCredits -= line.amountCents;
+      }
+    }
+    if (!Number.isSafeInteger(balance) || balance !== 0 || !Number.isSafeInteger(cash) || (cashDebits > 0 && cashCredits > 0)
+      || (cash !== 0 && !LEDGER_JOURNAL_CASH_FLOWS.includes(journal.cashFlow))
+      || (journal.cashFlow !== '' && !LEDGER_JOURNAL_CASH_FLOWS.includes(journal.cashFlow))) {
+      throw new Error('Journals must balance; cash movements need a classification and cannot mix cash debits and credits in one entry.');
+    }
+    const party = normalizeLedgerParty(journal.party);
+    return {
+      id: journal.id, date: journal.date, currency: journal.currency,
+      description: journal.description.trim(), cashFlow: journal.cashFlow,
+      lines: journal.lines.map((line) => {
+        const lineParty = normalizeLedgerParty(line.party);
+        return { accountId: line.accountId, amountCents: line.amountCents, ...(lineParty ? { party: lineParty } : {}) };
+      }),
+      at: journal.at, actor: journal.actor, actorEmail: journal.actorEmail,
+      ...(party ? { party: ledgerPartySnapshot(party.type, party) } : {})
+    };
+  });
+  return mergeLedgerRecords([], journals, 'Journal history');
+}
+
+function ledgerInvoiceJournals(invoices, currency) {
+  const journals = [];
+  for (const invoice of invoices) {
+    if (invoice.snapshot.companyDetails.currency !== currency) continue;
+    if (!validAccountingDate(invoice.snapshot.issueDate)) throw new Error(`Invoice ${invoice.number} has an invalid issue date. Correct it before running reports.`);
+    const totals = packageQuoteTotals(invoice.snapshot, invoice.snapshot.presentationPackageId);
+    const total = Math.round(totals.grandTotal * 100);
+    const taxable = Math.round(totals.taxableAmount * 100);
+    const tax = total - taxable;
+    if (![total, taxable, tax].every((amount) => Number.isSafeInteger(amount) && amount >= 0 && amount <= ACCOUNTING_MAX_CENTS)) {
+      throw new Error(`Invoice ${invoice.number} has an invalid total for accounting.`);
+    }
+    if (total) journals.push({
+      date: invoice.snapshot.issueDate, currency, description: `Invoice ${invoice.number}`, invoiceId: invoice.id,
+      cashFlow: '', lines: [
+        { accountId: 'receivable', amountCents: total },
+        ...(taxable ? [{ accountId: 'sales', amountCents: -taxable }] : []),
+        ...(tax ? [{ accountId: 'tax-payable', amountCents: -tax }] : [])
+      ]
+    });
+    for (const payment of invoice.payments) {
+      if (!validAccountingDate(payment.date)) throw new Error(`Invoice ${invoice.number} has a payment without a valid date. Open the invoice and correct the payment date before running reports.`);
+      const amount = Math.round(payment.amount * 100);
+      if (!Number.isSafeInteger(amount) || amount <= 0 || amount > ACCOUNTING_MAX_CENTS) throw new Error(`Invoice ${invoice.number} has an invalid payment amount.`);
+      journals.push({
+        date: payment.date, currency, description: `Payment for ${invoice.number}`, invoiceId: invoice.id, cashFlow: 'operating',
+        lines: [{ accountId: 'cash', amountCents: amount }, { accountId: 'receivable', amountCents: -amount }]
+      });
+    }
+  }
+  return journals;
+}
+
+function ledgerStatements(data, currency, start, end) {
+  if (!validAccountingDate(start) || !validAccountingDate(end) || start > end
+    || !CURRENCY_OPTIONS.some(([code]) => code === currency)) throw new Error('Choose a valid currency and date range.');
+  const accounts = [...LEDGER_DEFAULT_ACCOUNTS, ...data.ledgerAccounts];
+  const accountMap = new Map(accounts.map((account) => [account.id, account]));
+  const balances = new Map(accounts.map((account) => [account.id, 0]));
+  const period = new Map(accounts.map((account) => [account.id, 0]));
+  const cashFlow = Object.fromEntries(LEDGER_CASH_FLOWS.map((type) => [type, { receipts: 0, payments: 0 }]));
+  const invoiceReceivables = new Map();
+  let openingCash = 0;
+  const journals = [...data.ledgerJournals.filter((entry) => entry.currency === currency), ...ledgerInvoiceJournals(data.invoices, currency)];
+  for (const journal of journals) {
+    if (journal.date > end) continue;
+    let cash = 0;
+    for (const line of journal.lines) {
+      const account = accountMap.get(line.accountId);
+      if (!account) throw new Error('A journal refers to a missing account.');
+      balances.set(line.accountId, balances.get(line.accountId) + line.amountCents);
+      if (journal.invoiceId && line.accountId === 'receivable') {
+        invoiceReceivables.set(journal.invoiceId, (invoiceReceivables.get(journal.invoiceId) || 0) + line.amountCents);
+      }
+      if (journal.date >= start) period.set(line.accountId, period.get(line.accountId) + line.amountCents);
+      if (account.type === 'cash') cash += line.amountCents;
+    }
+    for (const balance of invoiceReceivables.values()) {
+      if (balance >= 0) continue;
+      balances.set('receivable', balances.get('receivable') - balance);
+      balances.set('customer-advances', balances.get('customer-advances') + balance);
+    }
+    if (journal.date < start) openingCash += cash;
+    else if (cash) {
+      if (journal.cashFlow === 'opening') throw new Error('An opening balance falls inside the report period. Choose a start date after the opening balance date.');
+      if (!LEDGER_CASH_FLOWS.includes(journal.cashFlow)) throw new Error('A cash movement is missing its cash-flow classification.');
+      if (cash > 0) cashFlow[journal.cashFlow].receipts += cash;
+      else cashFlow[journal.cashFlow].payments -= cash;
+    }
+  }
+  const sum = (type, source) => accounts.filter((account) => account.type === type).reduce((total, account) => total + source.get(account.id), 0);
+  const assets = sum('asset', balances) + sum('cash', balances);
+  const liabilities = -sum('liability', balances);
+  const earnings = -sum('income', balances) - sum('expense', balances);
+  const equity = -sum('equity', balances) + earnings;
+  const income = -sum('income', period);
+  const expenses = sum('expense', period);
+  const closingCash = openingCash + Object.values(cashFlow).reduce((sum, group) => sum + group.receipts - group.payments, 0);
+  const allNumbers = [...balances.values(), ...period.values(), assets, liabilities, equity, income, expenses, openingCash, closingCash, ...Object.values(cashFlow).flatMap((group) => [group.receipts, group.payments])];
+  if (!allNumbers.every(Number.isSafeInteger)) throw new Error('Accounting totals exceed the supported precision.');
+  return { accounts, balances, period, assets, liabilities, equity, earnings, income, expenses, profit: income - expenses, cashFlow, openingCash, closingCash };
+}
+
+function normalizeHrEvents(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('HR history is invalid. Preserve the backup before reconnecting.');
+  const events = new Map();
+  for (const event of value) {
+    if (!event || typeof event.id !== 'string' || !event.id
+      || !['employee', 'attendance', 'payslip'].includes(event.kind)
+      || typeof event.key !== 'string' || !event.key || typeof event.previousId !== 'string'
+      || typeof event.at !== 'string' || typeof event.actor !== 'string' || typeof event.actorEmail !== 'string'
+      || !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) {
+      throw new Error('HR history contains an invalid entry. Preserve the backup before reconnecting.');
+    }
+    const data = event.data;
+    const amount = (number) => Number.isSafeInteger(number) && number >= 0 && number <= 100000000000;
+    if (event.kind === 'employee' && (typeof data.name !== 'string' || !data.name.trim() || !/^[0-9]{10}$/.test(data.phone)
+      || typeof data.code !== 'string' || !data.code.trim() || typeof data.designation !== 'string' || !amount(data.grossPaise)
+      || typeof data.active !== 'boolean' || typeof data.autoDeduct !== 'boolean')) {
+      throw new Error('Employee history is invalid. Preserve the backup before reconnecting.');
+    }
+    if (event.kind === 'attendance' && (typeof data.employeeId !== 'string' || typeof data.date !== 'string'
+      || parseDisplayDate(dateInputValue(data.date)) !== data.date || event.key !== `${data.employeeId}|${data.date}`
+      || !['present', 'absent', 'half', 'paid-leave', 'holiday'].includes(data.status)
+      || typeof data.reason !== 'string')) {
+      throw new Error('Attendance history is invalid. Preserve the backup before reconnecting.');
+    }
+    if (event.kind === 'payslip') {
+      const slip = data.snapshot;
+      if (!['draft', 'issued'].includes(data.status) || typeof data.reason !== 'string'
+        || !slip || typeof slip !== 'object' || typeof slip.employeeId !== 'string'
+        || typeof slip.employeeRevisionId !== 'string' || typeof slip.name !== 'string'
+        || typeof slip.code !== 'string' || typeof slip.month !== 'string' || typeof slip.companyName !== 'string'
+        || !/^\d{4}-(0[1-9]|1[0-2])$/.test(slip.month) || event.key !== `${slip.employeeId}|${slip.month}`
+        || typeof slip.autoDeduct !== 'boolean' || !Array.isArray(slip.attendanceIds)
+        || slip.attendanceIds.some((id) => typeof id !== 'string')
+        || !slip.deductions || typeof slip.deductions !== 'object'
+        || !HR_DEDUCTION_FIELDS.every(([key]) => amount(slip.deductions[key]))
+        || slip.manualDeductionPaise !== HR_DEDUCTION_FIELDS.reduce((sum, [key]) => sum + slip.deductions[key], 0)
+        || ![slip.grossPaise, slip.additionPaise, slip.manualDeductionPaise, slip.attendanceDeductionPaise, slip.netPaise].every(amount)
+        || !Number.isInteger(slip.unpaidHalfDays) || slip.unpaidHalfDays < 0
+        || !Number.isInteger(slip.reviewedDays) || !Number.isInteger(slip.totalDays)
+        || slip.reviewedDays < 0 || slip.reviewedDays > slip.totalDays || slip.totalDays !== hrDaysInMonth(slip.month)
+        || slip.unpaidHalfDays > slip.reviewedDays * 2
+        || slip.netPaise !== slip.grossPaise + slip.additionPaise - slip.manualDeductionPaise - slip.attendanceDeductionPaise) {
+        throw new Error('Payslip history is invalid. Preserve the backup before reconnecting.');
+      }
+    }
+    const previous = events.get(event.id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(event)) throw new Error('HR history contains conflicting entries.');
+    events.set(event.id, event);
+  }
+  const employeeKeys = new Set([...events.values()].filter((entry) => entry.kind === 'employee').map((entry) => entry.key));
+  for (const event of events.values()) {
+    const visited = new Set([event.id]);
+    let parentId = event.previousId;
+    while (parentId) {
+      const parent = events.get(parentId);
+      if (!parent || parent.kind !== event.kind || parent.key !== event.key || visited.has(parentId)) {
+        throw new Error('HR history has a missing or invalid revision. Preserve the backup before reconnecting.');
+      }
+      visited.add(parentId);
+      parentId = parent.previousId;
+    }
+    if (event.kind === 'attendance' && !employeeKeys.has(event.data.employeeId)) {
+      throw new Error('Attendance refers to a missing employee. Preserve the backup before reconnecting.');
+    }
+    if (event.kind === 'payslip') {
+      const slip = event.data.snapshot;
+      const employee = events.get(slip.employeeRevisionId);
+      const entries = slip.attendanceIds.map((id) => events.get(id));
+      const unpaid = entries.reduce((sum, entry) => sum + (entry?.data.status === 'absent' ? 2 : entry?.data.status === 'half' ? 1 : 0), 0);
+      if (!employee || employee.kind !== 'employee' || employee.key !== slip.employeeId
+        || employee.data.name !== slip.name || employee.data.code !== slip.code
+        || employee.data.grossPaise !== slip.grossPaise || employee.data.autoDeduct !== slip.autoDeduct
+        || new Set(slip.attendanceIds).size !== slip.attendanceIds.length || entries.length !== slip.reviewedDays
+        || entries.some((entry) => !entry || entry.kind !== 'attendance' || entry.data.employeeId !== slip.employeeId || !entry.data.date.startsWith(`${slip.month}-`))
+        || new Set(entries.map((entry) => entry?.key)).size !== entries.length || unpaid !== slip.unpaidHalfDays
+        || slip.attendanceDeductionPaise !== (slip.autoDeduct ? Math.round(slip.grossPaise * unpaid / (2 * slip.totalDays)) : 0)) {
+        throw new Error('Payslip does not match its saved employee and attendance history. Preserve the backup before reconnecting.');
+      }
+    }
+  }
+  return [...events.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function mergeHrEvents(local, remote) {
+  return normalizeHrEvents([...(local || []), ...(remote || [])]);
+}
+
 function mergeDriveData(local, remote) {
+  const ledgerAccounts = normalizeLedgerAccounts(mergeLedgerRecords(local.ledgerAccounts || [], remote.ledgerAccounts || [], 'Chart of accounts'));
+  const ledgerVendors = normalizeLedgerVendors(mergeLedgerVendors(local.ledgerVendors || [], remote.ledgerVendors || []));
+  const ledgerJournals = normalizeLedgerJournals(
+    mergeLedgerRecords(local.ledgerJournals || [], remote.ledgerJournals || [], 'Journal history'),
+    ledgerAccounts
+  );
   const localIsNewer = String(local.settings.updatedAt || '') > String(remote.settings.updatedAt || '');
   const settings = localIsNewer
     ? { ...remote.settings, ...local.settings }
@@ -332,11 +922,36 @@ function mergeDriveData(local, remote) {
   ])];
   const quotesById = new Map();
   for (const quote of [...remote.quotes, ...local.quotes]) {
-    if (deletedQuoteIds.includes(quote.id)) continue;
-    const previous = quotesById.get(quote.id);
-    if (!previous || String(quote.updatedAt || '') > String(previous.updatedAt || '')) {
-      quotesById.set(quote.id, quote);
+    if (deletedQuoteIds.includes(quote.id)) {
+      if (quote.approvals?.length) throw new Error(`Quotation ${quote.number} was approved and deleted in different copies. Preserve both copies and resolve the conflict before syncing.`);
+      continue;
     }
+    const previous = quotesById.get(quote.id);
+    if (!previous) {
+      quotesById.set(quote.id, quote);
+      continue;
+    }
+    const groups = [previous.quoteGroupId, quote.quoteGroupId].filter((id) => id && id !== quote.id);
+    if (new Set(groups).size > 1) throw new Error(`Quotation ${quote.number} has conflicting quotation groups.`);
+    const approvals = new Map((previous.approvals || []).map((approval) => [approval.id, approval]));
+    for (const approval of quote.approvals || []) {
+      const saved = approvals.get(approval.id);
+      if (saved && JSON.stringify(saved) !== JSON.stringify(approval)) {
+        throw new Error(`Quotation ${quote.number} has conflicting approval history.`);
+      }
+      approvals.set(approval.id, approval);
+    }
+    for (const approval of approvals.values()) {
+      for (const candidate of [previous, quote]) {
+        if (!(candidate.approvals || []).some((event) => event.id === approval.id)
+          && String(candidate.updatedAt || '') > String(approval.baseUpdatedAt || '')
+          && !sameApprovedQuoteContent(candidate, approval.snapshot)) {
+          throw new Error(`Quotation ${quote.number} was changed after approval. Preserve both copies and review before syncing.`);
+        }
+      }
+    }
+    const winner = String(quote.updatedAt || '') > String(previous.updatedAt || '') ? quote : previous;
+    quotesById.set(quote.id, { ...winner, quoteGroupId: groups[0] || quote.id, approvals: [...approvals.values()] });
   }
   const quotes = [...quotesById.values()].sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
   const deletedLeadIds = [...new Set([
@@ -365,17 +980,64 @@ function mergeDriveData(local, remote) {
     }
   }
   const projects = [...projectsById.values()].sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
+  const deletedInvoiceIds = [...new Set([
+    ...(remote.deletedInvoiceIds || []),
+    ...(local.deletedInvoiceIds || [])
+  ])];
+  if ((local.ledgerEnabled || remote.ledgerEnabled)
+    && [...(local.invoices || []), ...(remote.invoices || [])].some((invoice) => deletedInvoiceIds.includes(invoice.id))) {
+    throw new Error('An invoice was deleted while the financial ledger was active. Preserve both copies and resolve the conflict before syncing.');
+  }
+  if (projects.some((project) => deletedInvoiceIds.includes(project.sourceInvoiceId))) {
+    throw new Error('A project links to a deleted invoice. Preserve both copies and resolve the conflict before syncing.');
+  }
+  const customersById = new Map();
+  for (const customer of [...(remote.customers || []), ...(local.customers || [])]) {
+    if (!customer || typeof customer.id !== 'string') continue;
+    const previous = customersById.get(customer.id);
+    if (!previous || String(customer.updatedAt || '') > String(previous.updatedAt || '')) customersById.set(customer.id, customer);
+  }
+  const customers = [...customersById.values()];
   const invoicesByQuoteId = new Map();
   for (const invoice of [...(remote.invoices || []), ...(local.invoices || [])]) {
     if (!invoice || typeof invoice.id !== 'string') continue;
+    if (deletedInvoiceIds.includes(invoice.id)) continue;
     const key = String(invoice.quoteId || invoice.id);
     const previous = invoicesByQuoteId.get(key);
-    if (!previous || String(invoice.updatedAt || '') > String(previous.updatedAt || '')) {
+    if (!previous) {
       invoicesByQuoteId.set(key, invoice);
+      continue;
     }
+    const winner = String(invoice.updatedAt || '') > String(previous.updatedAt || '') ? invoice : previous;
+    if (previous.id !== invoice.id) {
+      invoicesByQuoteId.set(key, winner);
+      continue;
+    }
+    const versions = new Map(previous.versions.map((version) => [version.id, version]));
+    for (const version of invoice.versions) {
+      const saved = versions.get(version.id);
+      if (saved && JSON.stringify(saved) !== JSON.stringify(version)) {
+        throw new Error(`Invoice ${invoice.number} has conflicting version history. Reconnect after resolving the Drive data conflict.`);
+      }
+      versions.set(version.id, version);
+    }
+    invoicesByQuoteId.set(key, {
+      ...winner,
+      versions: [...versions.values()],
+      editDraft: mergeInvoiceDraft(previous.editDraft, invoice.editDraft, invoice.number)
+    });
   }
   const invoices = [...invoicesByQuoteId.values()]
     .sort((first, second) => String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+  const deletedAccountingEntryIds = [...new Set([
+    ...(remote.deletedAccountingEntryIds || []),
+    ...(local.deletedAccountingEntryIds || [])
+  ])];
+  const accountingEntries = mergeAccountingEntries(
+    local.accountingEntries,
+    remote.accountingEntries,
+    deletedAccountingEntryIds
+  );
   const deletedActivityIds = [...new Set([
     ...(remote.deletedActivityIds || []),
     ...(local.deletedActivityIds || [])
@@ -393,16 +1055,26 @@ function mergeDriveData(local, remote) {
     .slice(0, 500);
   return {
     ...local,
+    sampleData: local.sampleData || remote.sampleData,
     currentQuoteId: quotes.some((quote) => quote.id === local.currentQuoteId) ? local.currentQuoteId : '',
     nextSequence: Math.max(local.nextSequence, remote.nextSequence),
     nextInvoiceSequence: Math.max(local.nextInvoiceSequence || 1, remote.nextInvoiceSequence || 1),
     currentInvoiceId: invoices.some((invoice) => invoice.id === local.currentInvoiceId) ? local.currentInvoiceId : '',
     deletedQuoteIds,
+    deletedInvoiceIds,
     deletedLeadIds,
     leads,
     deletedProjectIds,
     projects,
+    customers,
     invoices,
+    ledgerEnabled: local.ledgerEnabled === true || remote.ledgerEnabled === true,
+    ledgerAccounts,
+    ledgerJournals,
+    ledgerVendors,
+    accountingEntries,
+    deletedAccountingEntryIds,
+    hrEvents: mergeHrEvents(local.hrEvents, remote.hrEvents),
     deletedActivityIds,
     activityLog,
     deletedCatalogItemIds: [...new Set([
@@ -421,6 +1093,7 @@ function makeDefaultState() {
   }));
   return {
     version: 1,
+    sampleData: false,
     currentView: 'dashboard',
     nextSequence: 23,
     nextInvoiceSequence: 1,
@@ -428,9 +1101,18 @@ function makeDefaultState() {
     currentInvoiceId: '',
     quotes: [],
     invoices: [],
+    accountingEntries: [],
+    deletedAccountingEntryIds: [],
+    ledgerEnabled: false,
+    ledgerAccounts: [],
+    ledgerJournals: [],
+    ledgerVendors: [],
+    hrEvents: [],
     leads: [],
     projects: [],
+    customers: [],
     deletedQuoteIds: [],
+    deletedInvoiceIds: [],
     deletedLeadIds: [],
     deletedProjectIds: [],
     deletedActivityIds: [],
@@ -489,7 +1171,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
   const items = (Array.isArray(raw.items) ? raw.items : [])
     .filter((item) => item && (item.type === 'header' || item.type === 'item'))
     .map((item) => item.type === 'header'
-      ? { id: String(item.id || makeId('heading')), type: 'header', title: String(item.title || '') }
+      ? { id: String(item.id || makeId('heading')), type: 'header', headingLevel: item.headingLevel === 'room' ? 'room' : 'floor', title: String(item.title || '') }
       : {
           id: String(item.id || makeId('line')),
           type: 'item',
@@ -514,6 +1196,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     number: invoiceNumber,
     issueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.issueDate || '')) ? raw.issueDate : localDateString(),
     validityDays: Math.max(1, Number(raw.validityDays) || 30),
+    customerId: String(raw.customerId || ''),
     clientName: String(raw.clientName || ''),
     clientPhone: String(raw.clientPhone || ''),
     clientEmail: String(raw.clientEmail || ''),
@@ -538,12 +1221,68 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
   };
 }
 
+function normalizeInvoiceEditDraft(value, number) {
+  if (value === undefined || value === null) return null;
+  if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id
+    || !Array.isArray(value.ancestors) || value.ancestors.some((id) => typeof id !== 'string' || !id)
+    || new Set(value.ancestors).size !== value.ancestors.length || value.ancestors.includes(value.id)
+    || typeof value.baseVersionId !== 'string' || typeof value.deleted !== 'boolean'
+    || (!value.deleted && (!value.snapshot || typeof value.snapshot !== 'object'
+      || !Array.isArray(value.snapshot.items) || !Array.isArray(value.snapshot.packageDefinitions)))) {
+    throw new Error(`Invoice ${number} has an invalid edit draft.`);
+  }
+  return {
+    id: value.id,
+    ancestors: [...value.ancestors],
+    baseVersionId: value.baseVersionId,
+    deleted: value.deleted,
+    snapshot: value.deleted ? null : value.snapshot
+  };
+}
+
+function normalizeQuoteApprovals(value, number, quoteId) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Error(`Quotation ${number} has invalid approval history.`);
+  const ids = new Set();
+  return value.map((approval) => {
+    if (!approval || typeof approval.id !== 'string' || !approval.id || ids.has(approval.id)
+      || typeof approval.baseUpdatedAt !== 'string' || typeof approval.approvedAt !== 'string'
+      || !Array.isArray(approval.ancestors) || approval.ancestors.some((id) => typeof id !== 'string' || !id || id === approval.id)
+      || new Set(approval.ancestors).size !== approval.ancestors.length
+      || !Array.isArray(approval.supersededQuoteIds) || approval.supersededQuoteIds.some((id) => typeof id !== 'string' || !id)
+      || !approval.snapshot || typeof approval.snapshot !== 'object'
+      || approval.snapshot.id !== quoteId || typeof approval.snapshot.terms !== 'string'
+      || !Array.isArray(approval.snapshot.items) || !Array.isArray(approval.snapshot.packageDefinitions)
+      || !approval.snapshot.packageDefinitions.length
+      || approval.snapshot.packageDefinitions.some((entry) => !entry || typeof entry.id !== 'string' || typeof entry.name !== 'string')
+      || !approval.snapshot.companyDetails || typeof approval.snapshot.companyDetails !== 'object') {
+      throw new Error(`Quotation ${number} has invalid approval history.`);
+    }
+    ids.add(approval.id);
+    return JSON.parse(JSON.stringify(approval));
+  });
+}
+
 let storageUnavailable = false;
 let storageMessage = '';
 let state = makeDefaultState();
 let currentView = 'dashboard';
 let toastTimer = 0;
+let cashbookPeriod = { preset: 'this-month', ...reportPresetDates('this-month') };
+let editingAccountingEntryId = '';
+let accountingTab = 'ledger';
+let ledgerReportStart = `${currentMonthYear()}-01`;
+let ledgerReportEnd = localDateString();
+let ledgerReportPreset = 'custom';
+let ledgerReportCurrency = '';
+let businessReportPeriod = { preset: 'all', start: '', end: '' };
+let customerStatementPeriod = { preset: 'all', start: '', end: '' };
+let settingsPage = 'studio';
 let quoteSearch = '';
+let quoteEdit = null;
+let storedQuoteEdits = {};
+let selectedQuoteApprovalId = '';
+let selectedQuoteApprovalQuoteId = '';
 let leadSearch = '';
 let leadStatusFilter = '';
 let editingLeadId = '';
@@ -551,11 +1290,26 @@ let projectSearch = '';
 let projectStatusFilter = '';
 let editingProjectId = '';
 let projectDraftLeadId = '';
+let projectDraftInvoiceId = '';
 let projectDraftTasks = [];
 let projectDraftPayments = [];
+let hrMonth = localDateString().slice(0, 7);
+let editingHrEmployeeId = '';
+let editingHrPayslipId = '';
 let editingInvoiceId = '';
 let invoiceDraftSnapshot = null;
 let invoiceDraftItems = [];
+let invoiceEditBaseline = null;
+let invoiceEditBaseVersionId = '';
+let invoiceEditDraftId = '';
+let invoiceEditRecovery = {};
+let draggedLine = null;
+let currentInvoiceVersionId = '';
+let invoiceVersionCustomerId = '';
+let conversionCustomerId = '';
+let conversionCustomerChanged = false;
+let currentCustomerId = '';
+let editingCustomerId = '';
 let driveAccountEmail = '';
 let driveAccountName = '';
 let driveFolderUrl = '';
@@ -569,6 +1323,7 @@ let driveSyncInProgress = false;
 let driveSavePending = false;
 let driveAutoConnectInProgress = false;
 let driveClientSecretRequired = false;
+let replacingHistory = false;
 
 function hydrateState(value) {
   if (!value || value.version !== 1 || !value.settings || !Array.isArray(value.quotes)) {
@@ -576,6 +1331,10 @@ function hydrateState(value) {
   }
 
   const defaults = makeDefaultState();
+  if (value.ledgerEnabled !== undefined && typeof value.ledgerEnabled !== 'boolean') throw new Error('Ledger activation status is invalid.');
+  const ledgerAccounts = normalizeLedgerAccounts(value.ledgerAccounts);
+  const ledgerJournals = normalizeLedgerJournals(value.ledgerJournals, ledgerAccounts);
+  const ledgerVendors = normalizeLedgerVendors(value.ledgerVendors);
   const packages = Array.isArray(value.settings.packages) && value.settings.packages.length
     ? value.settings.packages
         .filter((entry) => entry && typeof entry.id === 'string' && typeof entry.name === 'string')
@@ -630,8 +1389,11 @@ function hydrateState(value) {
     .map((quote) => ({
       id: quote.id,
       number: String(quote.number || ''),
+      quoteGroupId: typeof quote.quoteGroupId === 'string' && quote.quoteGroupId ? quote.quoteGroupId : quote.id,
+      approvals: normalizeQuoteApprovals(quote.approvals, quote.number, quote.id),
       issueDate: String(quote.issueDate || localDateString()),
       validityDays: Math.max(1, Number(quote.validityDays) || 30),
+      customerId: String(quote.customerId || ''),
       clientName: String(quote.clientName || ''),
       clientPhone: String(quote.clientPhone || ''),
       clientEmail: String(quote.clientEmail || ''),
@@ -664,7 +1426,7 @@ function hydrateState(value) {
         ? quote.items
             .filter((item) => item && (item.type === 'header' || item.type === 'item'))
             .map((item) => item.type === 'header'
-              ? { id: String(item.id || makeId('heading')), type: 'header', title: String(item.title || '') }
+              ? { id: String(item.id || makeId('heading')), type: 'header', headingLevel: item.headingLevel === 'room' ? 'room' : 'floor', title: String(item.title || '') }
               : {
                   id: String(item.id || makeId('line')),
                   type: 'item',
@@ -690,6 +1452,18 @@ function hydrateState(value) {
                   }))
                 })
         : []
+    }));
+  const customers = (Array.isArray(value.customers) ? value.customers : [])
+    .filter((customer) => customer && typeof customer.id === 'string')
+    .map((customer) => ({
+      id: customer.id,
+      name: String(customer.name || ''),
+      phone: String(customer.phone || ''),
+      email: String(customer.email || ''),
+      address: String(customer.address || ''),
+      googleLocation: String(customer.googleLocation || ''),
+      createdAt: String(customer.createdAt || customer.updatedAt || ''),
+      updatedAt: String(customer.updatedAt || '')
     }));
   const leadStatuses = ['new', 'contacted', 'qualified', 'proposal', 'converted', 'lost'];
   const leads = (Array.isArray(value.leads) ? value.leads : [])
@@ -717,10 +1491,12 @@ function hydrateState(value) {
       return {
         id: project.id,
         sourceLeadId: String(project.sourceLeadId || ''),
+        sourceInvoiceId: String(project.sourceInvoiceId || ''),
         name: String(project.name || ''),
         clientName: String(project.clientName || ''),
         phone: String(project.phone || ''),
         email: String(project.email || ''),
+        address: String(project.address || ''),
         googleLocation: String(project.googleLocation || ''),
         salesperson: String(project.salesperson || ''),
         status: PROJECT_STAGES.some(([value]) => value === project.status) ? project.status : 'planning',
@@ -745,11 +1521,39 @@ function hydrateState(value) {
       };
     });
   const invoiceMap = new Map();
+  const deletedInvoiceIds = Array.isArray(value.deletedInvoiceIds)
+    ? value.deletedInvoiceIds.filter((id) => typeof id === 'string')
+    : [];
   for (const entry of (Array.isArray(value.invoices) ? value.invoices : [])
     .filter((invoice) => invoice && typeof invoice.id === 'string'
+      && !deletedInvoiceIds.includes(invoice.id)
       && typeof invoice.quoteId === 'string'
       && typeof invoice.number === 'string')) {
     const snapshot = normalizeInvoiceSnapshot(entry.snapshot, entry.number, packages, defaults.settings.terms, value.settings);
+    if (entry.versions !== undefined && !Array.isArray(entry.versions)) {
+      throw new Error(`Invoice ${entry.number} has invalid version history.`);
+    }
+    const rawVersions = entry.versions || [];
+    if (rawVersions.some((version) => !version || typeof version.id !== 'string' || !version.id
+      || !version.snapshot || typeof version.snapshot !== 'object')
+      || new Set(rawVersions.map((version) => version.id)).size !== rawVersions.length) {
+      throw new Error(`Invoice ${entry.number} has invalid version history.`);
+    }
+    const versions = rawVersions
+      .map((version) => ({
+        id: version.id,
+        recordedAt: String(version.recordedAt || ''),
+        actor: String(version.actor || ''),
+        actorEmail: String(version.actorEmail || ''),
+        snapshot: normalizeInvoiceSnapshot(version.snapshot, entry.number, packages, defaults.settings.terms, value.settings)
+      }));
+    if (!versions.length) {
+      versions.push({ id: `${entry.id}-legacy-version`, recordedAt: '', actor: '', actorEmail: '', snapshot });
+    }
+    const currentVersionId = String(entry.currentVersionId || versions[versions.length - 1].id);
+    if (!versions.some((version) => version.id === currentVersionId)) {
+      throw new Error(`Invoice ${entry.number} has an invalid current version.`);
+    }
     const invoice = {
       id: entry.id,
       number: entry.number,
@@ -759,6 +1563,9 @@ function hydrateState(value) {
       clientName: snapshot.clientName,
       projectName: snapshot.projectName,
       snapshot,
+      versions,
+      currentVersionId,
+      editDraft: normalizeInvoiceEditDraft(entry.editDraft, entry.number),
       payments: (Array.isArray(entry.payments) ? entry.payments : [])
         .filter((payment) => payment && typeof payment === 'object')
         .map((payment, index) => ({
@@ -784,7 +1591,8 @@ function hydrateState(value) {
 
   return {
     version: 1,
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'leads', 'projects', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    sampleData: value.sampleData === true,
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'accounting', 'hr', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -793,16 +1601,27 @@ function hydrateState(value) {
     currentInvoiceId: invoices.some((invoice) => invoice.id === value.currentInvoiceId) ? value.currentInvoiceId : '',
     quotes,
     invoices,
+    ledgerEnabled: value.ledgerEnabled === true,
+    ledgerAccounts,
+    ledgerJournals,
+    ledgerVendors,
+    accountingEntries: normalizeAccountingEntries(value.accountingEntries),
+    hrEvents: normalizeHrEvents(value.hrEvents),
     leads,
     projects,
+    customers,
     deletedQuoteIds: Array.isArray(value.deletedQuoteIds)
       ? value.deletedQuoteIds.filter((id) => typeof id === 'string')
       : [],
+    deletedInvoiceIds,
     deletedLeadIds: Array.isArray(value.deletedLeadIds)
       ? value.deletedLeadIds.filter((id) => typeof id === 'string')
       : [],
     deletedProjectIds: Array.isArray(value.deletedProjectIds)
       ? value.deletedProjectIds.filter((id) => typeof id === 'string')
+      : [],
+    deletedAccountingEntryIds: Array.isArray(value.deletedAccountingEntryIds)
+      ? value.deletedAccountingEntryIds.filter((id) => typeof id === 'string')
       : [],
     deletedActivityIds: Array.isArray(value.deletedActivityIds)
       ? value.deletedActivityIds.filter((id) => typeof id === 'string')
@@ -865,6 +1684,22 @@ function loadStoredState() {
 state = loadStoredState();
 currentView = state.currentView;
 
+try {
+  const savedEdits = localStorage.getItem(QUOTE_DRAFTS_KEY);
+  if (savedEdits) storedQuoteEdits = JSON.parse(savedEdits);
+} catch (error) {
+  storageUnavailable = true;
+  storageMessage = error instanceof Error ? error.message : 'Quotation drafts could not be read.';
+}
+
+try {
+  const saved = localStorage.getItem(INVOICE_DRAFTS_KEY);
+  if (saved) invoiceEditRecovery = JSON.parse(saved);
+} catch (error) {
+  storageUnavailable = true;
+  storageMessage = error instanceof Error ? error.message : 'Invoice drafts could not be read.';
+}
+
 const pageContent = document.getElementById('pageContent');
 const breadcrumb = document.getElementById('breadcrumb');
 const quoteCount = document.getElementById('quoteCount');
@@ -898,6 +1733,22 @@ function setDriveStatus(message, isError = false) {
 
 function saveState({ syncDrive = true } = {}) {
   try {
+    if (quoteEdit && quoteEditIsDirty()) {
+      const previous = storedQuoteEdits[quoteEdit.quote.id];
+      const priorPending = previous?.pendingUpload ? previous : previous?.priorPending;
+      storedQuoteEdits[quoteEdit.quote.id] = {
+        ...JSON.parse(JSON.stringify(quoteEdit)),
+        ...(priorPending ? { priorPending } : {})
+      };
+    }
+    else if (quoteEdit && !storedQuoteEdits[quoteEdit.quote.id]?.pendingUpload) delete storedQuoteEdits[quoteEdit.quote.id];
+    localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
+    showToast(`Quotation edits could not be backed up on this computer. Keep this window open. ${detail}`, true);
+    return false;
+  }
+  try {
     state.currentView = currentView;
     const localState = driveHistoryReady
       ? {
@@ -906,11 +1757,22 @@ function saveState({ syncDrive = true } = {}) {
           currentInvoiceId: '',
           quotes: [],
           invoices: [],
+          accountingEntries: [],
+          ledgerAccounts: [],
+          ledgerJournals: [],
+          ledgerVendors: [],
+          ledgerEnabled: false,
+          hrEvents: [],
           leads: [],
           projects: [],
+          customers: [],
           deletedQuoteIds: [],
+          deletedInvoiceIds: [],
           deletedLeadIds: [],
-          deletedProjectIds: []
+          deletedProjectIds: [],
+          deletedAccountingEntryIds: [],
+          deletedActivityIds: [],
+          activityLog: []
         }
       : state;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(localState));
@@ -974,6 +1836,12 @@ async function persistDriveHistory() {
   const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
   const remoteState = await loadDriveBackup(token, backupFile);
   const merged = remoteState ? mergeDriveData(snapshot, remoteState) : snapshot;
+  verifyPendingInvoiceChanges(snapshot, merged, remoteState);
+  verifyPendingQuoteDeletions(merged);
+  const approvalChanged = merged.quotes.some((quote) => {
+    const before = snapshot.quotes.find((entry) => entry.id === quote.id);
+    return quote.approvals?.length && JSON.stringify(quote.approvals) !== JSON.stringify(before?.approvals || []);
+  });
   const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' }, null, 2);
   await uploadDriveFile(
     token,
@@ -983,11 +1851,168 @@ async function persistDriveHistory() {
     'application/json',
     backupFile?.id || ''
   );
-  setDriveStatus('Saved in Google Drive');
+  clearSyncedInvoiceRecovery(merged);
+  let clearedPending = false;
+  for (const [id, edit] of Object.entries(storedQuoteEdits)) {
+    const saved = merged.quotes.find((quote) => quote.id === id);
+    if (edit.pendingUpload && saved && quotePendingSynced(saved, edit.quote)) {
+      delete storedQuoteEdits[id];
+      clearedPending = true;
+    } else if (edit.priorPending && saved && sameQuote(saved, edit.priorPending.quote)) {
+      delete edit.priorPending;
+      clearedPending = true;
+    }
+  }
+  if (clearedPending) localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+  if (approvalChanged) {
+    state = mergeDriveData(state, merged);
+    const conflict = state.quotes.some((quote) => quoteGroupApproval(quote).conflict);
+    if (currentView === 'quotes') showView('quotes', { preserveSearch: true, syncDrive: false });
+    showToast(conflict ? 'Conflicting quotation approvals were found. Review the group and select the final quotation again.' : 'Quotation approvals changed on another computer. Review the latest status.', conflict);
+    setDriveStatus(conflict ? 'Review quotation approvals' : 'Saved in Google Drive', conflict);
+  } else {
+    setDriveStatus('Saved in Google Drive');
+  }
 }
 
 function findQuote(quoteId = state.currentQuoteId) {
+  if (currentView === 'builder' && quoteEdit?.quote.id === quoteId) return quoteEdit.quote;
   return state.quotes.find((quote) => quote.id === quoteId) || null;
+}
+
+function sameQuote(first, second) {
+  const normalize = (quote) => hydrateState({ ...state, quotes: [quote] }).quotes[0];
+  return JSON.stringify(normalize(first)) === JSON.stringify(normalize(second));
+}
+
+function quotePendingSynced(saved, pending) {
+  if (sameQuote(saved, pending)) return true;
+  return Boolean(pending.approvals?.length)
+    && quoteGroupId(saved) === quoteGroupId(pending)
+    && sameApprovedQuoteContent(saved, pending)
+    && pending.approvals.every((approval) => (saved.approvals || []).some((entry) =>
+      entry.id === approval.id && JSON.stringify(entry) === JSON.stringify(approval)));
+}
+
+function quoteEditIsDirty() {
+  if (!quoteEdit) return false;
+  if (quoteEdit.invalidDate !== undefined) return true;
+  const comparable = (quote) => {
+    const { updatedAt, updatedBy, updatedByEmail, ...content } = quote;
+    return JSON.stringify(content);
+  };
+  return comparable(quoteEdit.quote) !== comparable(quoteEdit.baseline);
+}
+
+function beginQuoteEdit(quoteId) {
+  if (quoteEdit?.quote.id === quoteId) return true;
+  const saved = state.quotes.find((quote) => quote.id === quoteId);
+  if (!saved) return false;
+  if (saved.approvals?.length) {
+    showToast('This approved quotation is read-only. Create a draft copy to make changes.', true);
+    return false;
+  }
+  const pending = storedQuoteEdits[quoteId];
+  if (pending && pending.account !== driveAccountEmail) {
+    showToast('This quotation has unsaved edits from a different Google account on this computer.', true);
+    return false;
+  }
+  if (pending?.pendingUpload && sameQuote(saved, pending.quote)) {
+    delete storedQuoteEdits[quoteId];
+  }
+  if (storedQuoteEdits[quoteId] && pending.account === driveAccountEmail && pending.quote?.id === quoteId && pending.baseline?.id === quoteId) {
+    quoteEdit = pending;
+    showToast('Unsaved quotation edits were restored from this computer.');
+  } else {
+    quoteEdit = {
+      account: driveAccountEmail,
+      baseline: JSON.parse(JSON.stringify(saved)),
+      quote: JSON.parse(JSON.stringify(saved)),
+      libraryChanges: {}
+    };
+  }
+  return true;
+}
+
+function finishQuoteEdit(status) {
+  if (!quoteEdit) return true;
+  if (quoteEdit.invalidDate !== undefined) {
+    showToast('Enter a valid quotation date in DD/MM/YYYY format before saving.', true);
+    pageContent.querySelector('[data-quote-field="issueDate"]')?.focus();
+    return false;
+  }
+  const original = state.quotes.find((entry) => entry.id === quoteEdit.quote.id);
+  if (!original || !sameQuote(original, quoteEdit.baseline)) {
+    showToast('This quotation changed since editing began. Your edits remain on this computer; reconnect and review the current quotation before saving.', true);
+    return false;
+  }
+  const quote = quoteEdit.quote;
+  const baseline = JSON.parse(JSON.stringify(quoteEdit.baseline));
+  quote.status = status;
+  quote.updatedAt = new Date().toISOString();
+  quote.updatedBy = currentActor().actor;
+  quote.updatedByEmail = currentActor().actorEmail;
+  const previousPending = storedQuoteEdits[quote.id];
+  storedQuoteEdits[quote.id] = { ...JSON.parse(JSON.stringify(quoteEdit)), pendingUpload: true };
+  try {
+    localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+  } catch (error) {
+    if (previousPending) storedQuoteEdits[quote.id] = previousPending;
+    else delete storedQuoteEdits[quote.id];
+    const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
+    showToast(`Quotation edits could not be backed up on this computer. Keep this window open. ${detail}`, true);
+    return false;
+  }
+  for (const [lineId, changes] of Object.entries(quoteEdit.libraryChanges || {})) {
+    const line = quote.items.find((item) => item.id === lineId && item.type === 'item');
+    if (!line) continue;
+    if (changes.name) syncLineToLibrary(quote, line, '', false);
+    for (const packageId of changes.rates || []) syncLineToLibrary(quote, line, packageId, false);
+  }
+  state.quotes[state.quotes.indexOf(original)] = JSON.parse(JSON.stringify(quote));
+  quoteEdit.baseline = JSON.parse(JSON.stringify(quote));
+  quoteEdit.libraryChanges = {};
+  storedQuoteEdits[quote.id] = { ...JSON.parse(JSON.stringify(quoteEdit)), baseline, pendingUpload: true };
+  if (!saveState()) return false;
+  return true;
+}
+
+function leaveQuoteEditor(onLeave) {
+  if (!quoteEdit || !quoteEditIsDirty()) {
+    quoteEdit = null;
+    onLeave();
+    return;
+  }
+  const dialog = document.createElement('dialog');
+  dialog.className = 'quote-leave-dialog';
+  dialog.innerHTML = `<h2>Leave this quotation?</h2><p>Save your changes as a draft, discard your changes, or continue editing.</p>
+    <div class="print-actions"><button type="button" data-choice="stay">Continue editing</button>
+    <button type="button" data-choice="discard">Discard changes</button>
+    <button type="button" data-choice="draft">Save as draft</button></div>`;
+  document.body.append(dialog);
+  dialog.addEventListener('click', (event) => {
+    const choice = event.target.closest('[data-choice]')?.dataset.choice;
+    if (!choice) return;
+    if (choice === 'draft' && !finishQuoteEdit('draft')) return;
+    if (choice === 'discard') {
+      const edit = quoteEdit;
+      const pending = storedQuoteEdits[edit.quote.id];
+      if (pending?.priorPending) storedQuoteEdits[edit.quote.id] = pending.priorPending;
+      else if (!pending?.pendingUpload) delete storedQuoteEdits[edit.quote.id];
+      quoteEdit = null;
+      if (!saveState()) {
+        if (pending) storedQuoteEdits[edit.quote.id] = pending;
+        quoteEdit = edit;
+        return;
+      }
+    } else if (choice === 'draft') {
+      quoteEdit = null;
+    }
+    dialog.close();
+    if (choice !== 'stay') onLeave();
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.showModal();
 }
 
 function findPackage(packageId) {
@@ -1020,9 +2045,39 @@ function formatDate(dateString) {
   return `${parts[3]}/${parts[2]}/${parts[1]}`;
 }
 
+function parseDisplayDate(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(text);
+  if (!match) return null;
+  const iso = `${match[3]}-${match[2]}-${match[1]}`;
+  const date = new Date(`${iso}T00:00:00Z`);
+  return Number(match[3]) >= 1000 && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
+}
+
+function dateInputValue(iso) {
+  return iso ? formatDate(iso).replace('—', '') : '';
+}
+
+function validateDateFields(container) {
+  for (const input of container.querySelectorAll('[data-date-input]')) {
+    const valid = parseDisplayDate(input.value) !== null;
+    input.setCustomValidity(valid ? '' : 'Enter a valid date in DD/MM/YYYY format.');
+    if (!input.reportValidity()) return false;
+  }
+  return true;
+}
+
 function formatActivityDate(dateString) {
   const date = new Date(String(dateString || ''));
-  return Number.isNaN(date.getTime()) ? 'Unknown time' : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? 'Unknown time' : `${formatDate(localDateString(date))} ${date.toLocaleTimeString('en-GB')}`;
+}
+
+function quoteValidityDate(quote) {
+  const date = new Date(`${quote.issueDate || localDateString()}T12:00:00`);
+  if (!Number.isFinite(date.getTime())) return '';
+  date.setDate(date.getDate() + Math.max(1, Number(quote.validityDays) || 30));
+  return localDateString(date);
 }
 
 function packageQuoteTotals(quote, packageId) {
@@ -1040,7 +2095,42 @@ function packageQuoteTotals(quote, packageId) {
 }
 
 function quotePageStatus(quote) {
+  const approval = quoteGroupApproval(quote);
+  if (approval.conflict) return 'Approval conflict';
+  if (approval.current?.quoteId === quote.id) return 'Final / Approved';
+  if (approval.current?.event.supersededQuoteIds.includes(quote.id) || quote.approvals?.length) return 'Superseded';
   return quote.status === 'saved' ? 'Saved' : 'Draft';
+}
+
+function quoteGroupId(quote) {
+  return quote.quoteGroupId || quote.id;
+}
+
+function sameApprovedQuoteContent(first, second) {
+  const fields = ['id', 'number', 'issueDate', 'validityDays', 'customerId', 'clientName', 'clientPhone',
+    'clientEmail', 'clientAddress', 'projectName', 'packageId', 'packageFinishes', 'discountPercent',
+    'taxRate', 'presentationPackageId', 'terms', 'items'];
+  return JSON.stringify(fields.map((field) => first[field])) === JSON.stringify(fields.map((field) => second[field]));
+}
+
+function quoteGroupApproval(quote, quotes = state.quotes) {
+  const events = quotes.filter((entry) => quoteGroupId(entry) === quoteGroupId(quote))
+    .flatMap((entry) => (entry.approvals || []).map((event) => ({ quoteId: entry.id, event })));
+  const heads = events.filter(({ event }) => !events.some((other) => other.event.ancestors.includes(event.id)));
+  return { events, heads, current: heads.length === 1 ? heads[0] : null, conflict: events.length > 0 && heads.length !== 1 };
+}
+
+function approvedQuoteSnapshot(quote) {
+  const approval = quoteGroupApproval(quote);
+  const choices = approval.heads.filter((entry) => entry.quoteId === quote.id);
+  if (choices.length > 1) {
+    return selectedQuoteApprovalQuoteId === quote.id
+      ? choices.find((entry) => entry.event.id === selectedQuoteApprovalId)?.event.snapshot || null
+      : null;
+  }
+  const current = approval.current?.quoteId === quote.id ? approval.current.event : null;
+  const event = current || (quote.approvals || []).at(-1);
+  return event?.snapshot || null;
 }
 
 function breadcrumbMarkup(title) {
@@ -1061,6 +2151,7 @@ function updateNavigation() {
     if (button.dataset.nav === 'leads') leadCount.textContent = String(historyAvailable ? state.leads.length : 0);
     if (button.dataset.nav === 'projects') projectCount.textContent = String(historyAvailable ? state.projects.length : 0);
     if (button.dataset.nav === 'invoices') invoiceCount.textContent = String(historyAvailable ? state.invoices.length : 0);
+    if (button.dataset.nav === 'customers') document.getElementById('customerCount').textContent = String(historyAvailable ? state.customers.length : 0);
   });
   const salesNavigation = document.getElementById('salesNavigation');
   if (salesNavigation) {
@@ -1069,7 +2160,12 @@ function updateNavigation() {
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
 }
 
-function showView(view, { preserveSearch = false } = {}) {
+function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
+  if (replacingHistory) return;
+  if (currentView === 'settings' && settingsPage === 'employees' && editingHrEmployeeId && view !== 'settings') {
+    if (!window.confirm('Leave the employee form? Unsaved changes will be lost.')) return;
+    editingHrEmployeeId = '';
+  }
   if ((!driveHistoryReady || !navigator.onLine) && view !== 'settings') {
     currentView = 'dashboard';
     state.currentView = currentView;
@@ -1079,7 +2175,7 @@ function showView(view, { preserveSearch = false } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'leads', 'projects', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'accounting', 'hr', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (!hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
@@ -1095,12 +2191,41 @@ function showView(view, { preserveSearch = false } = {}) {
   currentView = view === requestedView || (requestedView === 'invoice-conversion' && view === 'invoice')
     ? view
     : 'dashboard';
+  if (currentView !== 'accounting') editingAccountingEntryId = '';
+  if (currentView === 'builder') {
+    const saved = state.quotes.find((entry) => entry.id === state.currentQuoteId);
+    const pending = saved && storedQuoteEdits[saved.id];
+    if (pending?.pendingUpload && pending.quote?.approvals?.length && !quotePendingSynced(saved, pending.quote)) {
+      if (pending.account !== driveAccountEmail) {
+        showToast('This quotation has a pending approval from another Google account on this computer.', true);
+        currentView = 'quotes';
+      } else {
+        quoteEdit = pending;
+        if (!finishQuoteEdit('saved')) {
+          quoteEdit = null;
+          currentView = 'quotes';
+        } else {
+          quoteEdit = null;
+        }
+      }
+    } else if (saved?.approvals?.length) quoteEdit = null;
+    else if (!beginQuoteEdit(state.currentQuoteId)) currentView = 'quotes';
+  }
   if (currentView !== 'invoice') {
     editingInvoiceId = '';
     invoiceDraftSnapshot = null;
     invoiceDraftItems = [];
+    invoiceEditBaseline = null;
+    invoiceEditBaseVersionId = '';
+    invoiceEditDraftId = '';
+    currentInvoiceVersionId = '';
+    invoiceVersionCustomerId = '';
   }
   if (!preserveSearch && currentView !== 'quotes') quoteSearch = '';
+  if (currentView !== 'customers') {
+    currentCustomerId = '';
+    editingCustomerId = '';
+  }
   if (!preserveSearch && currentView !== 'leads') {
     leadSearch = '';
     leadStatusFilter = '';
@@ -1111,6 +2236,7 @@ function showView(view, { preserveSearch = false } = {}) {
     projectStatusFilter = '';
     editingProjectId = '';
     projectDraftLeadId = '';
+    projectDraftInvoiceId = '';
     projectDraftTasks = [];
   }
   state.currentView = currentView;
@@ -1125,8 +2251,12 @@ function showView(view, { preserveSearch = false } = {}) {
       ? `Invoice ${state.invoices.find((entry) => entry.id === state.currentInvoiceId).number}`
       : 'Invoice',
     'invoice-conversion': 'Create invoice',
+    customers: 'Customers',
     leads: 'Lead management',
     projects: 'Project management',
+    reports: 'Reports',
+    accounting: 'Accounting',
+    hr: 'HR management',
     builder: quote ? `Quotation ${quote.number}` : 'New quotation',
     catalog: 'Line item library',
     settings: 'Settings'
@@ -1134,8 +2264,12 @@ function showView(view, { preserveSearch = false } = {}) {
   breadcrumbMarkup(viewTitle);
 
   if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
+  else if (currentView === 'reports') pageContent.innerHTML = renderReports();
+  else if (currentView === 'accounting') pageContent.innerHTML = renderAccounting();
+  else if (currentView === 'hr') pageContent.innerHTML = renderHr();
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
+  else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
   else if (currentView === 'invoice') {
     const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
     if (invoice) pageContent.innerHTML = renderInvoiceDetail(invoice);
@@ -1157,7 +2291,7 @@ function showView(view, { preserveSearch = false } = {}) {
   }
   else if (currentView === 'leads') pageContent.innerHTML = renderLeads();
   else if (currentView === 'projects') pageContent.innerHTML = renderProjects();
-  else if (currentView === 'builder' && quote) pageContent.innerHTML = renderBuilder(quote);
+  else if (currentView === 'builder' && quote) pageContent.innerHTML = quote.approvals?.length ? renderApprovedQuote(quote) : renderBuilder(quote);
   else if (currentView === 'builder') {
     currentView = 'dashboard';
     state.currentView = currentView;
@@ -1168,7 +2302,10 @@ function showView(view, { preserveSearch = false } = {}) {
   else pageContent.innerHTML = renderSettings();
 
   applyRoleUi();
-  saveState();
+  if (currentView === 'invoice' && editingInvoiceId && !invoiceEditBaseline) {
+    invoiceEditBaseline = readInvoiceDraftSnapshot();
+  }
+  saveState({ syncDrive });
 }
 
 function applyRoleUi() {
@@ -1186,60 +2323,613 @@ function applyRoleUi() {
 }
 
 function renderCloudAccess() {
-  const pendingCount = state.quotes.length + state.invoices.length + state.leads.length + state.projects.length;
+  const pendingCount = state.quotes.length + state.invoices.length + state.customers.length + state.leads.length + state.projects.length;
   const offline = !navigator.onLine;
   const reconnecting = driveAutoConnectInProgress;
+  const clientId = state.settings.googleDriveClientId.trim();
+  const setupOpen = driveClientSecretRequired || (clientId && !/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId));
   return `
     <div class="cloud-gate">
       <div class="cloud-gate-card">
-        <span class="cloud-gate-icon" aria-hidden="true">☁</span>
-        <p class="eyebrow">Your history lives in Google Drive</p>
-        <h1>${offline ? 'Internet connection required' : reconnecting ? 'Reconnecting to Google Drive…' : 'Connect to continue'}</h1>
-        <p>Quote Studio stores quotations, invoices, leads and projects in your Google Drive account, not on this computer. An internet connection is required to open and save your history.</p>
+        <div class="cloud-welcome-mark" aria-hidden="true">
+          <span class="cloud-welcome-line"></span><span class="cloud-welcome-symbol">✦</span><span class="cloud-welcome-line"></span>
+        </div>
+        <p class="eyebrow">La Casa · Quote Studio</p>
+        <h1>${offline ? 'Let’s get you back online' : reconnecting ? 'Welcome back' : 'Welcome to your workspace'}</h1>
+        <p class="cloud-intro">${offline ? 'Connect to the internet to open your workspace.' : reconnecting ? 'Reconnecting to your Google Drive. Your workspace will be ready shortly.' : 'From the first idea to the finished space, keep your work together in one place.'}</p>
+        <div class="cloud-feature-list" aria-label="Your workspace">
+          <span>Customers</span><span>Quotations</span><span>Invoices</span><span>Projects</span>
+        </div>
+        <div class="cloud-connection">
+          <span class="cloud-gate-icon" aria-hidden="true">☁</span>
+          <div><strong>Your workspace, on Google Drive</strong><p>Connect your Google account to open and save your business history. Internet access is required.</p></div>
+        </div>
         ${pendingCount ? `<p class="cloud-migration-note">${pendingCount} existing record${pendingCount === 1 ? '' : 's'} will be merged into Drive when you connect. Local history is removed only after the Drive save succeeds.</p>` : ''}
-        <label class="field-group cloud-client-field">
-          <span class="field-label">Google OAuth ${hasDesktopGoogleDriveAuth ? 'Desktop' : 'Web'} Client ID</span>
-          <input class="form-control" id="cloudClientId" type="text" value="${escapeHtml(state.settings.googleDriveClientId)}" placeholder="000000000000-abc123.apps.googleusercontent.com" maxlength="220" autocomplete="off" spellcheck="false">
-        </label>
-        ${driveClientSecretRequired && hasDesktopGoogleDriveAuth ? `
+        <button class="button button-primary cloud-connect-button" type="button" data-action="sync-drive" ${offline || reconnecting ? 'disabled' : ''}>${offline ? 'Internet connection required' : reconnecting ? 'Reconnecting…' : 'Continue with Google Drive'} <span aria-hidden="true">→</span></button>
+        <p class="cloud-privacy-note">Sign in with Google. Never enter your Google account password in Quote Studio.</p>
+        <details class="cloud-setup" id="cloudSetup" ${setupOpen ? 'open' : ''}>
+          <summary>First-time setup or connection help</summary>
+          <p>Each computer needs a Google OAuth client ID before its first connection. Ask your administrator for it if you do not have one.</p>
           <label class="field-group cloud-client-field">
-            <span class="field-label">Google OAuth client secret</span>
-            <input class="form-control" id="cloudClientSecret" type="password" maxlength="1024" autocomplete="off">
-            <span class="field-help">Google requires this for the saved OAuth client. It is encrypted on this computer and never sent to Drive.</span>
+            <span class="field-label">Google OAuth ${hasDesktopGoogleDriveAuth ? 'Desktop' : 'Web'} Client ID</span>
+            <input class="form-control" id="cloudClientId" type="text" value="${escapeHtml(state.settings.googleDriveClientId)}" placeholder="000000000000-abc123.apps.googleusercontent.com" maxlength="220" autocomplete="off" spellcheck="false">
           </label>
-        ` : ''}
-        <p class="field-help">${hasDesktopGoogleDriveAuth
-          ? 'Create a Desktop app OAuth client ID and enable the Google Drive API. The first connection opens your system browser; later launches reconnect using credentials encrypted by this computer.'
-          : 'Create a Web application OAuth client ID, enable the Google Drive API, and add http://127.0.0.1:49583 as an authorized JavaScript origin.'}</p>
-        <button class="button button-primary cloud-connect-button" type="button" data-action="sync-drive" ${offline || reconnecting ? 'disabled' : ''}>${offline ? 'Connect to the internet to continue' : reconnecting ? 'Reconnecting automatically…' : 'Connect Google Drive &amp; open Quote Studio'}</button>
-        <p class="cloud-privacy-note">Never enter your Google account password here. OAuth credentials are stored securely on this computer.</p>
+          ${driveClientSecretRequired && hasDesktopGoogleDriveAuth ? `
+            <label class="field-group cloud-client-field">
+              <span class="field-label">Google OAuth client secret</span>
+              <input class="form-control" id="cloudClientSecret" type="password" maxlength="1024" autocomplete="off">
+              <span class="field-help">Google requires this for the saved OAuth client. It is encrypted on this computer and never sent to Drive.</span>
+            </label>
+          ` : ''}
+          <p class="field-help">${hasDesktopGoogleDriveAuth
+            ? 'Create a Desktop app OAuth client ID and enable the Google Drive API. The first connection opens your system browser; later launches reconnect using credentials encrypted by this computer.'
+            : 'Create a Web application OAuth client ID, enable the Google Drive API, and add http://127.0.0.1:49583 as an authorized JavaScript origin.'}</p>
+        </details>
       </div>
     </div>
   `;
 }
 
+function reportInvoiceGroups(invoices) {
+  const groups = new Map();
+  for (const invoice of invoices) {
+    const currency = invoice.snapshot.companyDetails.currency;
+    const totals = invoicePaymentTotals(invoice);
+    const group = groups.get(currency) || { count: 0, invoiceTotal: 0, received: 0, due: 0, credit: 0 };
+    group.count += 1;
+    for (const key of ['invoiceTotal', 'received', 'due', 'credit']) group[key] += Math.round(totals[key] * 100);
+    groups.set(currency, group);
+  }
+  return groups;
+}
+
+function saveAccountingEntry(form) {
+  const values = new FormData(form);
+  const type = String(values.get('type') || '');
+  const date = String(values.get('date') || '');
+  const category = String(values.get('category') || '');
+  const amount = Number(values.get('amount'));
+  const amountCents = Math.round(amount * 100);
+  const description = String(values.get('description') || '').trim();
+  if (!['income', 'expense'].includes(type)
+    || !validAccountingDate(date)
+    || !ACCOUNTING_CATEGORIES[type].includes(category)
+    || !Number.isFinite(amount) || !Number.isSafeInteger(amountCents)
+    || amountCents < 1 || amountCents > ACCOUNTING_MAX_CENTS
+    || !description || description.length > 500) {
+    showToast('Enter a valid type, date, category, amount, and description for this entry.', true);
+    return false;
+  }
+  const entryId = String(values.get('entryId') || '');
+  const previous = entryId
+    ? state.accountingEntries.find((entry) => entry.id === entryId)
+    : null;
+  if (entryId && (!previous || editingAccountingEntryId !== entryId)) {
+    showToast('This cashbook entry could not be found. Refresh the ledger and try again.', true);
+    return false;
+  }
+  const now = new Date().toISOString();
+  const entry = {
+    id: previous?.id || makeId('accounting'),
+    type,
+    date,
+    category,
+    party: String(values.get('party') || '').trim().slice(0, 160),
+    description,
+    paymentMethod: String(values.get('paymentMethod') || '').trim().slice(0, 40),
+    reference: String(values.get('reference') || '').trim().slice(0, 100),
+    amountCents,
+    createdAt: previous?.createdAt || now,
+    updatedAt: now
+  };
+  state.accountingEntries = normalizeAccountingEntries([
+    ...state.accountingEntries.filter((candidate) => candidate.id !== entry.id),
+    entry
+  ]);
+  state.deletedAccountingEntryIds = state.deletedAccountingEntryIds.filter((id) => id !== entry.id);
+  editingAccountingEntryId = '';
+  addActivity(previous ? 'updated' : 'created', 'accounting', entry.id, `${type === 'income' ? 'Income' : 'Expense'}: ${description}`);
+  showView('accounting');
+  showToast(previous ? 'Cashbook entry updated.' : 'Cashbook entry added.');
+  return true;
+}
+
+function deleteAccountingEntry(entryId) {
+  const entry = state.accountingEntries.find((candidate) => candidate.id === entryId);
+  if (!entry || !window.confirm(`Delete this ${entry.type} entry: ${entry.description}? This cannot be undone.`)) return;
+  state.accountingEntries = state.accountingEntries.filter((candidate) => candidate.id !== entry.id);
+  state.deletedAccountingEntryIds = [...new Set([...state.deletedAccountingEntryIds, entry.id])];
+  if (editingAccountingEntryId === entry.id) editingAccountingEntryId = '';
+  addActivity('deleted', 'accounting', entry.id, `${entry.type === 'income' ? 'Income' : 'Expense'}: ${entry.description}`);
+  showView('accounting');
+  showToast('Cashbook entry deleted.');
+}
+
+async function commitLedgerChange(applyChange, successMessage, permission = 'accounting.edit') {
+  if (!hasPermission(permission) || replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
+    showToast('Connect to Drive and wait for sync before changing the ledger.', true);
+    return false;
+  }
+  const expected = JSON.stringify([state.ledgerEnabled, state.ledgerAccounts, state.ledgerJournals, state.ledgerVendors]);
+  replacingHistory = true;
+  driveSyncInProgress = true;
+  window.clearTimeout(driveSaveTimer);
+  setDriveStatus('Saving ledger to Google Drive…');
+  let uploaded = false;
+  let failure = '';
+  try {
+    await driveSaveQueue;
+    if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before saving.');
+    const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
+    const token = await getDriveAccessToken();
+    if (!token) throw new Error('Google Drive authorization is required.');
+    const folder = await findOrCreateDriveFolder(token);
+    const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
+    const remote = await loadDriveBackup(token, backupFile);
+    if (!remote) throw new Error('The shared workspace backup could not be found.');
+    const merged = mergeDriveData(snapshot, remote);
+    verifyPendingInvoiceChanges(snapshot, merged, remote);
+    verifyPendingQuoteDeletions(merged);
+    if (!hasPermissionForSettings(merged.settings, permission)) throw new Error('Your permission to change the ledger changed.');
+    if (JSON.stringify([merged.ledgerEnabled, merged.ledgerAccounts, merged.ledgerJournals, merged.ledgerVendors]) !== expected) {
+      throw new Error('The ledger changed elsewhere. Reconnect and review it before saving.');
+    }
+    applyChange(merged);
+    const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
+    uploaded = true;
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    const verified = await loadDriveBackup(token, backupFile);
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
+    clearSyncedInvoiceRecovery(verified);
+    state = verified;
+    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+  } catch (error) {
+    failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
+    driveHistoryReady = false;
+  } finally {
+    driveSavePending = false;
+    driveSyncInProgress = false;
+    replacingHistory = false;
+  }
+  if (failure) {
+    setDriveStatus('Reconnect and inspect Drive', true);
+    showToast(`${uploaded ? 'Ledger save was not confirmed; Drive may have changed.' : 'No ledger update was uploaded.'} Reconnect and review before retrying. ${failure}`, true);
+    return false;
+  }
+  setDriveStatus('Saved in Google Drive');
+  showView(currentView, { syncDrive: false });
+  showToast(successMessage);
+  return true;
+}
+
+async function activateLedger() {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure the financial ledger.', true);
+  if (state.ledgerEnabled) return;
+  if (!window.confirm('Activate the double-entry ledger for this workspace? All existing invoices and payments will appear in the statements. Invoice edits will restate past reports, and posted invoices cannot be deleted. The existing cashbook remains separate. Update all installations before continuing.')) return;
+  await commitLedgerChange((data) => { data.ledgerEnabled = true; }, 'Financial ledger activated.', 'settings.edit');
+}
+
+async function addLedgerAccount(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can change accounts.', true);
+  const values = new FormData(form);
+  const name = String(values.get('name') || '').trim();
+  const type = String(values.get('type') || '');
+  if (!name || name.length > 100 || !LEDGER_TYPES.includes(type)) return showToast('Enter a valid account name and type.', true);
+  if ([...LEDGER_DEFAULT_ACCOUNTS, ...state.ledgerAccounts].some((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    return showToast('An account with that name already exists.', true);
+  }
+  const account = { id: makeId('account'), name, type };
+  await commitLedgerChange((data) => {
+    if (!data.ledgerEnabled) throw new Error('Activate the ledger first.');
+    if ([...LEDGER_DEFAULT_ACCOUNTS, ...data.ledgerAccounts].some((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      throw new Error('An account with that name already exists.');
+    }
+    data.ledgerAccounts = normalizeLedgerAccounts([...data.ledgerAccounts, account]);
+  }, 'Account added to the chart.', 'settings.edit');
+}
+
+async function saveLedgerVendor(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can change vendors.', true);
+  const values = new FormData(form);
+  const id = String(values.get('id') || '');
+  const fields = Object.fromEntries(['name', 'phone', 'email', 'address'].map((key) => [key, String(values.get(key) || '').trim()]));
+  if (!fields.name || fields.name.length > 120 || fields.phone.length > 40 || fields.email.length > 180 || fields.address.length > 260) {
+    return showToast('Enter a valid vendor name and contact details.', true);
+  }
+  const existing = id ? state.ledgerVendors.find((vendor) => vendor.id === id) : null;
+  if (id && !existing) return showToast('This vendor could not be found. Reconnect and try again.', true);
+  const vendor = {
+    id: id || makeId('vendor'), ...fields,
+    updatedAt: new Date(Math.max(Date.now(), existing ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString()
+  };
+  await commitLedgerChange((data) => {
+    if (!data.ledgerEnabled) throw new Error('Activate the ledger first.');
+    if (id && !data.ledgerVendors.some((entry) => entry.id === id)) throw new Error('This vendor could not be found.');
+    data.ledgerVendors = normalizeLedgerVendors([...data.ledgerVendors.filter((entry) => entry.id !== vendor.id), vendor]);
+  }, 'Vendor saved and verified in Google Drive.', 'settings.edit');
+}
+
+function ledgerSelectedParty(data, selection) {
+  if (!selection) return null;
+  const separator = selection.indexOf(':');
+  const type = selection.slice(0, separator);
+  const id = selection.slice(separator + 1);
+  if (separator < 1 || !id || !['customer', 'vendor'].includes(type)) throw new Error('Select a valid customer or vendor.');
+  const party = (type === 'customer' ? data.customers : data.ledgerVendors).find((entry) => entry.id === id);
+  if (!party) throw new Error('The selected customer or vendor no longer exists. Reconnect and select again.');
+  return ledgerPartySnapshot(type, party);
+}
+
+async function addLedgerJournal(form) {
+  const values = new FormData(form);
+  const date = String(values.get('date') || '');
+  const currency = String(values.get('currency') || '');
+  const description = String(values.get('description') || '').trim();
+  const cashFlow = String(values.get('cashFlow') || '');
+  const lines = [];
+  const partySelections = [];
+  for (const row of form.querySelectorAll('[data-ledger-line]')) {
+    const accountId = row.querySelector('[name="accountId"]').value;
+    const debitText = row.querySelector('[name="debit"]').value.trim();
+    const creditText = row.querySelector('[name="credit"]').value.trim();
+    const debit = debitText ? hrParseAmount(debitText) : 0;
+    const credit = creditText ? hrParseAmount(creditText) : 0;
+    if (debit === null || credit === null || (debit > 0) === (credit > 0)) {
+      return showToast('Each journal line needs either a positive debit or a positive credit, with at most two decimal places.', true);
+    }
+    const selection = row.querySelector('[name="party"]').value;
+    let party;
+    try {
+      party = ledgerSelectedParty(state, selection);
+    } catch (error) {
+      return showToast(error instanceof Error ? error.message : 'The selected party is invalid.', true);
+    }
+    partySelections.push(selection);
+    lines.push({ accountId, amountCents: debit || -credit, ...(party ? { party } : {}) });
+  }
+  const journal = { id: makeId('journal'), date, currency, description, cashFlow, lines, at: new Date().toISOString(), ...currentActor() };
+  try {
+    normalizeLedgerJournals([journal], state.ledgerAccounts);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The journal is invalid.', true);
+  }
+  await commitLedgerChange((data) => {
+    if (!data.ledgerEnabled) throw new Error('Activate the ledger first.');
+    for (let index = 0; index < lines.length; index += 1) {
+      if (JSON.stringify(ledgerSelectedParty(data, partySelections[index])) !== JSON.stringify(lines[index].party || null)) {
+        throw new Error('A selected customer or vendor changed. Reconnect and review before posting.');
+      }
+    }
+    data.ledgerJournals = normalizeLedgerJournals([...data.ledgerJournals, journal], data.ledgerAccounts);
+  }, 'Journal posted and verified in Google Drive.');
+}
+
+function ledgerVendorForm(vendor = {}) {
+  return `<form data-ledger-vendor-form class="form-grid form-grid-three">
+    <input type="hidden" name="id" value="${escapeHtml(vendor.id || '')}">
+    <label class="field-group"><span class="field-label">Vendor name</span><input class="form-control" name="name" maxlength="120" required value="${escapeHtml(vendor.name || '')}"></label>
+    <label class="field-group"><span class="field-label">Phone</span><input class="form-control" name="phone" type="tel" maxlength="40" value="${escapeHtml(vendor.phone || '')}"></label>
+    <label class="field-group"><span class="field-label">Email</span><input class="form-control" name="email" type="email" maxlength="180" value="${escapeHtml(vendor.email || '')}"></label>
+    <label class="field-group form-span-2"><span class="field-label">Address</span><input class="form-control" name="address" maxlength="260" value="${escapeHtml(vendor.address || '')}"></label>
+    <button class="button button-secondary" type="submit">${vendor.id ? 'Save vendor' : 'Add vendor'}</button>
+  </form>`;
+}
+
+function ledgerLineMarkup(accounts) {
+  const partyOptions = (type, parties) => parties.map((entry) => {
+    const party = ledgerPartySnapshot(type, entry);
+    return `<option value="${escapeHtml(`${type}:${party.id}`)}">${escapeHtml([party.name, party.phone || party.email].filter(Boolean).join(' - '))}</option>`;
+  }).join('');
+  return `<div class="ledger-line" data-ledger-line>
+    <label class="field-group"><span class="field-label">Account</span><select class="form-control" name="accountId" required>${accounts.map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)} (${escapeHtml(account.type)})</option>`).join('')}</select></label>
+    <label class="field-group"><span class="field-label">Customer or vendor (optional)</span><select class="form-control" name="party"><option value="">No customer or vendor</option><optgroup label="Customers">${partyOptions('customer', state.customers)}</optgroup><optgroup label="Vendors">${partyOptions('vendor', state.ledgerVendors)}</optgroup></select></label>
+    <label class="field-group"><span class="field-label">Debit</span><input class="form-control" name="debit" type="number" min="0" step="0.01" placeholder="0.00"></label>
+    <label class="field-group"><span class="field-label">Credit</span><input class="form-control" name="credit" type="number" min="0" step="0.01" placeholder="0.00"></label>
+    <button class="button button-quiet button-small" type="button" data-action="ledger-remove-line" aria-label="Remove journal line">Remove</button>
+  </div>`;
+}
+
+function renderLedgerReports(report, currency) {
+  const amount = (value) => money((value === 0 ? 0 : value) / 100, currency);
+  const rows = (types, source, sign = 1) => report.accounts.filter((account) => types.includes(account.type))
+    .map((account) => `<tr><td>${escapeHtml(account.name)}</td><td class="text-right">${amount(sign * source.get(account.id))}</td></tr>`).join('');
+  const section = (title, body) => `<section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><tbody>${body}</tbody></table></div></div></section>`;
+  const line = (label, value) => `<tr><td><strong>${label}</strong></td><td class="text-right"><strong>${amount(value)}</strong></td></tr>`;
+  const profit = section(`Profit &amp; loss · ${escapeHtml(ledgerReportStart)} to ${escapeHtml(ledgerReportEnd)}`,
+    `<tr><th colspan="2">Income</th></tr>${rows(['income'], report.period, -1)}${line('Total income', report.income)}
+     <tr><th colspan="2">Expenses</th></tr>${rows(['expense'], report.period)}${line('Total expenses', report.expenses)}${line('Net profit / loss', report.profit)}`);
+  const balance = section(`Balance sheet · as of ${escapeHtml(ledgerReportEnd)}`,
+    `<tr><th colspan="2">Assets</th></tr>${rows(['cash', 'asset'], report.balances)}${line('Total assets', report.assets)}
+     <tr><th colspan="2">Liabilities</th></tr>${rows(['liability'], report.balances, -1)}${line('Total liabilities', report.liabilities)}
+     <tr><th colspan="2">Equity</th></tr>${rows(['equity'], report.balances, -1)}${line('Cumulative earnings', report.earnings)}${line('Total equity', report.equity)}${line('Liabilities and equity', report.liabilities + report.equity)}${line('Difference (should be zero)', report.assets - report.liabilities - report.equity)}`);
+  const flowRows = LEDGER_CASH_FLOWS.map((type) => {
+    const label = type[0].toUpperCase() + type.slice(1);
+    const group = report.cashFlow[type];
+    return `<tr><th colspan="2">${label} activities</th></tr>${line('Cash receipts', group.receipts)}${line('Cash payments', -group.payments)}${line(`Net ${type} cash flow`, group.receipts - group.payments)}`;
+  }).join('');
+  const flow = section(`Cash flow (direct) · ${escapeHtml(ledgerReportStart)} to ${escapeHtml(ledgerReportEnd)}`,
+    `${line('Opening cash and bank', report.openingCash)}${flowRows}${line('Net cash movement', report.closingCash - report.openingCash)}${line('Closing cash and bank', report.closingCash)}`);
+  return `<div class="settings-stack">${profit}${balance}${flow}</div>`;
+}
+
+function renderLedger() {
+  if (!state.ledgerEnabled) return `<div class="page-heading"><div><p class="eyebrow">Accrual accounting</p><h1>Financial statements</h1><p>Chart of accounts, balanced journals and financial reports.</p></div></div>
+    <section class="section-card"><div class="section-card-body">
+      <p>Activate the ledger to include all existing invoices and their payments automatically. Invoice revisions restate prior reports; posted invoices cannot be deleted. The previous cashbook remains separate.</p>
+      <p>Review undated payments before running statements. Update all installations and back up the shared Drive file first.</p>
+      <p>Ask an Admin to activate the ledger in Settings → Chart of accounts.</p>
+    </div></section>`;
+  const accounts = [...LEDGER_DEFAULT_ACCOUNTS, ...state.ledgerAccounts];
+  const currency = ledgerReportCurrency || state.settings.currency;
+  let reports;
+  try {
+    reports = renderLedgerReports(ledgerStatements(state, currency, ledgerReportStart, ledgerReportEnd), currency);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'The statements could not be calculated.';
+    reports = `<p class="report-notice" role="alert"><strong>Statements unavailable:</strong> ${escapeHtml(detail)}</p>`;
+  }
+  const currencies = (selected) => CURRENCY_OPTIONS.map(([code, label]) => `<option value="${escapeHtml(code)}" ${selected === code ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  const partyDetails = (party) => `${escapeHtml(party.type === 'customer' ? 'Customer' : 'Vendor')}: ${[party.name, party.phone, party.email, party.address].filter(Boolean).map(escapeHtml).join('<br>')}`;
+  const journalRows = state.ledgerJournals.filter((entry) => entry.currency === currency)
+    .slice().sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at))
+    .map((entry) => `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(entry.description)}${entry.party ? `<br><span class="field-help">Journal-level party (previous format):<br>${partyDetails(entry.party)}</span>` : ''}</td><td>${entry.lines.map((line) => `<div class="ledger-posted-line">${escapeHtml(accounts.find((account) => account.id === line.accountId).name)}: ${line.amountCents > 0 ? 'Dr' : 'Cr'} ${money(Math.abs(line.amountCents) / 100, currency)}${line.party ? `<br><span class="field-help">${partyDetails(line.party)}</span>` : ''}</div>`).join('')}</td><td>${escapeHtml(entry.cashFlow || 'Non-cash')}</td></tr>`).join('');
+  return `<div class="page-heading"><div><p class="eyebrow">Accrual accounting</p><h1>Financial statements</h1><p>Balanced journals and automatic invoice postings, reported separately by currency.</p></div></div>
+    <p class="report-notice">Invoice edits and payment-date corrections restate past reports. Invoice tax posts to sales tax payable; receipts post to combined cash and bank. Cashbook entries, payroll and project estimates are not posted. This is not a GST return or tax filing.</p>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Report period</h2><p>Balance sheet is cumulative through the end date; profit and cash flow use the selected period.</p></div></div><div class="section-card-body">
+      <form id="ledgerReportForm" data-period-form class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Currency</span><select class="form-control" name="currency">${currencies(currency)}</select></label>
+        ${reportPeriodFields({ preset: ledgerReportPreset, start: ledgerReportStart, end: ledgerReportEnd }, false)}
+        <button class="button button-secondary" type="submit">Update statements</button>
+      </form>
+    </div></section>
+    ${reports}
+    ${hasPermission('accounting.edit') ? `<section class="section-card ledger-section"><div class="section-card-heading"><div><h2>Post journal</h2><p>Enter balanced debit and credit lines. Optionally select a customer or vendor for each line. For opening cash, choose Opening balance and select a report period starting after the opening date. Use separate journals for different cash-flow activities. Correct a posted journal with a reversing journal and then the correction.</p></div></div><div class="section-card-body">
+      <form id="ledgerJournalForm">
+        <div class="form-grid form-grid-three">
+          <label class="field-group"><span class="field-label">Date</span><input class="form-control" name="date" type="date" value="${localDateString()}" required></label>
+          <label class="field-group"><span class="field-label">Currency</span><select class="form-control" name="currency">${currencies(currency)}</select></label>
+          <label class="field-group"><span class="field-label">Cash-flow activity</span><select class="form-control" name="cashFlow"><option value="">Not a cash movement</option><option value="operating">Operating</option><option value="investing">Investing</option><option value="financing">Financing</option><option value="opening">Opening balance</option></select></label>
+          <label class="field-group form-span-2"><span class="field-label">Description</span><input class="form-control" name="description" maxlength="500" required></label>
+        </div>
+        <div id="ledgerLines">${ledgerLineMarkup(accounts)}${ledgerLineMarkup(accounts)}</div>
+        <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="ledger-add-line">Add line</button><button class="button button-primary" type="submit">Post journal</button></div>
+      </form>
+    </div></section>` : ''}
+    <section class="section-card ledger-section"><div class="section-card-heading"><div><h2>Posted manual journals · ${escapeHtml(currency)}</h2><p>Invoice and payment postings are calculated from current invoice records and are not listed here.</p></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Description</th><th>Lines and parties at posting</th><th>Cash flow</th></tr></thead><tbody>${journalRows || '<tr><td colspan="4">No manual journals in this currency.</td></tr>'}</tbody></table></div></div></section>`;
+}
+
+function renderAccountingSettings(page) {
+  if (!driveHistoryReady || !navigator.onLine) return '<p class="report-notice">Connect to Google Drive to manage the financial ledger and vendors.</p>';
+  if (!state.ledgerEnabled) return `<section class="section-card"><div class="section-card-heading"><div><h2>Activate financial ledger</h2></div></div><div class="section-card-body">
+    <p>Activation includes all existing invoices and payments. Invoice revisions restate prior reports, and posted invoices cannot be deleted. The cashbook remains separate. Update all installations and back up Drive first.</p>
+    <button class="button button-primary" type="button" data-action="ledger-activate">Activate financial ledger</button>
+  </div></section>`;
+  if (page === 'vendors') return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors</h2><p>Changes do not alter posted journals.</p></div></div><div class="section-card-body">
+    ${state.ledgerVendors.length ? state.ledgerVendors.map((vendor) => `<details><summary>${escapeHtml([vendor.name, vendor.phone || vendor.email].filter(Boolean).join(' - '))}</summary>${ledgerVendorForm(vendor)}</details>`).join('') : '<p>No vendors yet.</p>'}
+    <details><summary class="button button-secondary">+ Add vendor</summary>${ledgerVendorForm()}</details>
+  </div></section>`;
+  const accounts = [...LEDGER_DEFAULT_ACCOUNTS, ...state.ledgerAccounts];
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Chart of accounts</h2><p>Account types cannot be changed after creation. Cash and bank is a single combined account.</p></div></div><div class="section-card-body">
+    <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Account</th><th>Type</th></tr></thead><tbody>${accounts.map((account) => `<tr><td>${escapeHtml(account.name)}</td><td>${escapeHtml(account.type)}</td></tr>`).join('')}</tbody></table></div>
+    <form id="ledgerAccountForm" class="ledger-account-form"><label class="field-group"><span class="field-label">Account name</span><input class="form-control" name="name" maxlength="100" required></label><label class="field-group"><span class="field-label">Type</span><select class="form-control" name="type">${LEDGER_TYPES.map((type) => `<option value="${type}">${type[0].toUpperCase() + type.slice(1)}</option>`).join('')}</select></label><button class="button button-secondary" type="submit">Add account</button></form>
+  </div></section>`;
+}
+
+function renderAccounting() {
+  return `<div class="accounting-tabs" aria-label="Accounting sections">
+    <button class="button ${accountingTab === 'ledger' ? 'button-primary' : 'button-secondary'}" type="button" data-action="ledger-open">Financial statements</button>
+    <button class="button ${accountingTab === 'cashbook' ? 'button-primary' : 'button-secondary'}" type="button" data-action="cashbook-open">Separate cashbook</button>
+  </div>${accountingTab === 'ledger' ? renderLedger() : renderCashbook()}`;
+}
+
+function renderCashbook() {
+  const entries = state.accountingEntries
+    .filter((entry) => dateInReportPeriod(entry.date, cashbookPeriod))
+    .sort((first, second) =>
+      second.date.localeCompare(first.date) || second.updatedAt.localeCompare(first.updatedAt));
+  const totals = accountingTotals(entries);
+  const editing = state.accountingEntries.find((entry) => entry.id === editingAccountingEntryId);
+  const categoryOptions = Object.entries(ACCOUNTING_CATEGORIES)
+    .flatMap(([, categories]) => categories)
+    .map((category) => `<option value="${escapeHtml(category)}" ${editing?.category === category ? 'selected' : ''}>${escapeHtml(category)}</option>`)
+    .join('');
+  const rows = entries.map((entry) => `<tr>
+      <td>${escapeHtml(entry.date)}</td>
+      <td><span class="accounting-entry-type ${entry.type}">${entry.type === 'income' ? 'Income' : 'Expense'}</span></td>
+      <td><strong>${escapeHtml(entry.category)}</strong><span class="accounting-entry-detail">${escapeHtml(entry.description)}</span></td>
+      <td>${escapeHtml(entry.party || '—')}</td>
+      <td>${escapeHtml([entry.paymentMethod, entry.reference ? `Ref: ${entry.reference}` : ''].filter(Boolean).join(' · ') || '—')}</td>
+      <td class="text-right ${entry.type === 'income' ? 'accounting-income' : 'accounting-expense'}">${entry.type === 'income' ? '+' : '−'}${money(entry.amountCents / 100)}</td>
+      <td>${hasPermission('accounting.edit') ? `<div class="table-actions"><button class="table-action" type="button" data-action="accounting-edit" data-entry-id="${escapeHtml(entry.id)}">Edit</button><button class="table-action" type="button" data-action="accounting-delete" data-entry-id="${escapeHtml(entry.id)}">Delete</button></div>` : ''}</td>
+    </tr>`).join('');
+  const formMarkup = hasPermission('accounting.edit') ? `<section class="section-card">
+      <div class="section-card-heading"><div><h2>${editing ? 'Edit cashbook entry' : 'Add cashbook entry'}</h2><p>Record money received or paid. Invoice payments are tracked separately and are not added here automatically.</p></div></div>
+      <div class="section-card-body">
+        <form id="accountingForm">
+          <input type="hidden" name="entryId" value="${escapeHtml(editing?.id || '')}">
+          <div class="form-grid form-grid-three">
+            <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="type" required><option value="income" ${editing?.type === 'income' ? 'selected' : ''}>Income</option><option value="expense" ${editing?.type === 'expense' ? 'selected' : ''}>Expense</option></select></label>
+            <label class="field-group"><span class="field-label">Date</span><input class="form-control" name="date" type="date" required value="${escapeHtml(editing?.date || localDateString())}"></label>
+            <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category" required>${categoryOptions}</select></label>
+            <label class="field-group"><span class="field-label">Amount (${escapeHtml(state.settings.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required value="${editing ? (editing.amountCents / 100).toFixed(2) : ''}" placeholder="0.00"></label>
+            <label class="field-group"><span class="field-label">Paid by / received from</span><input class="form-control" name="party" maxlength="160" value="${escapeHtml(editing?.party || '')}" placeholder="Customer, supplier, or employee"></label>
+            <label class="field-group"><span class="field-label">Payment method</span><input class="form-control" name="paymentMethod" maxlength="40" value="${escapeHtml(editing?.paymentMethod || '')}" placeholder="Cash, bank transfer, UPI..."></label>
+            <label class="field-group form-span-2"><span class="field-label">Description</span><input class="form-control" name="description" maxlength="500" required value="${escapeHtml(editing?.description || '')}" placeholder="What was received or paid for?"></label>
+            <label class="field-group"><span class="field-label">Reference (optional)</span><input class="form-control" name="reference" maxlength="100" value="${escapeHtml(editing?.reference || '')}" placeholder="Receipt or transaction number"></label>
+          </div>
+          <div class="accounting-form-actions"><button class="button button-primary" type="submit">${editing ? 'Save changes' : 'Add entry'}</button>${editing ? '<button class="button button-secondary" type="button" data-action="accounting-cancel">Cancel</button>' : ''}</div>
+        </form>
+      </div>
+    </section>` : '';
+  return `<div class="page-heading"><div><p class="eyebrow">Cashbook</p><h1>Accounting</h1><p>Track day-to-day income and expenses in ${escapeHtml(state.settings.currency)}.</p></div></div>
+    <p class="report-notice">This is a simple cashbook, not a tax or double-entry accounting system. Invoice payments and project estimates are separate; enter them here only if you want them included in these cashbook totals.</p>
+    <section class="section-card"><div class="section-card-body"><form id="cashbookPeriodForm" data-period-form class="form-grid form-grid-three">${reportPeriodFields(cashbookPeriod)}<button class="button button-secondary" type="submit">Update cashbook</button></form></div></section>
+    <div class="stat-grid">
+      <article class="stat-card"><div class="stat-icon green" aria-hidden="true">↗</div><div class="stat-copy"><div class="stat-label">Income</div><div class="stat-value">${money(totals.incomeCents / 100)}</div><div class="stat-detail">${cashbookPeriod.preset === 'all' ? 'All dates' : `${escapeHtml(cashbookPeriod.start)} to ${escapeHtml(cashbookPeriod.end)}`}</div></div></article>
+      <article class="stat-card"><div class="stat-icon" aria-hidden="true">↙</div><div class="stat-copy"><div class="stat-label">Expenses</div><div class="stat-value">${money(totals.expenseCents / 100)}</div><div class="stat-detail">${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}</div></div></article>
+      <article class="stat-card"><div class="stat-icon ${totals.netCents >= 0 ? 'green' : ''}" aria-hidden="true">=</div><div class="stat-copy"><div class="stat-label">Net movement</div><div class="stat-value">${money(totals.netCents / 100)}</div><div class="stat-detail">Income minus expenses</div></div></article>
+    </div>
+    ${formMarkup}
+    <section class="section-card accounting-ledger">
+      <div class="section-card-heading"><div><h2>Transaction ledger</h2><p>${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${cashbookPeriod.preset === 'all' ? ' · all dates' : ` · ${escapeHtml(cashbookPeriod.start)} to ${escapeHtml(cashbookPeriod.end)}`}</p></div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table">
+        <thead><tr><th>Date</th><th>Type</th><th>Category / description</th><th>Party</th><th>Method / reference</th><th class="text-right">Amount</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="7">No cashbook entries ${cashbookPeriod.preset === 'all' ? 'yet' : 'for this period'}.</td></tr>`}</tbody>
+      </table></div></div>
+    </section>`;
+}
+
+function renderReports() {
+  const canInvoices = hasPermission('view.invoices');
+  const canCustomers = hasPermission('view.customers');
+  const canQuotes = hasPermission('view.quotes');
+  const canProjects = hasPermission('view.projects');
+  const invoices = canInvoices ? state.invoices.filter((invoice) => dateInReportPeriod(invoice.snapshot.issueDate, businessReportPeriod)) : [];
+  const quotes = canQuotes ? state.quotes.filter((quote) => dateInReportPeriod(quote.issueDate, businessReportPeriod)) : [];
+  const projects = canProjects ? state.projects.filter((project) => dateInReportPeriod(project.startDate, businessReportPeriod)) : [];
+  const missingDates = businessReportPeriod.preset === 'all' ? [] : [
+    ...(canInvoices ? [`${state.invoices.filter((invoice) => !validAccountingDate(invoice.snapshot.issueDate)).length} invoices`] : []),
+    ...(canQuotes ? [`${state.quotes.filter((quote) => !validAccountingDate(quote.issueDate)).length} quotations`] : []),
+    ...(canProjects ? [`${state.projects.filter((project) => !validAccountingDate(project.startDate)).length} projects`] : [])
+  ];
+  const invoiceGroups = canInvoices ? reportInvoiceGroups(invoices) : new Map();
+  const customerGroups = new Map();
+  if (canInvoices && canCustomers) {
+    for (const invoice of invoices) {
+      const customer = customerForDocument(invoice.snapshot);
+      const currency = invoice.snapshot.companyDetails.currency;
+      const key = `${customer ? customer.id : `unlinked:${invoice.id}`}|${currency}`;
+      const group = customerGroups.get(key) || {
+        name: customer ? [customer.name, customer.phone].filter(Boolean).join(' · ') : `Unlinked: ${invoice.clientName || invoice.number}`,
+        currency, count: 0, invoiceTotal: 0, received: 0, due: 0, credit: 0
+      };
+      const totals = invoicePaymentTotals(invoice);
+      group.count += 1;
+      for (const field of ['invoiceTotal', 'received', 'due', 'credit']) group[field] += Math.round(totals[field] * 100);
+      customerGroups.set(key, group);
+    }
+  }
+  const currencyRows = [...invoiceGroups].map(([currency, group]) => `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.invoiceTotal / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('');
+  const customerRows = [...customerGroups.values()].map((group) => `<tr><td>${escapeHtml(group.name)}</td><td>${escapeHtml(group.currency)}</td><td>${group.count}</td><td>${money(group.invoiceTotal / 100, group.currency)}</td><td>${money(group.received / 100, group.currency)}</td><td>${money(group.due / 100, group.currency)}</td><td>${money(group.credit / 100, group.currency)}</td></tr>`).join('');
+  const converted = canQuotes && canInvoices
+    ? quotes.filter((quote) => state.invoices.some((invoice) => invoice.quoteId === quote.id)).length
+    : 0;
+  const projectFinances = canProjects ? projectFinancialGroups(projects) : null;
+  const projectRows = projectFinances ? [...projectFinances.groups].map(([currency, group]) =>
+    `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.budget / 100, currency)}</td><td>${money(group.cost / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('') : '';
+  return `<div class="page-heading"><div><p class="eyebrow">Business overview</p><h1>Reports</h1><p>Figures are based on current saved records and balances.</p></div></div>
+    ${state.sampleData ? '<p class="report-notice"><strong>Sample data:</strong> These records are fictional and must not be sent as real business documents.</p>' : ''}
+    <section class="section-card"><div class="section-card-heading"><div><h2>Report period</h2><p>Filters invoices and quotations by issue date and projects by start date. Payment totals, balances, statuses and conversion reflect current records, not activity or balances as of the period end.</p></div></div><div class="section-card-body">
+      <form id="businessReportPeriodForm" data-period-form class="form-grid form-grid-three">${reportPeriodFields(businessReportPeriod)}<button class="button button-secondary" type="submit">Update reports</button></form>
+      ${missingDates.length ? `<p class="field-help">Excluded for missing or invalid dates: ${escapeHtml(missingDates.join(', '))}. Select All dates to include them.</p>` : ''}
+    </div></section>
+    <div class="settings-stack">
+      ${canInvoices ? `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice sales, payments and balances</h2><p>Current invoice versions only; currencies are not combined. Balances and credits are summed per invoice.</p></div></div>
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${currencyRows || '<tr><td colspan="6">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
+      ${canInvoices && canCustomers ? `<section class="section-card"><div class="section-card-heading"><div><h2>Customer-wise sales and balances</h2><p>Invoices without a linked customer or a unique phone match are shown separately.</p></div></div>
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Customer</th><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${customerRows || '<tr><td colspan="7">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
+      ${canQuotes ? `<section class="section-card"><div class="section-card-heading"><div><h2>Quotation pipeline and conversion</h2><p>Conversion means a quotation has a linked invoice, including draft quotations.</p></div></div><div class="section-card-body">
+        <p>Total quotations: <strong>${quotes.length}</strong> · Saved: <strong>${quotes.filter((quote) => quote.status === 'saved').length}</strong> · Draft: <strong>${quotes.filter((quote) => quote.status !== 'saved').length}</strong></p>
+        ${canInvoices ? `<p>Invoiced: <strong>${converted}</strong> · Conversion: <strong>${quotes.length ? Math.round(converted / quotes.length * 100) : 0}%</strong></p>` : ''}
+      </div></section>` : ''}
+      ${canProjects ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project costs and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own ledger and may overlap invoice payments. Estimated costs are not actual expenses. Do not add project figures to invoice figures.</p></div></div>
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Budget</th><th>Estimated cost</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="7">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
+    </div>`;
+}
+
+function makeSampleHistory(base) {
+  const now = new Date();
+  const dateDaysAgo = (days) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - days);
+    return localDateString(date);
+  };
+  const data = {
+    ...base, sampleData: true,
+    currentQuoteId: '', currentInvoiceId: '', quotes: [], invoices: [], customers: [], leads: [], projects: [],
+    accountingEntries: [], deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
+    deletedQuoteIds: [], deletedInvoiceIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
+  };
+  const packages = base.settings.packages;
+  const packageId = packages[0].id;
+  const finishes = Object.fromEntries(packages.map((entry) => [entry.id, packageFinishOptions(entry)[0]?.id || '']));
+  for (let index = 1; index <= 10; index += 1) {
+    const suffix = String(index).padStart(2, '0');
+    const quoteDate = dateDaysAgo(60 - index * 3);
+    const invoiceDate = dateDaysAgo(45 - index * 2);
+    const quoteTime = `${quoteDate}T12:00:00.000Z`;
+    const invoiceTime = `${invoiceDate}T12:00:00.000Z`;
+    const revisionTime = `${dateDaysAgo(32 - index * 2)}T12:00:00.000Z`;
+    const customer = {
+      id: makeId('sample-customer'), name: `Sample Customer ${suffix}`, phone: `202555${String(100 + index).padStart(4, '0')}`,
+      email: `customer${suffix}@example.com`, address: `Sample address ${suffix}`, googleLocation: 'https://www.google.com/maps/search/?api=1&query=Sample+location',
+      createdAt: quoteTime, updatedAt: quoteTime
+    };
+    const quoteId = makeId('sample-quote');
+    const rate = 10000 + index * 1000;
+    const quote = {
+      id: quoteId, number: `DEMO-${suffix}`, issueDate: quoteDate, validityDays: 30,
+      ...customerDocumentFields(customer), projectName: `Sample Project ${suffix}`, packageId, presentationPackageId: packageId,
+      packageFinishes: finishes, discountPercent: 0, taxRate: 0, terms: base.settings.terms, status: 'saved', createdAt: quoteTime, updatedAt: quoteTime,
+      items: [{ id: makeId('sample-line'), type: 'item', catalogId: '', name: 'Sample interior work', description: 'Fictional example', quantity: 1, pricingBasis: 'piece', sft: 1,
+        rate, rates: Object.fromEntries(packages.map((entry) => [entry.id, rate])) }]
+    };
+    const invoiceId = makeId('sample-invoice');
+    const number = `DEMO-INV-${suffix}`;
+    const snapshot = normalizeInvoiceSnapshot({
+      ...quote, id: invoiceId, issueDate: invoiceDate,
+      packageDefinitions: packages, companyDetails: base.settings
+    }, number, packages, base.settings.terms, base.settings);
+    const original = JSON.parse(JSON.stringify(snapshot));
+    if (index <= 3) {
+      snapshot.items[0].rate += 2000;
+      snapshot.items[0].rates[packageId] += 2000;
+      snapshot.items[0].description = 'Fictional example including added work';
+    }
+    const firstVersion = { id: makeId('sample-version'), recordedAt: invoiceTime, actor: 'Sample data', actorEmail: '', snapshot: original };
+    const versions = [firstVersion];
+    if (index <= 3) versions.push({ id: makeId('sample-version'), recordedAt: revisionTime, actor: 'Sample data', actorEmail: '', snapshot: JSON.parse(JSON.stringify(snapshot)) });
+    const total = invoicePaymentTotals({ snapshot, payments: [] }).invoiceTotal;
+    const payments = index % 3 === 0 ? [] : [{
+      id: makeId('sample-payment'), amount: Math.round(total * 50) / 100,
+      date: dateDaysAgo(24 - index), mode: index % 2 ? 'UPI' : 'Bank Transfer'
+    }];
+    if (index % 3 === 1) payments.push({ id: makeId('sample-payment'), amount: total - payments[0].amount, date: dateDaysAgo(20 - index), mode: 'Bank Transfer' });
+    const leadId = makeId('sample-lead');
+    const convertedLead = index <= 7;
+    data.customers.push(customer);
+    data.quotes.push(quote);
+    data.invoices.push({ id: invoiceId, quoteId, quoteNumber: quote.number, number, issueDate: snapshot.issueDate,
+      clientName: customer.name, projectName: quote.projectName, snapshot, versions, currentVersionId: versions[versions.length - 1].id,
+      payments, createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
+    data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
+      source: 'Sample', googleLocation: customer.googleLocation, salesperson: '', status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
+      convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
+    data.projects.push({ id: makeId('sample-project'), sourceLeadId: convertedLead ? leadId : '', name: quote.projectName, clientName: customer.name,
+      phone: customer.phone, email: customer.email, googleLocation: customer.googleLocation, salesperson: '',
+      status: PROJECT_STAGES[(index - 1) % PROJECT_STAGES.length][0], startDate: quote.issueDate, targetDate: '', budget: total,
+      estimatedCost: Math.round(total * 0.65), amountPaid: payments.reduce((sum, payment) => sum + payment.amount, 0),
+      payments: payments.map((payment) => ({ ...payment, id: makeId('sample-project-payment') })), notes: 'Fictional sample project.',
+      tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
+    if (index <= 3) data.quotes.push({ ...quote, id: makeId('sample-quote'), number: `DEMO-PIPE-${suffix}`, status: index === 1 ? 'draft' : 'saved', items: quote.items.map((item) => ({ ...item, id: makeId('sample-line') })) });
+  }
+  return hydrateState(data);
+}
+
 function renderDashboard() {
+  if (currentRole() === 'accountant') {
+    return `<div class="page-heading"><div><p class="eyebrow">Cashbook</p><h1>Welcome</h1><p>Review and manage the workspace income and expense ledger.</p></div></div><button class="button button-primary" type="button" data-nav="accounting">Open Accounting</button>`;
+  }
+  if (currentRole() === 'hr') {
+    return `<div class="page-heading"><div><p class="eyebrow">People and payroll</p><h1>Welcome</h1><p>Manage attendance and payslips in HRMS.</p></div></div><button class="button button-primary" type="button" data-nav="hr">Open HRMS</button>`;
+  }
   const quotes = state.quotes;
   const itemCount = state.settings.items.length;
   const savedQuotes = quotes.filter((quote) => quote.status === 'saved');
   const savedCount = savedQuotes.length;
   const activeLeads = state.leads.filter((lead) => !['converted', 'lost'].includes(lead.status)).length;
   const activeProjects = state.projects.filter((project) => project.status !== 'completed').length;
-  const totalProjectBudget = state.projects.reduce((sum, project) => sum + Math.max(0, Number(project.budget) || 0), 0);
-  const totalEstimatedCost = state.projects.reduce((sum, project) => sum + Math.max(0, Number(project.estimatedCost) || 0), 0);
-  const receivedAgainstInvoices = state.projects.reduce((sum, project) => {
-    const invoice = Math.max(0, Number(project.budget) || 0);
-    return sum + Math.min(projectPaymentTotals(project).received, invoice);
-  }, 0);
-  const projectTotals = state.projects.reduce((totals, project) => {
-    const payment = projectPaymentTotals(project);
-    totals.received += payment.received;
-    totals.due += payment.due;
-    return totals;
-  }, { received: 0, due: 0 });
-  const receivedPercent = totalProjectBudget
-    ? Math.round(receivedAgainstInvoices / totalProjectBudget * 100)
-    : 0;
+  const projectFinances = projectFinancialGroups(state.projects);
   const quoteStages = [
     ['Draft', quotes.filter((quote) => quote.status !== 'saved').length],
     ['Saved', savedCount]
@@ -1282,6 +2972,34 @@ function renderDashboard() {
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
 
+    <section class="workflow-panel" aria-labelledby="workflow-title">
+      <div class="workflow-heading">
+        <div><p class="eyebrow">From idea to interior</p><h2 id="workflow-title">Your work, step by step</h2><p>A simple guide to moving from a proposal to delivery.</p></div>
+        <span class="workflow-heading-mark" aria-hidden="true">✦</span>
+      </div>
+      <ol class="workflow-steps">
+        <li class="workflow-step">
+          <span class="workflow-number">01</span>
+          <span class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg></span>
+          <div><h3>Quotation</h3><p>Shape the scope, finishes and pricing for your customer.</p></div>
+          ${hasPermission('view.quotes') ? `<button type="button" class="workflow-link" data-nav="quotes">View quotations <span aria-hidden="true">→</span></button>` : ''}
+        </li>
+        <li class="workflow-step">
+          <span class="workflow-number">02</span>
+          <span class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/></svg></span>
+          <div><h3>Invoice &amp; payments</h3><p>Create an invoice from a quotation and record payments.</p></div>
+          ${hasPermission('view.invoices') ? `<button type="button" class="workflow-link" data-nav="invoices">View invoices <span aria-hidden="true">→</span></button>` : ''}
+        </li>
+        <li class="workflow-step">
+          <span class="workflow-number">03</span>
+          <span class="workflow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M8 5V3h8v2M7 10h10M7 14h6M7 17h3"/></svg></span>
+          <div><h3>Project</h3><p>Create a project from an invoice, or start one independently.</p></div>
+          ${hasPermission('view.projects') ? `<button type="button" class="workflow-link" data-nav="projects">View projects <span aria-hidden="true">→</span></button>` : ''}
+        </li>
+      </ol>
+      <p class="workflow-note">From an invoice, choose Create project to link its current total and payments. Projects can also be created independently or from a lead.</p>
+    </section>
+
     <div class="stat-grid" aria-label="Workspace summary">
       <div class="stat-card">
         <span class="stat-icon" aria-hidden="true">▤</span>
@@ -1318,18 +3036,18 @@ function renderDashboard() {
         <div class="dashboard-chart-heading"><div><h2>Projects</h2><p>Projects by delivery stage</p></div><strong>${state.projects.length}</strong></div>
         ${renderDashboardBars(projectStages)}
       </article>
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Project payments</h2><p>Received against invoice amounts</p></div><strong>${receivedPercent}%</strong></div>
-        <div class="dashboard-payment-track" role="img" aria-label="${receivedPercent}% of project invoice amounts received">
-          <span class="dashboard-payment-received" style="width:${receivedPercent}%"></span>
-          <span class="dashboard-payment-due" style="width:${100 - receivedPercent}%"></span>
-        </div>
-        <div class="dashboard-payment-legend">
-          <div><span class="dashboard-legend-dot received"></span><span>Received</span><strong>${money(projectTotals.received)}</strong></div>
-          <div><span class="dashboard-legend-dot due"></span><span>Current due</span><strong>${money(projectTotals.due)}</strong></div>
-        </div>
-        <p class="dashboard-chart-footnote">Invoice total: ${money(totalProjectBudget)} · Estimated cost: ${money(totalEstimatedCost)}</p>
-      </article>
+      ${[...projectFinances.groups].map(([currency, group]) => {
+        const receivedPercent = group.budget ? Math.round(group.receivedAgainstBudget / group.budget * 100) : 0;
+        return `<article class="dashboard-chart-card">
+          <div class="dashboard-chart-heading"><div><h2>Project payments · ${escapeHtml(currency)}</h2><p>Received against project amounts</p></div><strong>${receivedPercent}%</strong></div>
+          <div class="dashboard-payment-track" role="img" aria-label="${receivedPercent}% of project amounts received">
+            <span class="dashboard-payment-received" style="width:${receivedPercent}%"></span><span class="dashboard-payment-due" style="width:${100 - receivedPercent}%"></span>
+          </div>
+          <div class="dashboard-payment-legend"><div><span class="dashboard-legend-dot received"></span><span>Received</span><strong>${money(group.received / 100, currency)}</strong></div><div><span class="dashboard-legend-dot due"></span><span>Current due</span><strong>${money(group.due / 100, currency)}</strong></div></div>
+          <p class="dashboard-chart-footnote">Project total: ${money(group.budget / 100, currency)} · Estimated cost: ${money(group.cost / 100, currency)}</p>
+        </article>`;
+      }).join('')}
+      ${projectFinances.unavailable ? `<article class="dashboard-chart-card"><h2>Project payments</h2><p>${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p></article>` : ''}
       <article class="dashboard-chart-card">
         <div class="dashboard-chart-heading"><div><h2>Line item library</h2><p>Items with a rate by package</p></div><strong>${itemCount}</strong></div>
         ${renderDashboardBars(libraryCoverage)}
@@ -1367,7 +3085,7 @@ function renderQuoteTableRow(quote) {
     <tr>
       <td>${escapeHtml(label)}${project}</td>
       <td>${escapeHtml(quote.number)}</td>
-      ${state.settings.packages.map((entry) => `<td class="text-right">${quote.presentationPackageId && quote.presentationPackageId !== entry.id ? '—' : money(packageQuoteTotals(quote, entry.id).grandTotal)}</td>`).join('')}
+      ${state.settings.packages.map((entry) => `<td class="text-right">${quoteListPackageTotal(quote, entry)}</td>`).join('')}
       <td><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span></td>
       <td><div class="table-actions">
         <button class="table-action" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(quote.id)}" aria-label="Edit quotation ${escapeHtml(quote.number)}">Open</button>
@@ -1379,6 +3097,57 @@ function renderQuoteTableRow(quote) {
   `;
 }
 
+function bulkDeletionBlockReason(type, record, data = state) {
+  if (type === 'quotes') {
+    if (record.approvals?.length) return 'Approved quotation history is protected.';
+    if (storedQuoteEdits[record.id]) return 'Resolve local quotation edits before deleting.';
+  } else {
+    if (data.ledgerEnabled) return 'Invoices are protected while the financial ledger is active.';
+    if (data.projects.some((project) => project.sourceInvoiceId === record.id)) return 'Remove the linked project first.';
+    if (invoiceEditRecovery[record.id]) return 'Resolve local invoice edits before deleting.';
+  }
+  return '';
+}
+
+function renderBulkCheckbox(type, record) {
+  const reason = bulkDeletionBlockReason(type, record);
+  const permission = type === 'quotes' ? 'quotes.edit' : 'invoices.edit';
+  const label = reason ? `${record.number}: ${reason}` : `Select ${type === 'quotes' ? 'quotation' : 'invoice'} ${record.number}`;
+  return `<td data-required-permission="${permission}"><input type="checkbox" data-bulk-select="${type}" value="${escapeHtml(record.id)}" aria-label="${escapeHtml(label)}" ${reason ? `disabled title="${escapeHtml(reason)}"` : ''}>${reason ? `<span class="field-help">${escapeHtml(reason)}</span>` : ''}</td>`;
+}
+
+function renderBulkToolbar(type) {
+  const permission = type === 'quotes' ? 'quotes.edit' : 'invoices.edit';
+  return `<div class="bulk-toolbar" data-required-permission="${permission}">
+    <span data-bulk-count="${type}" aria-live="polite">0 selected</span>
+    <button class="button button-danger" type="button" data-action="bulk-delete-${type}" disabled>Delete selected</button>
+    <span class="field-help">${type === 'quotes' ? 'Selection clears when the search changes. Approved quotations are protected.' : state.ledgerEnabled ? 'Invoices are protected while the financial ledger is active.' : 'Invoices linked to projects are protected.'}</span>
+  </div>`;
+}
+
+function refreshBulkSelection(type) {
+  const boxes = [...pageContent.querySelectorAll(`[data-bulk-select="${type}"]:not(:disabled)`)];
+  const selected = boxes.filter((box) => box.checked).length;
+  const all = pageContent.querySelector(`[data-bulk-select-all="${type}"]`);
+  const count = pageContent.querySelector(`[data-bulk-count="${type}"]`);
+  const button = pageContent.querySelector(`[data-action="bulk-delete-${type}"]`);
+  if (all) {
+    all.checked = boxes.length > 0 && selected === boxes.length;
+    all.indeterminate = selected > 0 && selected < boxes.length;
+  }
+  if (count) count.textContent = `${selected} selected`;
+  if (button) button.disabled = selected === 0;
+}
+
+function quoteListPackageTotal(quote, entry) {
+  const snapshot = approvedQuoteSnapshot(quote);
+  if (quote.approvals?.length && !snapshot) return '—';
+  const document = snapshot || quote;
+  if ((document.presentationPackageId && document.presentationPackageId !== entry.id)
+    || (snapshot && !snapshot.packageDefinitions.some((item) => item.id === entry.id))) return '—';
+  return money(packageQuoteTotals(document, entry.id).grandTotal, snapshot?.companyDetails.currency);
+}
+
 function renderQuotes() {
   const matches = state.quotes
     .filter((quote) => {
@@ -1386,6 +3155,12 @@ function renderQuotes() {
       return searchText.includes(quoteSearch.toLowerCase());
     })
     .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
+  const groups = new Map();
+  for (const quote of matches) {
+    const id = quoteGroupId(quote);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(quote);
+  }
 
   return `
     <div class="page-heading">
@@ -1394,16 +3169,24 @@ function renderQuotes() {
     </div>
     <div class="toolbar">
       <label class="search-field"><span class="field-label" hidden>Search quotations</span><input class="form-control" id="quoteSearch" type="search" placeholder="Search a client or quotation…" value="${escapeHtml(quoteSearch)}" aria-label="Search quotations" autocomplete="off"></label>
-      <span class="field-help">${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}</span>
+      <span class="field-help" id="quoteResultCount">${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}</span>
     </div>
+    ${renderBulkToolbar('quotes')}
     <section class="panel"><div class="quote-table-wrap" id="quoteListTable">
-      ${matches.length ? `<table class="list-table"><thead><tr><th>Client / Project</th><th>Quote</th><th>Date</th><th>Raised by</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${matches.map((quote) => {
+      ${matches.length ? `<table class="list-table"><thead><tr><th data-required-permission="quotes.edit"><input type="checkbox" data-bulk-select-all="quotes" aria-label="Select all eligible visible quotations"></th><th>Client / Project</th><th>Quote</th><th>Date</th><th>Raised by</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${[...groups.values()].map((group) => {
+        const first = group[0];
+        const total = state.quotes.filter((entry) => quoteGroupId(entry) === quoteGroupId(first)).length;
+        const approval = quoteGroupApproval(first);
+        const finalQuote = approval.current && state.quotes.find((entry) => entry.id === approval.current.quoteId);
+        const summary = approval.conflict ? 'Conflicting approvals — review required' : finalQuote ? `Final: ${finalQuote.number}` : 'No final quotation selected';
+        return `<tr class="quote-group-row"><th colspan="${7 + state.settings.packages.length}">${escapeHtml(first.clientName || 'New client')} · ${escapeHtml(first.projectName || 'Project not specified')} · ${total} related quotation${total === 1 ? '' : 's'} · ${escapeHtml(summary)}</th></tr>${group.map((quote) => {
         return `<tr>
+          ${renderBulkCheckbox('quotes', quote)}
           <td>${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}</td>
           <td>${escapeHtml(quote.number)}</td>
           <td>${formatDate(quote.issueDate)}</td>
           <td>${escapeHtml(quote.createdBy || quote.updatedBy || 'Unknown')}${quote.createdByEmail ? `<span class="field-help">${escapeHtml(quote.createdByEmail)}</span>` : ''}</td>
-          ${state.settings.packages.map((entry) => `<td class="text-right">${quote.presentationPackageId && quote.presentationPackageId !== entry.id ? '—' : money(packageQuoteTotals(quote, entry.id).grandTotal)}</td>`).join('')}
+          ${state.settings.packages.map((entry) => `<td class="text-right">${quoteListPackageTotal(quote, entry)}</td>`).join('')}
           <td><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span></td>
           <td><div class="table-actions">
             <button class="table-action" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(quote.id)}">Open</button>
@@ -1411,9 +3194,10 @@ function renderQuotes() {
               ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(state.invoices.find((invoice) => invoice.quoteId === quote.id).id)}">Invoice</button>`
               : `<button class="table-action" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
             <button class="table-action" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Copy</button>
-            <button class="table-action table-action-danger" type="button" data-action="delete-quote" data-quote-id="${escapeHtml(quote.id)}" aria-label="Delete quotation ${escapeHtml(quote.number)}">Remove</button>
+            ${quote.approvals?.length ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-quote" data-quote-id="${escapeHtml(quote.id)}" aria-label="Delete quotation ${escapeHtml(quote.number)}">Remove</button>`}
           </div></td>
         </tr>`;
+      }).join('')}`;
       }).join('')}</tbody></table>`
         : `<div class="search-empty">${state.quotes.length ? 'No quotations match that search.' : 'No quotations yet. When you create one, it will feel right at home here.'}</div>`}
     </div></section>
@@ -1426,12 +3210,14 @@ function renderInvoices() {
     <div class="page-heading">
       <div><p class="eyebrow">Sales documents</p><h1>Invoices</h1><p>Invoices are saved snapshots of their source quotations.</p></div>
     </div>
+    ${renderBulkToolbar('invoices')}
     <section class="panel">
-      ${invoices.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Invoice</th><th>Client / Project</th><th>Source quote</th><th>Date</th><th>Package</th><th class="text-right">Total</th><th>Paid / Due</th><th></th></tr></thead><tbody>${invoices.map((invoice) => {
+      ${invoices.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th data-required-permission="invoices.edit"><input type="checkbox" data-bulk-select-all="invoices" aria-label="Select all eligible visible invoices"></th><th>Invoice</th><th>Client / Project</th><th>Source quote</th><th>Date</th><th>Package</th><th class="text-right">Total</th><th>Paid / Due</th><th></th></tr></thead><tbody>${invoices.map((invoice) => {
         const snapshot = invoice.snapshot;
         const packageEntry = state.settings.packages.find((entry) => entry.id === snapshot.presentationPackageId);
         const totals = invoicePaymentTotals(invoice);
         return `<tr>
+          ${renderBulkCheckbox('invoices', invoice)}
           <td>${escapeHtml(invoice.number)}</td>
           <td>${escapeHtml(invoice.clientName || 'Client')}${invoice.projectName ? `<span class="field-help">${escapeHtml(invoice.projectName)}</span>` : ''}</td>
           <td>${escapeHtml(invoice.quoteNumber || '—')}</td>
@@ -1454,12 +3240,18 @@ function renderInvoiceConversion(quote) {
     state.currentView = currentView;
     return renderInvoiceDetail(existingInvoice);
   }
+  const approvalStatus = quotePageStatus(quote);
+  quote = approvedQuoteSnapshot(quote) || quote;
+  const allPackages = quote.packageDefinitions || state.settings.packages;
+  const packages = quote.packageDefinitions && quote.presentationPackageId
+    ? allPackages.filter((entry) => entry.id === quote.presentationPackageId)
+    : allPackages;
   const defaultPackageId = quote.presentationPackageId || quote.packageId;
-  const selectedPackage = state.settings.packages.find((entry) => entry.id === defaultPackageId)
-    || state.settings.packages[0];
+  const selectedPackage = packages.find((entry) => entry.id === defaultPackageId)
+    || packages[0];
   const packageId = pageContent.querySelector('[data-invoice-package]')?.value || selectedPackage?.id || '';
   const withTax = pageContent.querySelector('[data-invoice-tax]')?.checked ?? quote.taxRate > 0;
-  const packageEntry = state.settings.packages.find((entry) => entry.id === packageId);
+  const packageEntry = packages.find((entry) => entry.id === packageId);
   const invoicePreview = {
     ...quote,
     packageId,
@@ -1472,16 +3264,18 @@ function renderInvoiceConversion(quote) {
       <div><p class="eyebrow">Sales · Quotation ${escapeHtml(quote.number)}</p><h1>Create invoice</h1><p>Choose the package to bill. The invoice keeps a snapshot of the quotation details at conversion.</p></div>
     </div>
     <section class="section-card">
-      <div class="section-card-heading"><div><h2>${escapeHtml(quote.clientName || 'Client')} · ${escapeHtml(quote.clientPhone || 'Phone not provided')}</h2><p>${escapeHtml(quote.projectName || 'Interior design project')}</p></div></div>
+      <div class="section-card-heading"><div><h2>Source quotation: ${escapeHtml(quote.clientName || 'Client')} · ${escapeHtml(quote.clientPhone || 'Phone not provided')}</h2><p>${escapeHtml(quote.projectName || 'Interior design project')}</p></div></div>
       <div class="section-card-body">
+        ${approvalStatus !== 'Final / Approved' ? `<p class="report-notice">This quotation is ${escapeHtml(approvalStatus)}; it is not the selected final quotation. Confirm carefully before creating an invoice.</p>` : ''}
+        ${renderCustomerPicker(conversionCustomerId)}
         <div class="invoice-conversion-controls">
-          <label class="field-group"><span class="field-label">Package to invoice</span><select class="form-control" data-invoice-package>${state.settings.packages.map((entry) =>
+          <label class="field-group"><span class="field-label">Package to invoice</span><select class="form-control" data-invoice-package>${packages.map((entry) =>
             `<option value="${escapeHtml(entry.id)}" ${entry.id === packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
           ).join('')}</select></label>
           <label class="package-share-tax"><input type="checkbox" data-invoice-tax ${withTax ? 'checked' : ''}><span>Include tax (${escapeHtml(invoicePreview.taxRate)}%)</span></label>
           <div class="invoice-preview-total"><span>Invoice total</span><strong>${money(total)}</strong></div>
         </div>
-        <p class="field-help">Client name and phone number, at least one valid line item, and a rate for the chosen package are required. ${withTax ? 'Tax is included.' : 'Tax is excluded.'}</p>
+        <p class="field-help">A client phone number, at least one valid line item, and a rate for the chosen package are required. ${withTax ? 'Tax is included.' : 'Tax is excluded.'}</p>
         <div class="editor-add-actions field-grid-gap">
           <button class="button button-primary" type="button" data-action="confirm-create-invoice" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>
           <button class="button" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(quote.id)}">Back to quotation</button>
@@ -1492,18 +3286,37 @@ function renderInvoiceConversion(quote) {
 }
 
 function renderInvoiceDetail(invoice) {
+  if (currentInvoiceVersionId) {
+    const version = invoice.versions.find((entry) => entry.id === currentInvoiceVersionId);
+    if (!version) return `<div class="search-empty">This invoice version could not be found.</div>`;
+    const versionNumber = invoiceVersionNumber(invoice, version.id);
+    return `<div class="page-heading">
+      <div><p class="eyebrow">Sales · Invoice history</p><h1>${escapeHtml(invoice.number)} · Version ${versionNumber}</h1>
+      <p>${version.recordedAt ? `Recorded ${escapeHtml(formatActivityDate(version.recordedAt))}` : 'Existing version; recording date unavailable'}${version.actor ? ` · ${escapeHtml(version.actor)}` : ''}</p>
+      <p>Historical invoice snapshot. Payments and balance are shown on the current invoice.</p></div>
+      <div class="print-actions">
+        ${invoiceVersionCustomerId ? `<button class="button" type="button" data-action="open-customer" data-customer-id="${escapeHtml(invoiceVersionCustomerId)}">Back to customer statement</button>` : ''}
+        <button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open current invoice</button>
+      </div>
+    </div>${renderQuotationPaper(version.snapshot, true)}`;
+  }
   const sourceQuote = state.quotes.find((quote) => quote.id === invoice.quoteId);
+  const linkedProject = state.projects.find((project) => project.sourceInvoiceId === invoice.id);
   const isEditing = editingInvoiceId === invoice.id;
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales · Invoice</p><h1>${escapeHtml(invoice.number)}</h1><p>Issued ${formatDate(invoice.issueDate)} · Source quotation ${escapeHtml(invoice.quoteNumber || '—')}</p></div>
       <div class="print-actions">
         ${sourceQuote ? `<button class="button" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(sourceQuote.id)}">Open source quotation</button>` : ''}
-        ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Edit invoice</button>
+        ${!isEditing && hasPermission('view.projects') ? (linkedProject
+          ? `<button class="button" type="button" data-action="view-invoice-project" data-project-id="${escapeHtml(linkedProject.id)}">View project</button>`
+          : hasPermission('projects.edit') && hasPermission('view.invoiceDetails') ? `<button class="button button-secondary" type="button" data-action="create-project-from-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Create project</button>` : '') : ''}
+        ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
       </div>
     </div>
+    ${!isEditing && invoice.editDraft && !invoice.editDraft.deleted ? '<p class="report-notice"><strong>Draft available:</strong> The issued invoice and its payments are unchanged until the draft is saved as invoice changes.</p>' : ''}
     ${isEditing ? renderInvoiceEditor(invoice) : renderQuotationPaper(invoice.snapshot, true)}
     ${renderInvoicePayments(invoice)}
   `;
@@ -1520,13 +3333,14 @@ function renderInvoiceEditor(invoice) {
     <section class="section-card invoice-editor">
       <div class="section-card-heading"><div><h2>Edit invoice details</h2><p>Changes apply to this invoice only; the source quotation stays unchanged.</p></div></div>
       <form id="invoiceEditorForm" class="section-card-body" data-required-permission="invoices.edit">
+        ${renderCustomerPicker(snapshot.customerId)}
         <div class="form-grid">
-          <label class="field-group"><span class="field-label">Client name *</span><input class="form-control" name="clientName" required maxlength="120" value="${escapeHtml(snapshot.clientName)}"></label>
-          <label class="field-group"><span class="field-label">Phone number *</span><input class="form-control" name="clientPhone" type="tel" required maxlength="40" value="${escapeHtml(snapshot.clientPhone)}"></label>
+          ${personNameField('Client name', snapshot.clientName, 'name="clientName" maxlength="120"')}
+          <label class="field-group"><span class="field-label">Phone number *</span><input class="form-control" name="clientPhone" type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(snapshot.clientPhone)}"></label>
           <label class="field-group"><span class="field-label">Project or home</span><input class="form-control" name="projectName" maxlength="120" value="${escapeHtml(snapshot.projectName)}"></label>
           <label class="field-group"><span class="field-label">Email address</span><input class="form-control" name="clientEmail" type="email" maxlength="180" value="${escapeHtml(snapshot.clientEmail)}"></label>
           <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" name="clientAddress" maxlength="260" value="${escapeHtml(snapshot.clientAddress)}"></label>
-          <label class="field-group"><span class="field-label">Invoice date</span><input class="form-control" name="issueDate" type="date" required value="${escapeHtml(snapshot.issueDate)}"></label>
+          <label class="field-group"><span class="field-label">Invoice date (DD/MM/YYYY)</span><input class="form-control" name="issueDate" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${escapeHtml(snapshot.issueDateInput ?? dateInputValue(snapshot.issueDate))}"></label>
           <label class="field-group"><span class="field-label">Discount (%)</span><input class="form-control" name="discountPercent" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.discountPercent)}"></label>
           <label class="field-group"><span class="field-label">Tax (%)</span><input class="form-control" name="taxRate" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.taxRate)}"></label>
           ${finishOptions.length ? `<label class="field-group form-span-2"><span class="field-label">Material finish</span><select class="form-control" name="packageFinish">${finishOptions.map((option) =>
@@ -1534,7 +3348,7 @@ function renderInvoiceEditor(invoice) {
           ).join('')}</select></label>` : ''}
         </div>
         <section class="invoice-edit-items">
-          <div class="section-card-heading"><div><h3>Invoice items</h3><p>Update item details, quantities and the rate for the invoiced package.</p></div></div>
+          <div class="section-card-heading"><div><h3>Invoice items</h3><p>Search the library or enter a custom item. Drag the handle to reorder, or use the arrows.</p></div></div>
           <div class="line-items-list">${lineMarkup}</div>
           <div class="editor-add-actions">
             <button class="button button-secondary" type="button" data-action="add-invoice-item">+ Add line item</button>
@@ -1545,6 +3359,7 @@ function renderInvoiceEditor(invoice) {
         <div class="lead-form-actions">
           <span class="lead-action-spacer"></span>
           <button class="button" type="button" data-action="cancel-invoice-edit">Cancel</button>
+          <button class="button button-secondary" type="button" data-action="save-invoice-draft">Save draft</button>
           <button class="button button-primary" type="submit">Save invoice changes</button>
         </div>
       </form>
@@ -1556,14 +3371,17 @@ function renderInvoiceEditLine(line, invoice, index) {
   if (line.type === 'header') {
     return `<article class="line-card" data-invoice-line-row data-invoice-line-id="${escapeHtml(line.id)}" data-invoice-line-type="header">
       <div class="line-fields"><label class="field-group"><span class="field-label">Section heading</span><input class="form-control" data-invoice-line-field="title" value="${escapeHtml(line.title)}" maxlength="100"></label></div>
-      <div class="item-actions"><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move heading up" ${index === 0 ? 'disabled' : ''}>↑</button><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move heading down" ${index === invoiceDraftItems.length - 1 ? 'disabled' : ''}>↓</button><button class="icon-button icon-button-danger" type="button" data-action="remove-invoice-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove heading">×</button></div>
+      <div class="item-actions">${renderDragHandle()}<button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move heading up" ${index === 0 ? 'disabled' : ''}>↑</button><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move heading down" ${index === invoiceDraftItems.length - 1 ? 'disabled' : ''}>↓</button><button class="icon-button icon-button-danger" type="button" data-action="remove-invoice-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove heading">×</button></div>
     </article>`;
   }
   const packageId = invoice.snapshot.presentationPackageId;
-  const rate = Math.max(0, Number(line.rates?.[packageId] ?? line.rate) || 0);
+  const rate = line.rates?.[packageId] ?? line.rate ?? '';
   return `<article class="line-card" data-invoice-line-row data-invoice-line-id="${escapeHtml(line.id)}" data-invoice-line-type="item">
     <div class="line-fields">
-      <label class="field-group"><span class="field-label">Line item name</span><input class="form-control" data-invoice-line-field="name" required maxlength="120" value="${escapeHtml(line.name)}"></label>
+      <div class="line-title-controls">
+        ${renderCatalogPicker(line.id)}
+        <label class="field-group"><span class="field-label">Line item name</span><input class="form-control" data-invoice-line-field="name" required maxlength="120" value="${escapeHtml(line.name)}"></label>
+      </div>
       <label class="field-group"><span class="field-label">Description or room</span><input class="form-control" data-invoice-line-field="description" maxlength="160" value="${escapeHtml(line.description)}"></label>
       <label class="field-group"><span class="field-label">Pricing basis</span><select class="form-control" data-invoice-line-field="pricingBasis"><option value="sft" ${line.pricingBasis !== 'piece' ? 'selected' : ''}>Per SFT</option><option value="piece" ${line.pricingBasis === 'piece' ? 'selected' : ''}>Per Piece</option></select></label>
       <div class="line-cost-controls">
@@ -1572,17 +3390,21 @@ function renderInvoiceEditLine(line, invoice, index) {
       </div>
       <label class="field-group"><span class="field-label">Rate per ${line.pricingBasis === 'piece' ? 'piece' : 'SFT'}</span><input class="form-control" type="number" data-invoice-line-field="rate" min="0.01" step="any" required value="${escapeHtml(rate)}"></label>
     </div>
-    <div class="item-actions"><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move line item up" ${index === 0 ? 'disabled' : ''}>↑</button><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move line item down" ${index === invoiceDraftItems.length - 1 ? 'disabled' : ''}>↓</button><button class="icon-button icon-button-danger" type="button" data-action="remove-invoice-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove line item">×</button></div>
+    <div class="item-actions">${renderDragHandle()}<button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move line item up" ${index === 0 ? 'disabled' : ''}>↑</button><button class="icon-button" type="button" data-action="move-invoice-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move line item down" ${index === invoiceDraftItems.length - 1 ? 'disabled' : ''}>↓</button><button class="icon-button icon-button-danger" type="button" data-action="remove-invoice-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove line item">×</button></div>
   </article>`;
 }
 
 function renderInvoicePayments(invoice) {
   const totals = invoicePaymentTotals(invoice);
   const rows = [...invoice.payments].sort((first, second) => second.date.localeCompare(first.date))
-    .map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td><td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td></tr>`)
+    .map((payment) => `<tr><td>${state.ledgerEnabled && editingInvoiceId !== invoice.id && hasPermission('invoices.edit')
+      ? `<form data-invoice-payment-date-form data-payment-id="${escapeHtml(payment.id)}" class="ledger-payment-date"><label><span class="field-help">Payment date</span><input class="form-control" type="date" name="date" value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}" required></label><button class="button button-secondary button-small" type="submit">Save date</button></form>`
+      : payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td><td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td></tr>`)
     .join('');
   return `<section class="section-card invoice-payment-panel">
-    <div class="section-card-heading"><div><h2>Payments</h2><p>Record payments received against ${escapeHtml(invoice.number)}.</p></div></div>
+    <div class="section-card-heading"><div><h2>Payments</h2><p>Record payments received against ${escapeHtml(invoice.number)}.</p></div>
+      ${editingInvoiceId !== invoice.id && hasPermission('invoices.export') ? `<button class="button button-secondary" type="button" data-action="export-invoice-statement" data-invoice-id="${escapeHtml(invoice.id)}">Payment statement PDF</button>` : ''}
+    </div>
     <div class="section-card-body">
       <div class="project-payment-summary invoice-payment-summary">
         <div><span>Invoice total</span><strong>${money(totals.invoiceTotal, invoice.snapshot.companyDetails.currency)}</strong></div>
@@ -1590,12 +3412,12 @@ function renderInvoicePayments(invoice) {
         <div><span>Balance due</span><strong>${money(totals.due, invoice.snapshot.companyDetails.currency)}</strong></div>
       </div>
       ${totals.credit ? `<p class="field-help">Payments exceed the invoice total by ${money(totals.credit, invoice.snapshot.companyDetails.currency)}.</p>` : ''}
-      <form id="invoicePaymentForm" class="project-payment-entry invoice-payment-entry" data-required-permission="invoices.edit">
+      ${editingInvoiceId === invoice.id ? '<p class="field-help">Save or leave the invoice edit before recording a payment.</p>' : `<form id="invoicePaymentForm" class="project-payment-entry invoice-payment-entry" data-required-permission="invoices.edit">
         <label class="field-group"><span class="field-label">Received amount (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
-        <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" name="date" type="date" required value="${localDateString()}"></label>
+        <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(localDateString())}"></label>
         <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required><option value="">Select mode</option><option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></label>
         <button class="button button-secondary" type="submit">Add payment</button>
-      </form>
+      </form>`}
       <div class="quote-table-wrap invoice-payment-table-wrap">
         <table class="project-invoice-table invoice-payment-table">
           <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th></tr></thead>
@@ -1604,6 +3426,617 @@ function renderInvoicePayments(invoice) {
       </div>
     </div>
   </section>`;
+}
+
+function customerPhoneKey(phone) {
+  return String(phone || '').replace(/[\s().-]/g, '').toLowerCase();
+}
+
+function splitPersonName(value) {
+  const name = String(value || '');
+  const match = name.match(/^\s*(Mr|Mrs|Miss|Ms|Dr)\.?(?:\s+|$)(.*)$/i);
+  if (!match) return { title: '', rawTitle: '', name };
+  const title = ['Mr', 'Mrs', 'Miss', 'Ms', 'Dr'].find((entry) => entry.toLowerCase() === match[1].toLowerCase());
+  const rawTitle = match[0].slice(0, match[0].length - match[2].length).trim();
+  return { title, rawTitle, name: match[2] };
+}
+
+function joinPersonName(title, name) {
+  return [title, name].filter(Boolean).join(' ');
+}
+
+function selectedPersonTitle(select, fallback = '') {
+  if (!select) return fallback;
+  const original = splitPersonName(select.dataset?.originalTitle || '');
+  return original.title && select.value === `${original.title}.` ? original.rawTitle : select.value;
+}
+
+function personNameField(label, value, inputAttributes, titleAttributes = 'name="personTitle"', required = true) {
+  const person = splitPersonName(value);
+  return `<div class="field-group"><span class="field-label">${label} *</span><div class="person-name-control">
+    <select class="form-control person-title" ${titleAttributes} data-original-title="${escapeHtml(person.rawTitle)}" aria-label="${label} title"><option value="">Title</option>${['Mr', 'Mrs', 'Miss', 'Ms', 'Dr'].map((title) =>
+    `<option value="${title}." ${person.title === title ? 'selected' : ''}>${title}.</option>`).join('')}</select>
+    <input class="form-control" ${inputAttributes} aria-label="${label}" ${required ? 'required' : ''} value="${escapeHtml(person.name)}"></div></div>`;
+}
+
+function validatePersonDetails(name, phone, nameInput, phoneInput) {
+  if (!splitPersonName(name).name.trim()) {
+    showToast('Enter a name before saving.', true);
+    nameInput?.focus();
+    return false;
+  }
+  if (!/^[0-9]{10}$/.test(String(phone || ''))) {
+    showToast('Enter a phone number containing exactly 10 digits, with no spaces or letters.', true);
+    phoneInput?.focus();
+    return false;
+  }
+  return true;
+}
+
+function setPersonNameFields(input, value) {
+  const person = splitPersonName(value);
+  input.value = person.name;
+  const title = input.closest('.person-name-control')?.querySelector('select');
+  if (title) {
+    title.value = person.title ? `${person.title}.` : '';
+    title.dataset.originalTitle = person.rawTitle;
+  }
+}
+
+function customerForDocument(document) {
+  if (document.customerId) return state.customers.find((customer) => customer.id === document.customerId) || null;
+  const phone = customerPhoneKey(document.clientPhone);
+  if (!phone) return null;
+  const matches = state.customers.filter((customer) => customerPhoneKey(customer.phone) === phone);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function customerFields(customer = {}, inline = false) {
+  const attr = (name) => inline ? `data-customer-field="${name}"` : `name="${name}"`;
+  return `<div class="form-grid">
+    ${personNameField('Name', customer.name, `${attr('name')} maxlength="120"`, inline ? attr('title') : 'name="personTitle"', !inline)}
+    <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" ${attr('phone')} type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" ${inline ? '' : 'required'} value="${escapeHtml(customer.phone || '')}"></label>
+    <label class="field-group"><span class="field-label">Email</span><input class="form-control" ${attr('email')} type="email" maxlength="180" value="${escapeHtml(customer.email || '')}"></label>
+    <label class="field-group"><span class="field-label">Google Maps location</span><input class="form-control" ${attr('googleLocation')} type="url" maxlength="1000" value="${escapeHtml(customer.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."></label>
+    <label class="field-group form-span-2"><span class="field-label">Address</span><input class="form-control" ${attr('address')} maxlength="260" value="${escapeHtml(customer.address || '')}"></label>
+  </div>`;
+}
+
+function renderCustomerPicker(customerId) {
+  return `<div class="customer-picker field-grid-gap">
+    <label class="field-group"><span class="field-label">Customer (client)</span><select class="form-control" name="customerId" data-customer-select>
+      <option value="">No customer selected</option>
+      ${state.customers.map((customer) => `<option value="${escapeHtml(customer.id)}" ${customer.id === customerId ? 'selected' : ''}>${escapeHtml(customer.name || 'Customer')} - ${escapeHtml(customer.phone)}</option>`).join('')}
+    </select><span class="field-help">Selecting a customer fills their client details in the document.</span></label>
+    <details data-inline-customer data-required-permission="customers.edit"><summary class="button button-secondary">+ Add customer</summary>
+      <div class="customer-inline-fields">${customerFields({}, true)}
+        <button class="button button-primary" type="button" data-action="save-inline-customer">Save and select customer</button>
+      </div>
+    </details>
+  </div>`;
+}
+
+function renderCustomers() {
+  const customer = state.customers.find((entry) => entry.id === currentCustomerId);
+  const editing = state.customers.find((entry) => entry.id === editingCustomerId);
+  const location = customer ? googleMapsUrl(customer.googleLocation) : '';
+  return `<div class="page-heading"><div><p class="eyebrow">Contacts and sales history</p><h1>Customers</h1><p>Manage customer details and view their sales statement.</p></div>
+    <button class="button button-primary" type="button" data-action="new-customer">+ Add customer</button></div>
+    ${editingCustomerId ? `<section class="section-card"><div class="section-card-heading"><h2>${editing ? 'Edit customer' : 'New customer'}</h2></div>
+      <form id="customerForm" class="section-card-body">${customerFields(editing)}
+        <div class="lead-form-actions"><span class="lead-action-spacer"></span><button class="button" type="button" data-action="cancel-customer-edit">Cancel</button><button class="button button-primary" type="submit">Save customer</button></div>
+      </form></section>` : ''}
+    ${customer ? `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(customer.name || 'Customer')}</h2><p>${escapeHtml(customer.phone)}</p></div><div class="print-actions">
+      ${!editingCustomerId && hasPermission('quotes.edit') ? `<button class="button button-primary" type="button" data-action="create-customer-quote" data-customer-id="${escapeHtml(customer.id)}">Create quotation</button>` : ''}
+      <button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button></div></div>
+      <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Address not provided')}</p>
+        ${location ? `<p><a href="${escapeHtml(location)}" target="_blank" rel="noopener noreferrer">Open Google Maps location</a></p>` : ''}
+        <h3>Sales statement</h3><p class="field-help">Quotations are proposals, not charges. Historical invoice versions are snapshots, not additional charges; payments and balances belong to the current invoice. Older documents without a customer link are matched only when their phone number uniquely matches a customer.</p>
+        ${renderCustomerStatement(customer)}
+      </div></section>` : ''}
+    <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
+      ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
+        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td>${escapeHtml(entry.email || '—')}</td><td><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button></td></tr>`
+      ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
+}
+
+function renderCustomerStatement(customer) {
+  const entries = [];
+  if (hasPermission('view.quotes')) {
+    state.quotes.filter((quote) => customerForDocument(quote)?.id === customer.id).forEach((quote) => {
+      const snapshot = approvedQuoteSnapshot(quote);
+      const document = snapshot || quote;
+      const documentPackages = snapshot?.packageDefinitions || state.settings.packages;
+      const packages = document.presentationPackageId
+        ? documentPackages.filter((entry) => entry.id === document.presentationPackageId)
+        : documentPackages;
+      entries.push({ date: quote.issueDate, type: 'Quotation', number: quote.number,
+        detail: `${quotePageStatus(quote)} · ${quote.approvals?.length && !snapshot ? 'Select an approval snapshot to review totals' : packages.map((entry) => `${entry.name}: ${money(packageQuoteTotals(document, entry.id).grandTotal, snapshot?.companyDetails.currency)}`).join(', ')}`,
+        action: 'edit-quote', id: quote.id });
+    });
+  }
+  if (hasPermission('view.invoices')) {
+    state.invoices.forEach((invoice) => {
+      if (customerForDocument(invoice.snapshot)?.id === customer.id) {
+        const currency = invoice.snapshot.companyDetails.currency;
+        const totals = invoicePaymentTotals(invoice);
+        const currentVersion = invoice.versions.find((version) => version.id === invoice.currentVersionId);
+        entries.push({ date: invoice.issueDate, type: 'Invoice', number: invoice.number,
+          detail: `Current version ${invoiceVersionNumber(invoice, invoice.currentVersionId)} · ${currentVersion?.recordedAt ? `Saved ${formatActivityDate(currentVersion.recordedAt)}` : 'Version date unavailable'} · Total ${money(totals.invoiceTotal, currency)} · Due ${money(totals.due, currency)}${totals.credit ? ` · Credit ${money(totals.credit, currency)}` : ''}`,
+          action: 'open-invoice', id: invoice.id });
+        invoice.payments.forEach((payment) => entries.push({ date: payment.date, type: 'Payment', number: invoice.number,
+          detail: `${money(payment.amount, currency)} · ${payment.mode}`, action: 'open-invoice', id: invoice.id }));
+      }
+      invoice.versions.filter((version) =>
+        version.id !== invoice.currentVersionId && customerForDocument(version.snapshot)?.id === customer.id
+      ).forEach((version) => {
+        const snapshot = version.snapshot;
+        const total = packageQuoteTotals(snapshot, snapshot.presentationPackageId).grandTotal;
+        entries.push({ date: version.recordedAt, type: 'Invoice version', number: invoice.number,
+          detail: `Version ${invoiceVersionNumber(invoice, version.id)} · Historical total ${money(total, snapshot.companyDetails.currency)}`,
+          action: 'open-invoice-version', id: invoice.id, versionId: version.id });
+      });
+    });
+  }
+  const entryDate = (entry) => {
+    if (entry.type !== 'Invoice version') return entry.date;
+    const date = new Date(entry.date);
+    return entry.date && Number.isFinite(date.getTime()) ? localDateString(date) : '';
+  };
+  const missingDates = customerStatementPeriod.preset === 'all' ? 0 : entries.filter((entry) => !validAccountingDate(entryDate(entry))).length;
+  const selected = entries.filter((entry) => dateInReportPeriod(entryDate(entry), customerStatementPeriod))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const periodForm = `<form id="customerStatementPeriodForm" data-period-form class="form-grid form-grid-three">${reportPeriodFields(customerStatementPeriod)}<button class="button button-secondary" type="submit">Update statement</button></form>
+    <p class="field-help">Rows are filtered by their own dates; invoice balances are current. ${missingDates ? `${missingDates} undated or invalid-dated rows are excluded; select All dates to include them.` : ''}</p>`;
+  if (!selected.length) return `${periodForm}<div class="search-empty">No accessible transactions for this customer in this period.</div>`;
+  return `${periodForm}<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Date</th><th>Type</th><th>Document</th><th>Details</th><th></th></tr></thead><tbody>${selected.map((entry) =>
+    `<tr><td>${entry.date ? escapeHtml(entry.type === 'Invoice version' ? formatActivityDate(entry.date) : formatDate(entry.date)) : 'Not recorded'}</td><td>${entry.type}</td><td>${escapeHtml(entry.number)}</td><td>${escapeHtml(entry.detail)}</td><td><button class="table-action" type="button" data-action="${entry.action}" ${entry.action === 'edit-quote' ? 'data-quote-id' : 'data-invoice-id'}="${escapeHtml(entry.id)}" ${entry.versionId ? `data-version-id="${escapeHtml(entry.versionId)}" data-customer-id="${escapeHtml(customer.id)}"` : ''}>Open</button></td></tr>`
+  ).join('')}</tbody></table></div>`;
+}
+
+function invoiceVersionNumber(invoice, versionId) {
+  const versions = [...invoice.versions].sort((a, b) =>
+    a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
+  return versions.findIndex((version) => version.id === versionId) + 1;
+}
+
+function saveCustomer(container, inline = false) {
+  const read = (name) => container.querySelector(inline ? `[data-customer-field="${name}"]` : `[name="${name}"]`);
+  const fields = Object.fromEntries(['name', 'phone', 'email', 'address', 'googleLocation'].map((name) => [name, name === 'phone' ? read(name).value : read(name).value.trim()]));
+  fields.name = joinPersonName(selectedPersonTitle(read(inline ? 'title' : 'personTitle')), fields.name);
+  if (!validatePersonDetails(fields.name, fields.phone, read('name'), read('phone'))) return null;
+  for (const name of ['email', 'googleLocation']) {
+    if (!read(name).reportValidity()) return null;
+  }
+  if (fields.googleLocation && !googleMapsUrl(fields.googleLocation)) {
+    showToast('Enter a valid Google Maps share link.', true);
+    read('googleLocation').focus();
+    return null;
+  }
+  const existing = !inline && editingCustomerId !== 'new' ? state.customers.find((entry) => entry.id === editingCustomerId) : null;
+  if (!inline && editingCustomerId !== 'new' && !existing) {
+    showToast('This customer could not be found.', true);
+    return null;
+  }
+  if (state.customers.some((entry) => entry.id !== existing?.id && customerPhoneKey(entry.phone) === customerPhoneKey(fields.phone))) {
+    showToast('A customer with this phone number already exists. Select or edit that customer instead.', true);
+    read('phone').focus();
+    return null;
+  }
+  const now = new Date().toISOString();
+  const customer = existing || { id: makeId('customer'), createdAt: now };
+  Object.assign(customer, fields, { updatedAt: now });
+  if (!existing) state.customers.unshift(customer);
+  addActivity(existing ? 'updated' : 'created', 'customer', customer.id, `Customer ${customer.name || customer.phone}`);
+  saveState();
+  return customer;
+}
+
+function customerDocumentFields(customer) {
+  return {
+    customerId: customer.id,
+    clientName: customer.name,
+    clientPhone: customer.phone,
+    clientEmail: customer.email,
+    clientAddress: customer.address
+  };
+}
+
+function prefillInlineCustomer(container) {
+  if (container.dataset.customerPrefilled === 'true') return;
+  let documentDetails = findQuote();
+  if (currentView === 'invoice') {
+    const form = document.getElementById('invoiceEditorForm');
+    if (!form) return;
+    documentDetails = Object.fromEntries(['clientName', 'clientPhone', 'clientEmail', 'clientAddress'].map((field) => [
+      field, form.elements.namedItem(field).value
+    ]));
+    documentDetails.clientName = joinPersonName(selectedPersonTitle(form.elements.namedItem('personTitle')), documentDetails.clientName);
+  } else if (currentView === 'invoice-conversion' && conversionCustomerChanged && conversionCustomerId) {
+    const customer = state.customers.find((entry) => entry.id === conversionCustomerId);
+    if (customer) documentDetails = customerDocumentFields(customer);
+  }
+  if (!documentDetails) return;
+  for (const [customerField, documentField] of Object.entries({
+    name: 'clientName', phone: 'clientPhone', email: 'clientEmail', address: 'clientAddress'
+  })) {
+    const input = container.querySelector(`[data-customer-field="${customerField}"]`);
+    if (customerField === 'name') setPersonNameFields(input, documentDetails[documentField]);
+    else input.value = documentDetails[documentField] || '';
+  }
+  container.dataset.customerPrefilled = 'true';
+}
+
+function selectCustomer(customerId) {
+  const customer = state.customers.find((entry) => entry.id === customerId);
+  if (customerId && !customer) return showToast('This customer could not be found.', true);
+  if (currentView === 'builder') {
+    const quote = findQuote();
+    if (!quote) return;
+    quote.customerId = customer?.id || '';
+    if (customer) {
+      for (const [field, value] of Object.entries(customerDocumentFields(customer))) {
+        quote[field] = value;
+        const input = pageContent.querySelector(`[data-quote-field="${field}"]`);
+        if (input && field === 'clientName') setPersonNameFields(input, value);
+        else if (input) input.value = value;
+      }
+    }
+    quote.updatedAt = new Date().toISOString();
+    saveState();
+    refreshQuoteEditor(quote);
+  } else if (currentView === 'invoice' && customer) {
+    const form = document.getElementById('invoiceEditorForm');
+    const { customerId: _customerId, ...fields } = customerDocumentFields(customer);
+    for (const [field, value] of Object.entries(fields)) {
+      const input = form.elements.namedItem(field);
+      if (field === 'clientName') setPersonNameFields(input, value);
+      else input.value = value;
+    }
+  } else if (currentView === 'invoice-conversion') {
+    conversionCustomerId = customer?.id || '';
+    conversionCustomerChanged = true;
+  }
+}
+
+function hrHeads(events, kind, key) {
+  const entries = events.filter((event) => event.kind === kind && event.key === key);
+  return entries.filter((entry) => !entries.some((other) => other.previousId === entry.id));
+}
+
+function hrHead(events, kind, key) {
+  const heads = hrHeads(events, kind, key);
+  if (heads.length > 1) throw new Error('Concurrent HR changes need review. Preserve both copies and contact an administrator.');
+  return heads[0] || null;
+}
+
+function hrCurrentRecords(events, kind) {
+  const entries = events.filter((event) => event.kind === kind);
+  const parents = new Set(entries.map((event) => event.previousId).filter(Boolean));
+  const heads = new Map();
+  for (const entry of entries) {
+    if (parents.has(entry.id)) continue;
+    if (heads.has(entry.key)) throw new Error('Concurrent HR changes need review. Preserve both copies and contact an administrator.');
+    heads.set(entry.key, entry);
+  }
+  return [...heads.values()];
+}
+
+function hrEvent(kind, key, previous, data) {
+  return { id: makeId('hr'), kind, key, previousId: previous?.id || '', at: new Date().toISOString(), ...currentActor(), data };
+}
+
+function hrParseAmount(value) {
+  const match = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(String(value).trim());
+  if (!match) return null;
+  const paise = Number(match[1]) * 100 + Number(`${match[2] || ''}00`.slice(0, 2));
+  return Number.isSafeInteger(paise) && paise <= 100000000000 ? paise : null;
+}
+
+function hrDaysInMonth(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || Number(month.slice(0, 4)) < 1900) throw new Error('Choose a valid payroll month.');
+  const [year, part] = month.split('-').map(Number);
+  return new Date(year, part, 0).getDate();
+}
+
+function hrPayrollSnapshot(events, employeeId, month, additions, deductions, companyName) {
+  const employee = hrHead(events, 'employee', employeeId);
+  if (!employee) throw new Error('Choose an employee.');
+  const totalDays = hrDaysInMonth(month);
+  if (!deductions || ![additions, ...HR_DEDUCTION_FIELDS.map(([key]) => deductions[key])].every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 100000000000)) {
+    throw new Error('Enter valid payroll adjustments.');
+  }
+  const manualDeduction = HR_DEDUCTION_FIELDS.reduce((sum, [key]) => sum + deductions[key], 0);
+  const attendance = hrCurrentRecords(events, 'attendance')
+    .filter((entry) => entry.data.employeeId === employeeId && entry.data.date.startsWith(`${month}-`));
+  const unpaidHalfDays = attendance.reduce((sum, entry) => sum + (entry.data.status === 'absent' ? 2 : entry.data.status === 'half' ? 1 : 0), 0);
+  const grossPaise = employee.data.grossPaise;
+  const attendanceDeductionPaise = employee.data.autoDeduct
+    ? Math.round(grossPaise * unpaidHalfDays / (2 * totalDays))
+    : 0;
+  const netPaise = grossPaise + additions - manualDeduction - attendanceDeductionPaise;
+  if (!Number.isSafeInteger(netPaise) || netPaise < 0 || netPaise > 100000000000) {
+    throw new Error('Payroll deductions exceed earnings or the amount is too large.');
+  }
+  return {
+    employeeId, employeeRevisionId: employee.id, name: employee.data.name, code: employee.data.code,
+    month, companyName, autoDeduct: employee.data.autoDeduct, grossPaise, additionPaise: additions,
+    manualDeductionPaise: manualDeduction, deductions: { ...deductions }, attendanceDeductionPaise, netPaise,
+    unpaidHalfDays, reviewedDays: attendance.length, totalDays,
+    attendanceIds: attendance.map((entry) => entry.id).sort()
+  };
+}
+
+function hrMoney(paise) {
+  return money(paise / 100, 'INR');
+}
+
+function hrEmptyDeductions() {
+  return Object.fromEntries(HR_DEDUCTION_FIELDS.map(([key]) => [key, 0]));
+}
+
+function hrEmployeeOptions(employees, selected = '') {
+  return `<option value="">Select employee</option>${employees.map((employee) =>
+    `<option value="${escapeHtml(employee.key)}" ${employee.key === selected ? 'selected' : ''}>${escapeHtml(employee.data.code)} · ${escapeHtml(employee.data.name)}${employee.data.active ? '' : ' (inactive)'}</option>`
+  ).join('')}`;
+}
+
+async function commitHrEvents(events) {
+  const permission = events.some((event) => event.kind === 'employee') ? 'settings.edit' : 'hr.edit';
+  if (!hasPermission(permission) || replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
+    showToast('Connect to Drive and wait for any sync to finish before saving HR changes.', true);
+    return false;
+  }
+  const expected = JSON.stringify(state.hrEvents);
+  replacingHistory = true;
+  driveSyncInProgress = true;
+  window.clearTimeout(driveSaveTimer);
+  setDriveStatus('Saving HR changes to Google Drive…');
+  let uploaded = false;
+  let success = false;
+  let failure = '';
+  try {
+    await driveSaveQueue;
+    if (!driveHistoryReady) throw new Error('A pending save failed.');
+    const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
+    const token = await getDriveAccessToken();
+    if (!token) throw new Error('Google Drive authorization is required.');
+    const folder = await findOrCreateDriveFolder(token);
+    const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
+    const remote = await loadDriveBackup(token, backupFile);
+    if (!remote) throw new Error('The shared workspace backup could not be found.');
+    const merged = mergeDriveData(snapshot, remote);
+    verifyPendingInvoiceChanges(snapshot, merged, remote);
+    verifyPendingQuoteDeletions(merged);
+    if (!hasPermissionForSettings(merged.settings, permission)) throw new Error('Your permission to change HR information changed.');
+    if (JSON.stringify(merged.hrEvents) !== expected) throw new Error('HR information changed elsewhere. Reconnect and review it before saving.');
+    merged.hrEvents = mergeHrEvents(merged.hrEvents, events);
+    const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
+    uploaded = true;
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    const verified = await loadDriveBackup(token, backupFile);
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
+    clearSyncedInvoiceRecovery(verified);
+    state = verified;
+    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+    success = true;
+  } catch (error) {
+    failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
+    driveHistoryReady = false;
+  } finally {
+    driveSavePending = false;
+    driveSyncInProgress = false;
+    replacingHistory = false;
+  }
+  if (success) {
+    setDriveStatus('Saved in Google Drive');
+    return true;
+  }
+  setDriveStatus('Reconnect and inspect Drive', true);
+  showToast(`${uploaded ? 'HR save was not confirmed; Drive may have changed.' : 'No HR update was uploaded.'} Reconnect and review before retrying. ${failure}`, true);
+  return false;
+}
+
+function renderHrEmployees() {
+  if (!driveHistoryReady || !navigator.onLine) return '<p class="report-notice">Connect to Google Drive to manage employees.</p>';
+  try {
+    const employees = hrCurrentRecords(state.hrEvents, 'employee').sort((a, b) => a.data.name.localeCompare(b.data.name));
+    const editor = employees.find((entry) => entry.key === editingHrEmployeeId);
+    return `<section class="section-card"><div class="section-card-heading"><div><h2>Employees</h2><p>${employees.length} employee(s). Inactive employees retain their history.</p></div><button class="button button-primary" type="button" data-action="hr-employee-new">Add employee</button></div>
+      ${editingHrEmployeeId ? `<form id="hrEmployeeForm" class="section-card-body"><h3>${editor ? 'Edit employee' : 'Add employee'}</h3><div class="form-grid">
+        ${personNameField('Name', editor?.data.name || '', 'name="name" maxlength="120" autocomplete="name"')}
+        <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" required value="${escapeHtml(editor?.data.phone || '')}"></label>
+        <label class="field-group"><span class="field-label">Employee code *</span><input class="form-control" name="code" maxlength="40" required value="${escapeHtml(editor?.data.code || '')}"><span class="field-help">Use the same code in your future attendance device.</span></label>
+        <label class="field-group"><span class="field-label">Designation</span><input class="form-control" name="designation" maxlength="120" value="${escapeHtml(editor?.data.designation || '')}"></label>
+        <label class="field-group"><span class="field-label">Monthly gross salary (₹) *</span><input class="form-control" name="gross" type="number" min="0" max="1000000000" step="0.01" required value="${editor ? (editor.data.grossPaise / 100).toFixed(2) : ''}"></label>
+        <label class="field-group"><span class="field-label">Employment status</span><select class="form-control" name="active"><option value="active" ${editor?.data.active !== false ? 'selected' : ''}>Active</option><option value="inactive" ${editor?.data.active === false ? 'selected' : ''}>Inactive</option></select></label>
+        <label><input type="checkbox" name="autoDeduct" ${editor?.data.autoDeduct ? 'checked' : ''}> Deduct reviewed unpaid absence and half-days automatically</label>
+      </div><div class="lead-form-actions"><button class="button" type="button" data-action="hr-employee-cancel">Cancel</button><button class="button button-primary" type="submit">Save employee</button></div></form>` : ''}
+      <div class="quote-table-wrap">${employees.length ? `<table class="list-table"><thead><tr><th>Code</th><th>Name</th><th>Phone</th><th>Designation</th><th>Gross / month</th><th>Attendance deduction</th><th>Status</th><th></th></tr></thead><tbody>${employees.map((employee) => `<tr><td>${escapeHtml(employee.data.code)}</td><td>${escapeHtml(employee.data.name)}</td><td>${escapeHtml(employee.data.phone)}</td><td>${escapeHtml(employee.data.designation || '—')}</td><td>${hrMoney(employee.data.grossPaise)}</td><td>${employee.data.autoDeduct ? 'On' : 'Off'}</td><td>${employee.data.active ? 'Active' : 'Inactive'}</td><td><button class="table-action" type="button" data-action="hr-employee-edit" data-employee-id="${escapeHtml(employee.key)}">Edit</button></td></tr>`).join('')}</tbody></table>` : '<div class="search-empty">Add your first employee to begin.</div>'}</div>
+      ${employees.length ? `<details class="section-card-body"><summary>Employee change history</summary>${state.hrEvents.filter((entry) => entry.kind === 'employee').sort((a, b) => b.at.localeCompare(a.at)).map((entry) => `<p class="field-help">${escapeHtml(entry.data.code)} · ${escapeHtml(entry.data.name)} · ${hrMoney(entry.data.grossPaise)} gross · ${entry.data.active ? 'active' : 'inactive'} · ${escapeHtml(entry.actor)} · ${escapeHtml(formatActivityDate(entry.at))}</p>`).join('')}</details>` : ''}</section>`;
+  } catch (error) {
+    return `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Employees could not be displayed.')}</p>`;
+  }
+}
+
+function renderHr() {
+  try {
+    const employees = hrCurrentRecords(state.hrEvents, 'employee').sort((a, b) => a.data.name.localeCompare(b.data.name));
+    hrCurrentRecords(state.hrEvents, 'attendance');
+    const slips = hrCurrentRecords(state.hrEvents, 'payslip');
+    const payrollEmployee = employees.find((entry) => entry.key === editingHrPayslipId);
+    const existingSlip = payrollEmployee && hrHead(state.hrEvents, 'payslip', `${payrollEmployee.key}|${hrMonth}`);
+    const draft = existingSlip?.data.snapshot;
+    const history = state.hrEvents.filter((entry) => entry.kind === 'attendance' && entry.data.date.startsWith(`${hrMonth}-`))
+      .sort((a, b) => b.at.localeCompare(a.at));
+    const duplicateCodes = employees.some((entry, index) => employees.findIndex((other) =>
+      other.data.code.toLocaleLowerCase() === entry.data.code.toLocaleLowerCase()) !== index);
+    return `<div class="page-heading"><div><p class="eyebrow">People and payroll</p><h1>HRMS</h1><p>Reviewed attendance and monthly payslips. Employee records are managed by an Admin in Settings.</p></div></div>
+      <p class="report-notice">Biometric sync is not connected. Choose a device and integration software before setting it up. Attendance below is entered by HR; missing days are not treated as absences.</p>
+      <p class="field-help">HR data is in the shared Drive backup. App roles do not restrict access to that file. Payroll is a draft for review; statutory deductions are entered manually.</p>
+      ${duplicateCodes ? '<p class="report-notice">Duplicate employee codes need correction before generating payslips.</p>' : ''}
+      <section class="section-card"><div class="section-card-heading"><div><h2>Generate payslips</h2><p>Select a month and generate drafts for active employees, or create one for an individual employee. Review and issue each draft, then download its PDF.</p></div></div>
+        <div class="section-card-body"><div class="toolbar"><label class="field-group"><span class="field-label">Payroll month</span><input class="form-control" type="month" data-hr-month value="${escapeHtml(hrMonth)}"></label><button class="button button-primary" type="button" data-action="hr-generate-drafts" ${duplicateCodes ? 'disabled' : ''}>Generate payslip drafts</button></div>
+        <p class="field-help">Existing drafts and issued payslips are not overwritten. Drafts use monthly gross ÷ calendar days × reviewed unpaid days; unreviewed days do not reduce pay.</p>
+        ${payrollEmployee ? `<form id="hrPayslipForm"><div class="form-grid"><p><strong>${escapeHtml(payrollEmployee.data.name)}</strong> · ${escapeHtml(hrMonth)}</p>
+          <label class="field-group"><span class="field-label">Additional earnings (₹)</span><input class="form-control" type="number" name="additions" min="0" max="1000000000" step="0.01" required value="${((draft?.additionPaise || 0) / 100).toFixed(2)}"></label>
+          ${HR_DEDUCTION_FIELDS.map(([key, label]) => `<label class="field-group"><span class="field-label">${label} (₹, entered by HR)</span><input class="form-control" type="number" name="deduction-${key}" min="0" max="1000000000" step="0.01" required value="${((draft?.deductions[key] || 0) / 100).toFixed(2)}"></label>`).join('')}
+          <label class="field-group"><span class="field-label">Reason for revision ${existingSlip ? '*' : ''}</span><input class="form-control" name="reason" maxlength="500" ${existingSlip ? 'required' : ''}></label>
+          </div><div class="lead-form-actions"><button class="button" type="button" data-action="hr-cancel-payslip">Cancel</button><button class="button button-primary" type="submit">Save draft</button></div></form>` : ''}
+        ${employees.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Employee</th><th>Reviewed days</th><th>Unpaid days</th><th>Gross</th><th>Attendance deduction</th><th>Net</th><th>Status</th><th></th></tr></thead><tbody>${employees.map((employee) => {
+          const slip = slips.find((entry) => entry.key === `${employee.key}|${hrMonth}`);
+          const snapshot = slip?.data.snapshot;
+          return `<tr><td>${escapeHtml(employee.data.name)}<span class="field-help">${escapeHtml(employee.data.code)}${employee.data.active ? '' : ' · inactive'}</span></td><td>${snapshot ? `${snapshot.reviewedDays} / ${snapshot.totalDays}` : '—'}</td><td>${snapshot ? snapshot.unpaidHalfDays / 2 : '—'}</td><td>${snapshot ? hrMoney(snapshot.grossPaise) : '—'}</td><td>${snapshot ? hrMoney(snapshot.attendanceDeductionPaise) : '—'}</td><td>${snapshot ? hrMoney(snapshot.netPaise) : '—'}</td><td>${slip ? escapeHtml(slip.data.status === 'issued' ? 'Issued' : 'Draft') : 'Not generated'}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="hr-edit-payslip" data-employee-id="${escapeHtml(employee.key)}">${slip ? 'Revise' : 'Generate payslip draft'}</button>${slip?.data.status === 'draft' ? `<button class="table-action" type="button" data-action="hr-issue-payslip" data-hr-event-id="${escapeHtml(slip.id)}">Issue</button>` : ''}${slip ? `<button class="table-action" type="button" data-action="hr-export-payslip" data-hr-event-id="${escapeHtml(slip.id)}">Download ${slip.data.status === 'draft' ? 'draft ' : ''}PDF</button>` : ''}</div></td></tr>`;
+        }).join('')}</tbody></table></div>` : '<p class="field-help">Ask an Admin to add employees in Settings → Employees before preparing payslips.</p>'}
+        <h3>Payslip history · ${escapeHtml(hrMonth)}</h3>${state.hrEvents.filter((entry) => entry.kind === 'payslip' && entry.data.snapshot.month === hrMonth).sort((a, b) => b.at.localeCompare(a.at)).map((entry) => `<p class="field-help">${escapeHtml(entry.data.snapshot.code)} · ${escapeHtml(entry.data.snapshot.name)} · ${escapeHtml(entry.data.status)} · ${escapeHtml(formatActivityDate(entry.at))} · ${escapeHtml(entry.actor)}${entry.data.reason ? ` · ${escapeHtml(entry.data.reason)}` : ''} <button class="table-action" type="button" data-action="hr-export-payslip" data-hr-event-id="${escapeHtml(entry.id)}">Download PDF</button></p>`).join('') || '<p class="field-help">No payslip history for this month.</p>'}</div></section>
+      <section class="section-card"><div class="section-card-heading"><div><h2>Attendance</h2><p>Record reviewed days. To correct an earlier entry, select the same employee and date and provide a reason.</p></div></div>
+        <form id="hrAttendanceForm" class="section-card-body"><div class="form-grid">
+          <label class="field-group"><span class="field-label">Employee *</span><select class="form-control" name="employee" required>${hrEmployeeOptions(employees)}</select></label>
+          <label class="field-group"><span class="field-label">Date (DD/MM/YYYY) *</span><input class="form-control" name="date" type="text" data-date-input inputmode="numeric" required placeholder="DD/MM/YYYY" value="${dateInputValue(localDateString())}"></label>
+          <label class="field-group"><span class="field-label">Reviewed status *</span><select class="form-control" name="status">${HR_ATTENDANCE_STATUSES.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select></label>
+          <label class="field-group"><span class="field-label">Reason / note</span><input class="form-control" name="reason" maxlength="500" placeholder="Required for corrections"></label>
+        </div><div class="lead-form-actions"><button class="button button-primary" type="submit">Save attendance</button></div></form>
+        <div class="section-card-body"><h3>Attendance history · ${escapeHtml(hrMonth)}</h3>${history.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Date</th><th>Employee</th><th>Status</th><th>Reason</th><th>Changed by / time</th></tr></thead><tbody>${history.map((entry) => `<tr><td>${formatDate(entry.data.date)}</td><td>${escapeHtml(employees.find((employee) => employee.key === entry.data.employeeId)?.data.name || 'Employee unavailable')}</td><td>${escapeHtml(HR_ATTENDANCE_STATUSES.find(([status]) => status === entry.data.status)?.[1] || entry.data.status)}</td><td>${escapeHtml(entry.data.reason || '—')}</td><td>${escapeHtml(entry.actor)}<span class="field-help">${escapeHtml(formatActivityDate(entry.at))}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="field-help">No attendance entries in this month.</p>'}</div></section>`;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'HR history could not be displayed.';
+    return `<div class="page-heading"><h1>HRMS needs review</h1></div><p class="report-notice">${escapeHtml(detail)}</p>`;
+  }
+}
+
+async function saveHrEmployee(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can manage employees.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const name = joinPersonName(selectedPersonTitle(form.elements.namedItem('personTitle')), String(values.get('name') || '').trim());
+  const phone = String(values.get('phone') || '');
+  if (!validatePersonDetails(name, phone, form.elements.namedItem('name'), form.elements.namedItem('phone'))) return;
+  const code = String(values.get('code') || '').trim();
+  const grossPaise = hrParseAmount(values.get('gross'));
+  if (!code || code.length > 40 || grossPaise === null) return showToast('Enter a valid employee code and monthly gross salary.', true);
+  const employees = hrCurrentRecords(state.hrEvents, 'employee');
+  if (employees.some((entry) => entry.key !== editingHrEmployeeId && entry.data.code.toLocaleLowerCase() === code.toLocaleLowerCase())) {
+    return showToast('This employee code is already in use.', true);
+  }
+  const previous = editingHrEmployeeId === 'new' ? null : hrHead(state.hrEvents, 'employee', editingHrEmployeeId);
+  if (editingHrEmployeeId !== 'new' && !previous) return showToast('The employee could not be found.', true);
+  const data = {
+    name, phone, code, designation: String(values.get('designation') || '').trim(),
+    grossPaise, active: values.get('active') === 'active', autoDeduct: values.has('autoDeduct')
+  };
+  const event = hrEvent('employee', previous?.key || makeId('employee'), previous, data);
+  if (await commitHrEvents([event])) {
+    editingHrEmployeeId = '';
+    showView('settings', { syncDrive: false });
+    showToast('Employee saved and verified in Google Drive.');
+  }
+}
+
+async function saveHrAttendance(form) {
+  if (!validateDateFields(form) || !form.reportValidity()) return;
+  const values = new FormData(form);
+  const employeeId = String(values.get('employee') || '');
+  const date = parseDisplayDate(values.get('date'));
+  const status = String(values.get('status') || '');
+  const reason = String(values.get('reason') || '').trim();
+  if (!date || !hrHead(state.hrEvents, 'employee', employeeId) || !HR_ATTENDANCE_STATUSES.some(([value]) => value === status)) {
+    return showToast('Choose a valid employee, date and attendance status.', true);
+  }
+  const key = `${employeeId}|${date}`;
+  const previous = hrHead(state.hrEvents, 'attendance', key);
+  if (previous && !reason) return showToast('Enter a reason for the attendance correction.', true);
+  const event = hrEvent('attendance', key, previous, { employeeId, date, status, reason });
+  if (await commitHrEvents([event])) {
+    hrMonth = date.slice(0, 7);
+    showView('hr', { syncDrive: false });
+    showToast('Attendance saved. The earlier entry remains in history.');
+  }
+}
+
+async function generateHrDrafts() {
+  const employees = hrCurrentRecords(state.hrEvents, 'employee').filter((entry) => entry.data.active);
+  if (new Set(employees.map((entry) => entry.data.code.toLocaleLowerCase())).size !== employees.length) {
+    return showToast('Correct duplicate employee codes before generating payroll.', true);
+  }
+  const events = [];
+  let unreviewed = 0;
+  try {
+    for (const employee of employees) {
+      const key = `${employee.key}|${hrMonth}`;
+      if (hrHead(state.hrEvents, 'payslip', key)) continue;
+      const snapshot = hrPayrollSnapshot(state.hrEvents, employee.key, hrMonth, 0, hrEmptyDeductions(), state.settings.companyName);
+      unreviewed += snapshot.totalDays - snapshot.reviewedDays;
+      events.push(hrEvent('payslip', key, null, { status: 'draft', reason: '', snapshot }));
+    }
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Payroll could not be calculated.', true);
+  }
+  if (!events.length) return showToast('There are no missing drafts for active employees.', true);
+  if (!window.confirm(`Generate ${events.length} payslip draft(s) for ${hrMonth}? There are ${unreviewed} unreviewed employee-days; they are not treated as absence. Add statutory deductions manually and review each payslip before issuing.`)) return;
+  if (await commitHrEvents(events)) {
+    showView('hr', { syncDrive: false });
+    showToast(`${events.length} payslip draft(s) generated and saved.`);
+  }
+}
+
+async function saveHrPayslip(form) {
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const additions = hrParseAmount(values.get('additions'));
+  const deductions = Object.fromEntries(HR_DEDUCTION_FIELDS.map(([key]) => [key, hrParseAmount(values.get(`deduction-${key}`))]));
+  const reason = String(values.get('reason') || '').trim();
+  if (additions === null || Object.values(deductions).some((amount) => amount === null)) return showToast('Enter valid amounts with at most two decimal places.', true);
+  const key = `${editingHrPayslipId}|${hrMonth}`;
+  const previous = hrHead(state.hrEvents, 'payslip', key);
+  if (previous && !reason) return showToast('Enter a reason for the payslip revision.', true);
+  let snapshot;
+  try {
+    snapshot = hrPayrollSnapshot(state.hrEvents, editingHrPayslipId, hrMonth, additions, deductions, state.settings.companyName);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Payroll could not be calculated.', true);
+  }
+  if (previous?.data.status === 'issued' && !window.confirm('Create a revised draft? The previously issued payslip remains in history until the revision is reviewed and issued.')) return;
+  const event = hrEvent('payslip', key, previous, { status: 'draft', reason, snapshot });
+  if (await commitHrEvents([event])) {
+    editingHrPayslipId = '';
+    showView('hr', { syncDrive: false });
+    showToast('Payslip draft saved. Review it before issuing.');
+  }
+}
+
+async function issueHrPayslip(eventId) {
+  const draft = state.hrEvents.find((entry) => entry.id === eventId && entry.kind === 'payslip');
+  if (!draft || draft.data.status !== 'draft' || hrHead(state.hrEvents, 'payslip', draft.key)?.id !== draft.id) {
+    return showToast('This payslip draft is no longer current.', true);
+  }
+  const saved = draft.data.snapshot;
+  let latest;
+  try {
+    latest = hrPayrollSnapshot(state.hrEvents, saved.employeeId, saved.month, saved.additionPaise, saved.deductions, state.settings.companyName);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Payroll could not be checked.', true);
+  }
+  if (JSON.stringify(saved) !== JSON.stringify(latest)) return showToast('Employee or attendance details changed. Revise this draft before issuing.', true);
+  const unreviewed = saved.totalDays - saved.reviewedDays;
+  if (!window.confirm(`Issue the ${saved.month} payslip for ${saved.name}, net ${hrMoney(saved.netPaise)}? ${unreviewed} day(s) have no reviewed attendance. Confirm all earnings and statutory deductions first.`)) return;
+  const event = hrEvent('payslip', draft.key, draft, { status: 'issued', reason: 'Reviewed and issued', snapshot: saved });
+  if (await commitHrEvents([event])) {
+    showView('hr', { syncDrive: false });
+    showToast('Payslip issued and saved. Export its PDF to share it.');
+  }
+}
+
+function renderHrPayslip(entry) {
+  const slip = entry.data.snapshot;
+  return `<article class="project-invoice-paper payslip-paper" aria-label="Payslip">
+    <header class="project-invoice-header"><img src="assets/la-casa-logo.png" alt="La Casa Interiors"><div><strong>${escapeHtml(slip.companyName)}</strong><span>Employee payslip</span></div>
+      <div class="project-invoice-title"><strong>${entry.data.status === 'issued' ? 'PAYSLIP' : 'DRAFT PAYSLIP'}</strong><span>${escapeHtml(slip.month)}</span></div></header>
+    <section class="project-invoice-client"><div><span>EMPLOYEE</span><strong>${escapeHtml(slip.name)}</strong></div><div><span>EMPLOYEE CODE</span><strong>${escapeHtml(slip.code)}</strong></div><div><span>REVIEWED DAYS</span><strong>${slip.reviewedDays} / ${slip.totalDays}</strong></div><div><span>UNPAID DAYS</span><strong>${slip.unpaidHalfDays / 2}</strong></div></section>
+    <h2>Payroll details</h2><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>
+      <tr><td>Monthly gross salary</td><td>${hrMoney(slip.grossPaise)}</td></tr><tr><td>Additional earnings</td><td>${hrMoney(slip.additionPaise)}</td></tr>
+      <tr><td>Attendance deduction ${slip.autoDeduct ? '(gross / calendar days)' : '(disabled)'}</td><td>${hrMoney(slip.attendanceDeductionPaise)}</td></tr>
+      ${HR_DEDUCTION_FIELDS.map(([key, label]) => `<tr><td>${escapeHtml(label)} (entered by HR)</td><td>${hrMoney(slip.deductions[key])}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td>Net pay</td><td>${hrMoney(slip.netPaise)}</td></tr></tfoot></table>
+    <footer class="project-invoice-footer">Unreviewed attendance is not treated as unpaid. Statutory deductions are entered manually and must be reviewed by HR.</footer></article>`;
 }
 
 const LEAD_STAGES = [
@@ -1656,15 +4089,15 @@ function renderLeads() {
         <div class="section-card-heading"><div><h2>${editingLead ? 'Edit lead' : 'New lead'}</h2><p>Lead records are stored independently and are not linked to quotations.</p></div></div>
         <form id="leadForm" class="section-card-body">
           <div class="form-grid lead-form-grid">
-            <label class="field-group"><span class="field-label">Name *</span><input class="form-control" name="name" required maxlength="120" value="${escapeHtml(editingLead?.name || '')}" autocomplete="name"></label>
-            <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" required maxlength="40" value="${escapeHtml(editingLead?.phone || '')}" autocomplete="tel"></label>
+            ${personNameField('Name', editingLead?.name, 'name="name" maxlength="120" autocomplete="name"')}
+            <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(editingLead?.phone || '')}" autocomplete="tel"></label>
             <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(editingLead?.email || '')}" autocomplete="email"></label>
             <label class="field-group"><span class="field-label">Project / requirement</span><input class="form-control" name="project" maxlength="180" value="${escapeHtml(editingLead?.project || '')}" placeholder="e.g. 3-bedroom apartment"></label>
             <label class="field-group"><span class="field-label">Lead source</span><input class="form-control" name="source" maxlength="100" value="${escapeHtml(editingLead?.source || '')}" placeholder="e.g. Referral, website"></label>
             <label class="field-group"><span class="field-label">Google Maps location</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(editingLead?.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."><span class="field-help">Paste the Google Maps share link for the project location.</span></label>
             <label class="field-group"><span class="field-label">Generated by</span><select class="form-control" name="salesperson">${salespersonOptions}</select><span class="field-help">Manage sales executives in Settings.</span></label>
             <label class="field-group"><span class="field-label">Pipeline stage</span><select class="form-control" name="status">${stageOptions}</select></label>
-            <label class="field-group"><span class="field-label">Follow-up date</span><input class="form-control" type="date" name="followUpDate" value="${escapeHtml(editingLead?.followUpDate || '')}"></label>
+            <label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="followUpDate" value="${escapeHtml(dateInputValue(editingLead?.followUpDate || ''))}"></label>
             <label class="field-group form-span-2"><span class="field-label">Notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Conversation notes, preferences, next steps">${escapeHtml(editingLead?.notes || '')}</textarea></label>
           </div>
           <div class="lead-form-actions">
@@ -1711,10 +4144,10 @@ function exportLeadsToExcel(includeAll = false) {
     ['Lead source', (lead) => lead.source],
     ['Generated by', (lead) => lead.salesperson],
     ['Pipeline stage', (lead) => LEAD_STAGES.find(([value]) => value === lead.status)?.[1] || 'New'],
-    ['Follow-up date', (lead) => lead.followUpDate],
+    ['Follow-up date', (lead) => lead.followUpDate ? formatDate(lead.followUpDate) : ''],
     ['Notes', (lead) => lead.notes],
-    ['Created', (lead) => lead.createdAt],
-    ['Last updated', (lead) => lead.updatedAt]
+    ['Created', (lead) => formatActivityDate(lead.createdAt)],
+    ['Last updated', (lead) => formatActivityDate(lead.updatedAt)]
   ];
   const cell = (value) => {
     const text = String(value ?? '');
@@ -1763,11 +4196,11 @@ function renderStatusPieChart(stages, entity, title, colors) {
 }
 
 function findDuplicateLead(name, phone, excludingId = '') {
-  const normalizedName = name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const normalizedName = splitPersonName(name).name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
   const normalizedPhone = phone.replace(/\D/g, '');
   return state.leads.find((lead) => {
     if (lead.id === excludingId) return false;
-    const sameName = normalizedName && lead.name.trim().replace(/\s+/g, ' ').toLocaleLowerCase() === normalizedName;
+    const sameName = normalizedName && splitPersonName(lead.name).name.trim().replace(/\s+/g, ' ').toLocaleLowerCase() === normalizedName;
     const savedPhone = String(lead.phone || '').replace(/\D/g, '');
     const samePhone = normalizedPhone && savedPhone && savedPhone === normalizedPhone;
     return sameName || samePhone;
@@ -1815,7 +4248,7 @@ function renderLeadList(matches = filterLeads()) {
 function renderProjectTaskRow(task, index) {
   return `<div class="project-task-row ${task.done ? 'is-done' : ''}" data-project-task-row data-task-id="${escapeHtml(task.id)}">
     <label class="project-task-title"><input class="form-control" data-project-task-title aria-label="Task or milestone" value="${escapeHtml(task.title)}" maxlength="160" placeholder="Task or milestone"></label>
-    <label class="field-group project-task-date"><span class="field-label">Due date</span><input class="form-control" type="date" data-project-task-date value="${escapeHtml(task.dueDate)}"></label>
+    <label class="field-group project-task-date"><span class="field-label">Due date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" data-project-task-date value="${escapeHtml(dateInputValue(task.dueDate))}"></label>
     <label class="project-task-check"><input type="checkbox" data-project-task-done ${task.done ? 'checked' : ''}><span>Done</span></label>
     <label class="field-group project-task-remarks"><span class="field-label">Remarks</span><input class="form-control" data-project-task-remarks value="${escapeHtml(task.remarks || '')}" maxlength="500" placeholder="Notes or blockers"></label>
     <button class="icon-button icon-button-danger" type="button" data-action="remove-project-task" aria-label="Remove task ${index + 1}" title="Remove task">×</button>
@@ -1845,14 +4278,53 @@ function refreshProjectPaymentSummary() {
   if (due) due.textContent = money(totals.due);
 }
 
-function renderProjectInvoice(project) {
-  const totals = projectPaymentTotals(project);
-  const history = [...project.payments].sort((first, second) =>
+function renderPaymentHistory(payments, received, currency) {
+  const history = [...payments].sort((first, second) =>
     String(first.date || '').localeCompare(String(second.date || '')));
-  const mapUrl = googleMapsUrl(project.googleLocation);
   const rows = history.length
-    ? history.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td class="project-invoice-amount">${money(payment.amount)}</td></tr>`).join('')
+    ? history.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td class="project-invoice-amount">${money(payment.amount, currency)}</td></tr>`).join('')
     : '<tr><td colspan="3" class="project-invoice-empty">No payments recorded.</td></tr>';
+  return `<table class="project-invoice-table">
+    <thead><tr><th>Date</th><th>Mode</th><th>Amount</th></tr></thead>
+    <tbody>${rows}</tbody>
+    ${history.length ? `<tfoot><tr><td colspan="2">Total received</td><td class="project-invoice-amount">${money(received, currency)}</td></tr></tfoot>` : ''}
+  </table>`;
+}
+
+function renderInvoicePaymentStatement(invoice) {
+  const totals = invoicePaymentTotals(invoice);
+  const snapshot = invoice.snapshot;
+  const company = snapshot.companyDetails;
+  const currency = company.currency;
+  return `<article class="project-invoice-paper" aria-label="Invoice payment statement">
+    <header class="project-invoice-header">
+      <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
+      <div><strong>${escapeHtml(company.companyName)}</strong><span>${escapeHtml(company.companyPhone || '')}${company.companyEmail ? ` · ${escapeHtml(company.companyEmail)}` : ''}</span><span>${escapeHtml(company.companyAddress || '')}</span></div>
+      <div class="project-invoice-title"><strong>INVOICE PAYMENT STATEMENT</strong><span>Generated ${formatDate(localDateString())}</span></div>
+    </header>
+    <section class="project-invoice-client">
+      <div><span>INVOICE</span><strong>${escapeHtml(invoice.number)}</strong></div>
+      <div><span>INVOICE DATE</span><strong>${formatDate(invoice.issueDate)}</strong></div>
+      <div><span>CLIENT</span><strong>${escapeHtml(snapshot.clientName || 'Customer')}</strong></div>
+      ${snapshot.clientPhone ? `<div><span>PHONE</span><strong>${escapeHtml(snapshot.clientPhone)}</strong></div>` : ''}
+      ${snapshot.projectName ? `<div><span>PROJECT</span><strong>${escapeHtml(snapshot.projectName)}</strong></div>` : ''}
+    </section>
+    <section class="project-invoice-totals" aria-label="Invoice payment totals">
+      <div><span>Invoice total</span><strong>${money(totals.invoiceTotal, currency)}</strong></div>
+      <div><span>Total received</span><strong>${money(totals.received, currency)}</strong></div>
+      <div class="project-invoice-due"><span>Balance due</span><strong>${money(totals.due, currency)}</strong></div>
+      ${totals.credit ? `<div><span>Credit / excess received</span><strong>${money(totals.credit, currency)}</strong></div>` : ''}
+    </section>
+    <h2>Payment history</h2>
+    ${renderPaymentHistory(invoice.payments, totals.received, currency)}
+    <footer class="project-invoice-footer">This statement records payments against the invoice and its outstanding balance. It is not a tax invoice.</footer>
+  </article>`;
+}
+
+function renderProjectInvoice(project) {
+  const finance = projectFinancials(project);
+  if (!finance) throw new Error('The linked invoice is unavailable or your role cannot view its payments.');
+  const mapUrl = googleMapsUrl(project.googleLocation);
 
   return `<article class="project-invoice-paper" aria-label="Project payment statement">
     <header class="project-invoice-header">
@@ -1864,34 +4336,44 @@ function renderProjectInvoice(project) {
       <div><span>PROJECT</span><strong>${escapeHtml(project.name)}</strong></div>
       <div><span>CLIENT</span><strong>${escapeHtml(project.clientName)}</strong></div>
       ${project.phone ? `<div><span>PHONE</span><strong>${escapeHtml(project.phone)}</strong></div>` : ''}
+      ${project.address ? `<div><span>ADDRESS</span><strong>${escapeHtml(project.address)}</strong></div>` : ''}
       ${mapUrl ? `<div><span>SITE</span><strong>${escapeHtml(project.googleLocation)}</strong></div>` : ''}
+      ${finance.invoice ? `<div><span>LINKED INVOICE</span><strong>${escapeHtml(finance.invoice.number)}</strong></div>` : ''}
     </section>
     <section class="project-invoice-totals" aria-label="Project payment totals">
-      <div><span>Total project cost</span><strong>${money(project.budget)}</strong></div>
-      <div><span>Total received</span><strong>${money(totals.received)}</strong></div>
-      <div class="project-invoice-due"><span>Current due</span><strong>${money(totals.due)}</strong></div>
-      ${totals.credit ? `<div><span>Credit / excess received</span><strong>${money(totals.credit)}</strong></div>` : ''}
+      <div><span>${finance.invoice ? 'Invoice total' : 'Total project cost'}</span><strong>${money(finance.budget, finance.currency)}</strong></div>
+      <div><span>Total received</span><strong>${money(finance.received, finance.currency)}</strong></div>
+      <div class="project-invoice-due"><span>Current due</span><strong>${money(finance.due, finance.currency)}</strong></div>
+      ${finance.credit ? `<div><span>Credit / excess received</span><strong>${money(finance.credit, finance.currency)}</strong></div>` : ''}
     </section>
     <h2>Payment history</h2>
-    <table class="project-invoice-table">
-      <thead><tr><th>Date</th><th>Mode</th><th>Amount</th></tr></thead>
-      <tbody>${rows}</tbody>
-      ${history.length ? `<tfoot><tr><td colspan="2">Total received</td><td class="project-invoice-amount">${money(totals.received)}</td></tr></tfoot>` : ''}
-    </table>
-    <footer class="project-invoice-footer">This statement records project payments and the outstanding balance. It is not a tax invoice.</footer>
+    ${renderPaymentHistory(finance.payments, finance.received, finance.currency)}
+    <footer class="project-invoice-footer">${finance.invoice ? 'Payments and balance are from the linked invoice.' : 'This statement records project payments and the outstanding balance.'} It is not a tax invoice.</footer>
   </article>`;
 }
 
 function renderProjects() {
   const editingProject = state.projects.find((project) => project.id === editingProjectId);
   const sourceLead = state.leads.find((lead) => lead.id === projectDraftLeadId);
+  const invoiceId = editingProject?.sourceInvoiceId || projectDraftInvoiceId;
+  const sourceInvoice = hasPermission('view.invoices') ? state.invoices.find((invoice) => invoice.id === invoiceId) : null;
+  const linkedFinance = invoiceId ? projectFinancials({ sourceInvoiceId: invoiceId }) : null;
+  const invoiceCustomer = sourceInvoice && hasPermission('view.customers') ? customerForDocument(sourceInvoice.snapshot) : null;
+  const invoiceFields = sourceInvoice ? {
+    name: sourceInvoice.snapshot.projectName,
+    clientName: sourceInvoice.snapshot.clientName,
+    phone: sourceInvoice.snapshot.clientPhone,
+    email: sourceInvoice.snapshot.clientEmail,
+    address: sourceInvoice.snapshot.clientAddress,
+    googleLocation: invoiceCustomer?.googleLocation || ''
+  } : {};
   const matches = filterProjects();
   const projectStages = PROJECT_STAGES.map(([value, label]) => [
     label,
     state.projects.filter((project) => project.status === value).length
   ]);
   const projectField = (projectKey, leadKey = projectKey) =>
-    editingProject ? editingProject[projectKey] ?? '' : sourceLead?.[leadKey] || '';
+    editingProject ? editingProject[projectKey] ?? '' : sourceInvoice ? invoiceFields[projectKey] || '' : sourceLead?.[leadKey] || '';
   const assignedSalesperson = projectField('salesperson');
   const salespersonOptions = [
     '<option value="">Unassigned</option>',
@@ -1919,23 +4401,28 @@ function renderProjects() {
     ${renderStatusPieChart(projectStages, 'projects', 'Projects', PROJECT_STATUS_COLORS)}
     ${editingProjectId ? `
       <section class="section-card project-editor">
-        <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track delivery from planning through installation.'}</p></div></div>
+        <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${invoiceId ? (sourceInvoice ? `Linked to invoice ${escapeHtml(sourceInvoice.number)}. ${linkedFinance ? 'Invoice totals and payments update here automatically.' : 'Financial details are unavailable.'}` : 'Linked invoice unavailable or not permitted. Financial details cannot be displayed.') : sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track delivery from planning through installation.'}</p></div></div>
         <form id="projectForm" class="section-card-body">
           <div class="form-grid project-form-grid">
             <label class="field-group"><span class="field-label">Project name *</span><input class="form-control" name="name" required maxlength="160" value="${escapeHtml(projectField('name', 'project'))}" placeholder="e.g. Oakwood apartment interiors"></label>
-            <label class="field-group"><span class="field-label">Client name *</span><input class="form-control" name="clientName" required maxlength="120" value="${escapeHtml(projectField('clientName', 'name'))}"></label>
+            ${personNameField('Client name', projectField('clientName', 'name'), 'name="clientName" maxlength="120"')}
             <label class="field-group"><span class="field-label">Project stage</span><select class="form-control" name="status">${stageOptions}</select></label>
-            <label class="field-group"><span class="field-label">Phone</span><input class="form-control" type="tel" name="phone" maxlength="40" value="${escapeHtml(projectField('phone'))}"></label>
+            <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(projectField('phone'))}"></label>
             <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(projectField('email'))}"></label>
             <label class="field-group"><span class="field-label">Assigned sales executive</span><select class="form-control" name="salesperson">${salespersonOptions}</select></label>
+            <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" name="address" maxlength="260" value="${escapeHtml(projectField('address'))}"></label>
             <label class="field-group form-span-2"><span class="field-label">Google Maps site link</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(projectField('googleLocation'))}" placeholder="https://maps.app.goo.gl/..."></label>
-            <label class="field-group"><span class="field-label">Start date</span><input class="form-control" type="date" name="startDate" value="${escapeHtml(projectField('startDate'))}"></label>
-            <label class="field-group"><span class="field-label">Target completion</span><input class="form-control" type="date" name="targetDate" value="${escapeHtml(projectField('targetDate'))}"></label>
-            <label class="field-group"><span class="field-label">Total project cost (invoice amount) (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(projectField('budget'))}" inputmode="decimal"></label>
-            <label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="number" name="estimatedCost" min="0" step="0.01" value="${escapeHtml(projectField('estimatedCost'))}" inputmode="decimal"></label>
+            <label class="field-group"><span class="field-label">Start date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="startDate" value="${escapeHtml(dateInputValue(projectField('startDate')))}"></label>
+            <label class="field-group"><span class="field-label">Target completion (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"></label>
+            ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project cost (invoice amount)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
+            <label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="estimatedCost" min="0" step="0.01" value="${escapeHtml(projectField('estimatedCost'))}" inputmode="decimal"></label>` : ''}
             <label class="field-group project-form-span-3"><span class="field-label">Project notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Design decisions, site constraints, next steps">${escapeHtml(projectField('notes'))}</textarea></label>
           </div>
-          <div class="project-payment-section">
+          ${invoiceId ? (linkedFinance ? `<div class="project-payment-section">
+            <div class="section-card-heading"><div><h3>Invoice payments</h3><p>Payments are recorded on the linked invoice, not on this project.</p></div></div>
+            <div class="project-payment-summary"><div><span>Total received</span><strong>${money(linkedFinance.received, linkedFinance.currency)}</strong></div><div><span>Current due</span><strong>${money(linkedFinance.due, linkedFinance.currency)}</strong></div>${linkedFinance.credit ? `<div><span>Credit</span><strong>${money(linkedFinance.credit, linkedFinance.currency)}</strong></div>` : ''}</div>
+            ${renderPaymentHistory(linkedFinance.payments, linkedFinance.received, linkedFinance.currency)}
+          </div>` : `<p class="report-notice">${escapeHtml(projectFinancialIssue({ sourceInvoiceId: invoiceId }))}</p>`) : `<div class="project-payment-section">
             <div class="section-card-heading"><div><h3>Project payments</h3><p>Record each received payment with its date and mode.</p></div></div>
             <div class="project-payment-summary">
               <div><span>Total received</span><strong id="projectPaymentReceived">${money(paymentTotals.received)}</strong></div>
@@ -1943,7 +4430,7 @@ function renderProjects() {
             </div>
             <div class="project-payment-entry">
               <label class="field-group"><span class="field-label">Received amount (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="text" name="paymentAmount" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
-              <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" type="date" name="paymentDate" value="${localDateString()}"></label>
+              <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="paymentDate" value="${dateInputValue(localDateString())}"></label>
               <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="paymentMode" required>
                 <option value="">Select mode</option>
                 <option value="UPI">UPI</option>
@@ -1954,7 +4441,7 @@ function renderProjects() {
                 <option value="Cheque">Cheque</option>
               </select></label>
               <button class="button button-secondary" type="button" data-action="add-project-payment">Add payment</button>
-            </div>
+            </div>`}
             <div id="projectPaymentList">${renderProjectPaymentRows(projectDraftPayments)}</div>
           </div>
           <div class="project-task-section">
@@ -1970,7 +4457,7 @@ function renderProjects() {
       </section>
     ` : ''}
     <div class="toolbar project-toolbar">
-      <label class="search-field"><span class="field-label" hidden>Search projects</span><input class="form-control" id="projectSearch" type="search" placeholder="Search projects, client or site…" value="${escapeHtml(projectSearch)}" aria-label="Search projects" autocomplete="off"></label>
+      <label class="search-field"><span class="field-label" hidden>Search projects</span><input class="form-control" id="projectSearch" type="search" placeholder="Search projects, client, invoice or site…" value="${escapeHtml(projectSearch)}" aria-label="Search projects" autocomplete="off"></label>
       <label class="lead-filter"><span class="field-label" hidden>Filter projects by stage</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by stage">${filterOptions}</select></label>
       <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
     </div>
@@ -1981,9 +4468,13 @@ function renderProjects() {
 function filterProjects() {
   return state.projects
     .filter((project) => !projectStatusFilter || project.status === projectStatusFilter)
-    .filter((project) =>
-      `${project.name} ${project.clientName} ${project.phone} ${project.email} ${project.googleLocation} ${project.salesperson} ${project.notes}`
-        .toLowerCase().includes(projectSearch.toLowerCase()))
+    .filter((project) => {
+      const invoice = project.sourceInvoiceId && hasPermission('view.invoices')
+        ? state.invoices.find((entry) => entry.id === project.sourceInvoiceId)
+        : null;
+      return `${project.name} ${project.clientName} ${project.phone} ${project.email} ${project.address} ${project.googleLocation} ${project.salesperson} ${project.notes} ${invoice?.number || ''}`
+        .toLowerCase().includes(projectSearch.toLowerCase());
+    })
     .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
 }
 
@@ -1991,18 +4482,19 @@ function renderProjectList(matches = filterProjects()) {
   return `<div class="quote-table-wrap" id="projectListTable">
     ${matches.length ? `<table class="list-table project-table"><thead><tr><th>Project / Client</th><th>Stage</th><th>Target</th><th>Tasks</th><th>Cost / Received / Due</th><th>Sales executive</th><th>Site</th><th></th></tr></thead><tbody>${matches.map((project) => {
       const completedTasks = project.tasks.filter((task) => task.done).length;
-      const paymentTotals = projectPaymentTotals(project);
+      const finance = projectFinancials(project);
       const mapUrl = googleMapsUrl(project.googleLocation);
       return `<tr>
-        <td>${escapeHtml(project.name)}<span class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` · ${escapeHtml(project.phone)}` : ''}</span></td>
+        <td>${escapeHtml(project.name)}<span class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` · ${escapeHtml(project.phone)}` : ''}${project.address ? `<br>${escapeHtml(project.address)}` : ''}</span></td>
         <td><span class="status-pill project-status-${escapeHtml(project.status)}">${PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning'}</span></td>
         <td>${formatDate(project.targetDate)}</td>
         <td>${completedTasks} / ${project.tasks.length}</td>
-        <td><span class="project-money-line">Invoice ${money(project.budget)}</span><span class="field-help">${project.estimatedCost ? `Estimate ${money(project.estimatedCost)} · ` : ''}Received ${money(paymentTotals.received)} · Due ${money(paymentTotals.due)}</span></td>
+        <td>${finance ? `<span class="project-money-line">${finance.invoice ? `Invoice ${escapeHtml(finance.invoice.number)}` : 'Project amount'} ${money(finance.budget, finance.currency)}</span><span class="field-help">${project.estimatedCost ? `Estimate ${money(project.estimatedCost, finance.currency)} · ` : ''}Received ${money(finance.received, finance.currency)} · Due ${money(finance.due, finance.currency)}${finance.credit ? ` · Credit ${money(finance.credit, finance.currency)}` : ''}</span>` : `<span class="field-help">Linked invoice financials unavailable. ${escapeHtml(projectFinancialIssue(project))}</span>`}</td>
         <td>${escapeHtml(project.salesperson || '—')}</td>
         <td>${mapUrl ? `<a href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : '—'}</td>
         <td><div class="table-actions">
-          <button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>
+          ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
+          ${!editingProjectId && finance?.invoice && hasPermission('view.invoiceDetails') ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(finance.invoice.id)}">Open invoice</button>` : ''}
           <button class="table-action" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit</button>
           <button class="table-action table-action-danger" type="button" data-action="delete-project" data-project-id="${escapeHtml(project.id)}" aria-label="Delete project ${escapeHtml(project.name)}">Remove</button>
         </div></td>
@@ -2043,10 +4535,19 @@ function renderPackageFinishSelectors(quote) {
   }).join('');
 }
 
-function catalogOptions(selectedId) {
-  return `<option value="">Choose a catalogue line item…</option>${state.settings.items.map((item) =>
-    `<option value="${escapeHtml(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${escapeHtml(item.name)}</option>`
-  ).join('')}`;
+function renderDragHandle() {
+  return '<span class="line-drag-handle" draggable="true" data-line-drag-handle title="Drag to reorder; use the arrows for keyboard access" aria-hidden="true">⋮⋮</span>';
+}
+
+function renderCatalogPicker(lineId) {
+  return `<div class="field-group catalog-picker">
+    <label class="field-label" for="catalog-search-${escapeHtml(lineId)}">Line Item</label>
+    <input class="form-control line-detail-control" id="catalog-search-${escapeHtml(lineId)}" data-catalog-search="${escapeHtml(lineId)}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="catalog-results-${escapeHtml(lineId)}" placeholder="Search library items" autocomplete="off">
+    <div class="catalog-results" id="catalog-results-${escapeHtml(lineId)}" role="listbox" hidden>
+      ${state.settings.items.map((item) => `<button type="button" role="option" data-catalog-option="${escapeHtml(item.id)}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(item.name)}</button>`).join('')}
+      <span class="catalog-no-results" hidden>No matching items</span>
+    </div>
+  </div>`;
 }
 
 function renderLineEditor(line, quote, index) {
@@ -2055,10 +4556,11 @@ function renderLineEditor(line, quote, index) {
     return `
       <article class="line-card" data-line-id="${escapeHtml(line.id)}">
         <div class="line-fields">
-          <label class="field-label" for="line-heading-${escapeHtml(line.id)}">Section heading <span class="line-hint">A simple floor or room label · no charge</span></label>
-          <input class="form-control" id="line-heading-${escapeHtml(line.id)}" data-item-field="title" data-item-id="${escapeHtml(line.id)}" value="${escapeHtml(line.title)}" placeholder="e.g. Ground Floor, First Floor, Living Room" maxlength="100">
+          <label class="field-label" for="line-heading-${escapeHtml(line.id)}">${line.headingLevel === 'room' ? 'Room' : 'Floor'} heading <span class="line-hint">No charge</span></label>
+          <input class="form-control" id="line-heading-${escapeHtml(line.id)}" data-item-field="title" data-item-id="${escapeHtml(line.id)}" value="${escapeHtml(line.title)}" placeholder="${line.headingLevel === 'room' ? 'e.g. Living Room' : 'e.g. Ground Floor'}" maxlength="100">
         </div>
         <div class="item-actions">
+          ${renderDragHandle()}
           <button class="icon-button" type="button" data-action="move-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move heading up" title="Move up" ${index === 0 ? 'disabled' : ''}>↑</button>
           <button class="icon-button" type="button" data-action="move-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move heading down" title="Move down" ${index === quote.items.length - 1 ? 'disabled' : ''}>↓</button>
           <button class="icon-button icon-button-danger" type="button" data-action="remove-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove heading" title="Remove heading">×</button>
@@ -2081,10 +4583,7 @@ function renderLineEditor(line, quote, index) {
     <article class="line-card" data-line-id="${escapeHtml(line.id)}">
       <div class="line-fields">
         <div class="line-title-controls">
-          <label class="field-group">
-            <span class="field-label">Line Item</span>
-            <select class="form-control line-detail-control" data-select-catalog="${escapeHtml(line.id)}" aria-label="Select a library line item">${catalogOptions(line.catalogId)}</select>
-          </label>
+          ${renderCatalogPicker(line.id)}
           <label class="field-group">
             <span class="field-label">Custom line item name</span>
             <input class="form-control line-detail-control" data-item-field="name" data-item-id="${escapeHtml(line.id)}" value="${escapeHtml(line.name)}" placeholder="Select a library item or enter a custom name" maxlength="120" required>
@@ -2110,6 +4609,7 @@ function renderLineEditor(line, quote, index) {
         </div>
       </div>
       <div class="item-actions">
+        ${renderDragHandle()}
         <button class="icon-button" type="button" data-action="move-line" data-line-id="${escapeHtml(line.id)}" data-direction="-1" aria-label="Move line item up" title="Move up" ${index === 0 ? 'disabled' : ''}>↑</button>
         <button class="icon-button" type="button" data-action="move-line" data-line-id="${escapeHtml(line.id)}" data-direction="1" aria-label="Move line item down" title="Move down" ${index === quote.items.length - 1 ? 'disabled' : ''}>↓</button>
         <button class="icon-button icon-button-danger" type="button" data-action="remove-line" data-line-id="${escapeHtml(line.id)}" aria-label="Remove line item" title="Remove line item">×</button>
@@ -2126,12 +4626,13 @@ function renderBuilder(quote) {
 
   return `
     <div class="page-heading builder-heading">
-      <div><p class="eyebrow">A considered proposal</p><h1>Quotation ${escapeHtml(quote.number)}</h1><p>${escapeHtml(quote.clientName || 'Add your client details to get started.')}</p></div>
+      <div><p class="eyebrow">A considered proposal · ${escapeHtml(quotePageStatus(quote))}</p><h1>Quotation ${escapeHtml(quote.number)}</h1><p>${escapeHtml(quote.clientName || 'Add your client details to get started.')}</p></div>
       <div class="print-actions">
         ${invoice
           ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
           : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
         <button class="button" type="button" data-action="save-quote">Save changes</button>
+        <button class="button button-secondary" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>
         <details class="package-quote-menu" data-required-permission="quotes.edit">
           <summary class="button">Create package quotation</summary>
           <div class="package-quote-popover">
@@ -2150,14 +4651,17 @@ function renderBuilder(quote) {
       </div>
     </div>
 
+    ${quotePageStatus(quote) === 'Superseded' ? '<p class="report-notice">A different related quotation is final. This quotation remains superseded until it is explicitly marked final.</p>' : ''}
+    ${quotePageStatus(quote) === 'Approval conflict' ? '<p class="report-notice">Conflicting approvals need review. Mark the correct quotation final to resolve them.</p>' : ''}
     <div class="quote-builder">
       <div class="editor-column">
         <section class="section-card">
           <div class="section-card-heading"><div><h2>01 · A little about your client</h2><p>These details will appear at the top of their proposal.</p></div></div>
           <div class="section-card-body">
+            ${renderCustomerPicker(quote.customerId)}
             <div class="form-grid">
-              <label class="field-group"><span class="field-label">Client name <span aria-label="required">*</span></span><input class="form-control" data-quote-field="clientName" value="${escapeHtml(quote.clientName)}" placeholder="Full name" maxlength="120" autocomplete="name" required></label>
-              <label class="field-group"><span class="field-label">Phone number <span aria-label="required">*</span></span><input class="form-control" type="tel" data-quote-field="clientPhone" value="${escapeHtml(quote.clientPhone)}" placeholder="Contact number" maxlength="40" autocomplete="tel" required></label>
+              ${personNameField('Client name', quote.clientName, 'data-quote-field="clientName" placeholder="Full name" maxlength="120" autocomplete="name"', 'data-person-title')}
+              <label class="field-group"><span class="field-label">Phone number <span aria-label="required">*</span></span><input class="form-control" type="tel" data-quote-field="clientPhone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" value="${escapeHtml(quote.clientPhone)}" placeholder="10 digits" autocomplete="tel" required></label>
               <label class="field-group"><span class="field-label">Project or home</span><input class="form-control" data-quote-field="projectName" value="${escapeHtml(quote.projectName)}" placeholder="e.g. The Raman Residence" maxlength="120"></label>
               <label class="field-group"><span class="field-label">Email address</span><input class="form-control" type="email" data-quote-field="clientEmail" value="${escapeHtml(quote.clientEmail)}" placeholder="client@example.com" maxlength="180" autocomplete="email"></label>
             </div>
@@ -2165,8 +4669,8 @@ function renderBuilder(quote) {
               <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" data-quote-field="clientAddress" value="${escapeHtml(quote.clientAddress)}" placeholder="Address or neighbourhood" maxlength="260"></label>
             </div>
             <div class="form-grid form-grid-three field-grid-gap">
-              <label class="field-group"><span class="field-label">Quote date</span><input class="form-control" type="date" data-quote-field="issueDate" value="${escapeHtml(quote.issueDate)}"></label>
-              <label class="field-group"><span class="field-label">Valid for</span><input class="form-control" type="number" data-quote-field="validityDays" min="1" max="365" value="${escapeHtml(quote.validityDays)}"></label>
+              <label class="field-group"><span class="field-label">Quote date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input data-quote-field="issueDate" required placeholder="DD/MM/YYYY" value="${escapeHtml(quoteEdit?.invalidDate ?? dateInputValue(quote.issueDate))}"></label>
+              <label class="field-group"><span class="field-label">Valid for (days)</span><input class="form-control" type="number" data-quote-field="validityDays" min="1" max="365" value="${escapeHtml(quote.validityDays)}"><span class="field-help" data-valid-until>Valid until ${formatDate(quoteValidityDate(quote))}</span></label>
               <label class="field-group"><span class="field-label">Payment tax (%)</span><input class="form-control" type="number" data-quote-field="taxRate" min="0" max="100" step="any" value="${escapeHtml(quote.taxRate)}" inputmode="decimal"></label>
             </div>
           </div>
@@ -2180,11 +4684,12 @@ function renderBuilder(quote) {
         </section>
 
         <section class="section-card">
-          <div class="section-card-heading"><div><h2>03 · Bring the rooms to life</h2><p>Choose a library item or add your own. Enter a price for Silver, Gold and Platinum.</p></div></div>
+          <div class="section-card-heading"><div><h2>03 · Bring the rooms to life</h2><p>Choose a library item or add your own. Drag the handle to reorder, or use the arrows.</p></div></div>
           <div class="line-items-list">${lineMarkup}</div>
           <div class="editor-add-actions">
             <button class="button button-secondary" type="button" data-action="add-item">+ Add line item</button>
             <button class="button" type="button" data-action="add-heading">+ Add floor heading</button>
+            <button class="button" type="button" data-action="add-room-heading">+ Add room heading</button>
           </div>
         </section>
 
@@ -2215,6 +4720,27 @@ function renderBuilder(quote) {
       </aside>
     </div>
   `;
+}
+
+function renderApprovedQuote(quote) {
+  const snapshot = approvedQuoteSnapshot(quote);
+  const choices = quoteGroupApproval(quote).heads.filter((entry) => entry.quoteId === quote.id);
+  const snapshotPicker = choices.length > 1 ? `<label class="field-group field-grid-gap"><span class="field-label">Choose the approved snapshot to review</span><select class="form-control" data-approval-snapshot><option value="">Select an approval</option>${choices.map(({ event }) =>
+    `<option value="${escapeHtml(event.id)}" ${selectedQuoteApprovalQuoteId === quote.id && selectedQuoteApprovalId === event.id ? 'selected' : ''}>${escapeHtml(formatActivityDate(event.approvedAt))} · ${escapeHtml(event.actor || 'Unknown')}</option>`).join('')}</select><span class="field-help">Conflicting approvals may contain different quotation details. Review the selected snapshot before resolving.</span></label>` : '';
+  const invoice = state.invoices.find((entry) => entry.quoteId === quote.id);
+  if (!snapshot) return `<div class="page-heading"><div><p class="eyebrow">Approval conflict</p><h1>Quotation ${escapeHtml(quote.number)}</h1></div></div>${snapshotPicker}<p class="report-notice">Select an approval snapshot before reviewing, invoicing or marking it final.</p>`;
+  const approvalEvent = (quote.approvals || []).find((event) => event.snapshot === snapshot);
+  return `<div class="page-heading"><div><p class="eyebrow">Quotation · ${escapeHtml(quotePageStatus(quote))}</p><h1>Quotation ${escapeHtml(quote.number)}</h1><p>${escapeHtml(snapshot.clientName)}</p></div>
+    <div class="print-actions">
+      ${invoice ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
+    : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
+      ${quotePageStatus(quote) !== 'Final / Approved' ? `<button class="button" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>` : ''}
+      <button class="button button-secondary" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Create revised draft</button>
+      <button class="button" type="button" data-action="print-quote">Print</button>
+      <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
+    </div></div>
+    ${snapshotPicker}<p class="report-notice">Approved ${escapeHtml(formatActivityDate(approvalEvent?.approvedAt))} by ${escapeHtml(approvalEvent?.actor || 'Unknown')}. Approved quotations are read-only. Create a revised draft to make changes. Previously exported PDFs do not update.</p>
+    <div class="preview-column">${renderQuotationPaper(snapshot)}</div>`;
 }
 
 function renderBuilderPackageTotals(quote) {
@@ -2259,7 +4785,7 @@ function renderPaperRows(quote, packages = state.settings.packages, formatMoney 
       const title = line.title.trim();
       if (!title) continue;
       previousWasHeader = true;
-      rows += `<tr class="quote-floor-row"><td colspan="${packageCount * 2 + 3}">${escapeHtml(title)}</td></tr>`;
+      rows += `<tr class="${line.headingLevel === 'room' ? 'quote-room-row' : 'quote-floor-row'}"><td colspan="${packageCount * 2 + 3}">${escapeHtml(title)}</td></tr>`;
       continue;
     }
 
@@ -2283,8 +4809,8 @@ function renderPaperRows(quote, packages = state.settings.packages, formatMoney 
 
 function renderQuotationPaper(quote, isInvoice = false) {
   const terms = quote.terms.split(/\r?\n/).map((term) => term.trim()).filter(Boolean);
-  const documentPackages = isInvoice ? quote.packageDefinitions : state.settings.packages;
-  const documentSettings = isInvoice ? quote.companyDetails : state.settings;
+  const documentPackages = quote.packageDefinitions || state.settings.packages;
+  const documentSettings = quote.companyDetails || state.settings;
   const formatPaperMoney = (value) => money(value, documentSettings.currency);
   const selectedPackage = documentPackages.find((entry) => entry.id === quote.presentationPackageId);
   const packages = selectedPackage ? [selectedPackage] : documentPackages;
@@ -2292,9 +4818,7 @@ function renderQuotationPaper(quote, isInvoice = false) {
     entry,
     totals: packageQuoteTotals(quote, entry.id)
   }));
-  const expiryDate = new Date(`${quote.issueDate || localDateString()}T12:00:00`);
-  if (Number.isFinite(expiryDate.getTime())) expiryDate.setDate(expiryDate.getDate() + Math.max(1, Number(quote.validityDays) || 30));
-  const validityDate = Number.isFinite(expiryDate.getTime()) ? localDateString(expiryDate) : '';
+  const validityDate = quoteValidityDate(quote);
   const issueDateLabel = formatDate(quote.issueDate);
 
   return `
@@ -2346,31 +4870,35 @@ function renderQuotationPaper(quote, isInvoice = false) {
 }
 
 function renderCatalog() {
+  const editable = currentView === 'settings' && hasPermission('settings.edit');
   const packageHeaders = state.settings.packages.map((entry) => `<span>${escapeHtml(entry.name)} price / sft</span>`).join('');
   const rows = state.settings.items.length
-    ? state.settings.items.map((item) => renderCatalogRow(item)).join('')
+    ? state.settings.items.map((item) => renderCatalogRow(item, editable)).join('')
     : '<div class="search-empty">Your line item library is empty. Add a detail of your own.</div>';
 
   return `
     <div class="page-heading">
       <div><p class="eyebrow">The details that make a home</p><h1>Line item library</h1><p>Choose a pricing basis, then set the rate for each finish.</p></div>
-      <button class="button button-primary" type="button" data-action="add-catalog-item">+ Add a line item</button>
+      ${editable ? '<button class="button button-primary" type="button" data-action="add-catalog-item">+ Add a line item</button>' : ''}
     </div>
     <div class="toolbar"><span class="field-help">${state.settings.items.length} ${state.settings.items.length === 1 ? 'saved item' : 'saved items'} · price for each finish can be changed on a quotation</span></div>
     <section class="panel">
       <div class="panel-heading"><div><h2>Your line items</h2><div class="panel-subtitle">All package rates are per square foot. Quotation edits stay with that client; save the updated price here when you want it in the library too.</div></div></div>
       <div class="panel-body">
+        ${editable ? '' : '<p class="field-help">An Admin can manage library items in Settings → Line item library.</p>'}
+        <fieldset class="catalog-fields" ${editable ? '' : 'disabled'}>
         <div class="catalog-headings" aria-hidden="true"><span>Line item</span><span>Short description</span>${packageHeaders}<span></span></div>
         <div id="catalogRows">${rows}</div>
-        <div class="editor-add-actions editor-add-actions-top">
+        ${editable ? `<div class="editor-add-actions editor-add-actions-top">
           <button class="button button-secondary" type="button" data-action="add-catalog-item">+ Add to library</button>
-        </div>
+        </div>` : ''}
+        </fieldset>
       </div>
     </section>
   `;
 }
 
-function renderCatalogRow(item) {
+function renderCatalogRow(item, editable) {
   const packagePrices = state.settings.packages.map((entry) => {
     const rate = Math.max(0, Number(item.rates?.[entry.id]) || 0);
     return `
@@ -2384,7 +4912,7 @@ function renderCatalogRow(item) {
       <label class="field-group"><span class="field-label" hidden>Line item name</span><input class="form-control" data-library-field="name" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.name)}" placeholder="Line item name" maxlength="120" aria-label="Line item name"></label>
       <label class="field-group"><span class="field-label" hidden>Description</span><input class="form-control" data-library-field="description" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.description)}" placeholder="Room or detail" maxlength="160" aria-label="Line item description"></label>
       ${packagePrices}
-      <button class="icon-button icon-button-danger catalog-remove" type="button" data-action="remove-catalog-item" data-catalog-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name || 'line item')}">×</button>
+      ${editable ? `<button class="icon-button icon-button-danger catalog-remove" type="button" data-action="remove-catalog-item" data-catalog-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name || 'line item')}">×</button>` : ''}
     </div>
   `;
 }
@@ -2407,6 +4935,13 @@ function renderPackageFinishOptionSettings(entry) {
   </div>`;
 }
 
+const SETTINGS_PAGES = [
+  ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
+  ['terms', 'Terms & conditions'], ['library', 'Line item library'], ['sales', 'Sales executives'],
+  ['accounts', 'Chart of accounts'], ['vendors', 'Vendors'], ['employees', 'Employees'],
+  ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Sample data']
+];
+
 function renderSettings() {
   const settings = state.settings;
   const driveUnavailable = !driveHistoryReady || !navigator.onLine;
@@ -2421,23 +4956,29 @@ function renderSettings() {
   return `
     ${driveUnavailable ? '<p class="cloud-migration-note" role="status">Settings are available while Google Drive is disconnected. Changes are saved in this browser and will sync when you connect. Quotations, leads and projects remain unavailable until then.</p>' : ''}
     <div class="page-heading">
-      <div><p class="eyebrow">The details behind the design</p><h1>Settings</h1><p>Make every quotation feel like it belongs to La Casa.</p></div>
+      <div><p class="eyebrow">Workspace configuration</p><h1>Settings</h1><p>Choose a section to manage its settings.</p></div>
     </div>
+    <nav class="settings-nav" aria-label="Settings sections">
+      ${SETTINGS_PAGES.map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
+    </nav>
+    ${settingsPage === 'library' ? renderCatalog() : ''}
+    ${settingsPage === 'accounts' || settingsPage === 'vendors' ? renderAccountingSettings(settingsPage) : ''}
+    ${settingsPage === 'employees' ? renderHrEmployees() : ''}
     <div class="settings-layout">
       <div class="settings-column">
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'studio' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Your studio</h2><p>These details are printed on every quotation.</p></div></div>
           <div class="section-card-body">
             <div class="form-grid">
               <label class="field-group form-span-2"><span class="field-label">Business name</span><input class="form-control" data-setting-field="companyName" value="${escapeHtml(settings.companyName)}" maxlength="120"></label>
               <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" data-setting-field="companyEmail" value="${escapeHtml(settings.companyEmail)}" maxlength="180"></label>
-              <label class="field-group"><span class="field-label">Phone</span><input class="form-control" type="tel" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}" maxlength="40"></label>
+              <label class="field-group"><span class="field-label">Phone</span><input class="form-control" type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}"><span class="field-help">Optional; enter 10 digits if provided.</span></label>
               <label class="field-group form-span-2"><span class="field-label">Studio address</span><input class="form-control" data-setting-field="companyAddress" value="${escapeHtml(settings.companyAddress)}" maxlength="220"></label>
             </div>
           </div>
         </section>
 
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'packages' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Material packages</h2><p>Configure the complete material combinations available in each package.</p></div><button class="button button-secondary button-small" type="button" data-action="add-package">+ Add a package</button></div>
           <div class="section-card-body">
             ${settings.packages.map((entry) => `
@@ -2451,14 +4992,14 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'terms' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Terms &amp; conditions</h2><p>These will be offered as the default in new quotations.</p></div></div>
           <div class="section-card-body"><label class="field-group"><span class="field-label">One condition per line</span><textarea class="form-control" data-setting-field="terms" rows="9" maxlength="8000">${escapeHtml(settings.terms)}</textarea><span class="field-help">Changing your studio terms does not alter existing quotations. Use “Restore from Settings” in an existing quote if you want the new wording there too.</span></label></div>
         </section>
       </div>
 
       <div class="settings-column">
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'defaults' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Quotation defaults</h2><p>A sensible start for each new client.</p></div></div>
           <div class="section-card-body">
             <div class="field-group"><label class="field-label" for="settingCurrency">Currency</label><select class="form-control" id="settingCurrency" data-setting-field="currency">${currencyOptions}</select></div>
@@ -2470,17 +5011,17 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'sales' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Sales executives</h2><p>Manage the people who can be assigned as the lead generator.</p></div></div>
           <div class="section-card-body">
             <form id="salesExecutiveForm" class="sales-executive-add">
-              <label class="field-group"><span class="field-label">Executive name</span><input class="form-control" name="executiveName" required maxlength="80" placeholder="e.g. Alex Kumar"></label>
+              ${personNameField('Executive name', '', 'name="executiveName" maxlength="80" placeholder="e.g. Alex Kumar"')}
               <button class="button button-secondary" type="submit">Add executive</button>
             </form>
             <div class="sales-executive-list">
               ${settings.salesExecutives.length ? settings.salesExecutives.map((name, index) => `
                 <div class="sales-executive-row">
-                  <label class="field-group"><span class="field-label">Sales executive</span><input class="form-control" data-sales-executive-index="${index}" value="${escapeHtml(name)}" maxlength="80"></label>
+                  ${personNameField('Sales executive', name, `data-sales-executive-index="${index}" maxlength="80"`, `data-sales-executive-title="${index}"`)}
                   <button class="icon-button icon-button-danger" type="button" data-action="remove-sales-executive" data-sales-executive-index="${index}" aria-label="Remove ${escapeHtml(name)}" title="Remove executive">×</button>
                 </div>
               `).join('') : '<p class="field-help">No sales executives added yet.</p>'}
@@ -2488,7 +5029,7 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card">
+        <section class="section-card" data-settings-panel ${settingsPage === 'roles' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Roles &amp; permissions</h2><p>Assign a role to each person’s Google account email.</p></div></div>
           <div class="section-card-body">
             <div class="role-definition-list">${ROLE_DEFINITIONS.map((role) =>
@@ -2513,8 +5054,8 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card">
-          <div class="section-card-heading"><div><h2>Google Drive</h2><p>Your quotation, invoice, lead and project history is stored in Drive and saved automatically.</p></div></div>
+        <section class="section-card" data-settings-panel ${settingsPage === 'drive' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Google Drive</h2><p>Your quotation, invoice, accounting, lead and project history is stored in Drive and saved automatically.</p></div></div>
           <div class="section-card-body">
             <label class="field-group">
               <span class="field-label">Google OAuth ${hasDesktopGoogleDriveAuth ? 'Desktop' : 'Web'} Client ID</span>
@@ -2536,30 +5077,42 @@ function renderSettings() {
               <input type="file" id="pdfUploadInput" accept="application/pdf,.pdf" multiple hidden>
             </div>
             <p class="field-help">${hasDesktopGoogleDriveAuth
-              ? 'Quotes, invoices, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. The refresh credential is encrypted by your operating system and stays on this computer. Share the Drive folder if other people should have access.'
-              : 'Quotes, invoices, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. App preferences and the public OAuth client ID are also kept in this browser. Share that Drive folder if other people should have access.'}</p>
+              ? 'Quotes, invoices, accounting entries, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. The refresh credential is encrypted by your operating system and stays on this computer. Share the Drive folder if other people should have access.'
+              : 'Quotes, invoices, accounting entries, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. App preferences and the public OAuth client ID are also kept in this browser. Share that Drive folder if other people should have access.'}</p>
           </div>
         </section>
 
-        <section class="section-card">
-          <div class="section-card-heading"><div><h2>Activity log</h2><p>Recent quotation creation and deletion activity.</p></div></div>
+        <section class="section-card" data-settings-panel ${settingsPage === 'activity' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Activity log</h2><p>Recent quotation and cashbook changes.</p></div></div>
           <div class="section-card-body">
             ${(Array.isArray(state.activityLog) ? state.activityLog : []).length
               ? `<div>${state.activityLog.slice(0, 20).map((entry) =>
                   `<div class="field-help" style="margin-bottom:10px"><strong>${escapeHtml(entry.actor || entry.actorEmail || 'Unknown account')}</strong> ${escapeHtml(entry.action)} ${escapeHtml(entry.label || entry.entityType)}<br>${escapeHtml(formatActivityDate(entry.at))}${entry.actorEmail ? ` · ${escapeHtml(entry.actorEmail)}` : ''}</div>`
                 ).join('')}</div>`
-              : '<p class="field-help">Quotation creation and deletion activity will appear here.</p>'}
+              : '<p class="field-help">Quotation and cashbook activity will appear here.</p>'}
           </div>
         </section>
 
-        <aside class="tip-card"><strong>Your catalogue has a head start</strong><p>The Silver rates in the supplied sample quotation are preloaded. Gold and Platinum prices are left at ₹0 so you can enter your agreed rates before sending a client quote.</p><p class="disclosure">The sample Silver rates are reference examples, not guarantees or recommended prices. Please verify quantities, rates, tax and terms for every project.</p></aside>
-        <p class="field-help">An internet connection and Google Drive access are required to use quotation, invoice, lead and project history. History is not saved locally or available offline.</p>
+        <section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Replace history with sample data</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
+          <div class="section-card-body">
+            <p>This replaces all customers, quotations, invoices, invoice versions and payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional examples for 10 customers. Settings and the line item library are kept. Existing exported PDFs and Drive file versions are not deleted.</p>
+            <p>First close Quote Studio on every other computer and update all installations before reconnecting them. Do not edit the workspace concurrently. Older versions can restore removed records; this operation cannot prevent concurrent Drive writes.</p>
+            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="replace-with-sample-data">Replace history with sample data</button>' : '<p class="field-help">Connect to Google Drive as an Admin to replace history.</p>'}
+          </div>
+        </section>
+
+        <aside class="tip-card" data-settings-panel ${settingsPage === 'packages' ? '' : 'hidden'}><strong>Your catalogue has a head start</strong><p>The Silver rates in the supplied sample quotation are preloaded. Gold and Platinum prices are left at ₹0 so you can enter your agreed rates before sending a client quote.</p><p class="disclosure">The sample Silver rates are reference examples, not guarantees or recommended prices. Please verify quantities, rates, tax and terms for every project.</p></aside>
       </div>
     </div>
   `;
 }
 
-function createQuote(copyQuote = null) {
+function createQuote(copyQuote = null, customer = null) {
+  if (copyQuote?.approvals?.length && !approvedQuoteSnapshot(copyQuote)) {
+    showToast('Open the quotation and select the approval snapshot to review before copying.', true);
+    return null;
+  }
   const sequence = state.nextSequence;
   const packageId = state.settings.packages[0].id;
   const now = new Date().toISOString();
@@ -2569,6 +5122,7 @@ function createQuote(copyQuote = null) {
     number: String(sequence).padStart(3, '0'),
     issueDate: localDateString(),
     validityDays: state.settings.defaultValidity,
+    customerId: '',
     clientName: '',
     clientPhone: '',
     clientEmail: '',
@@ -2594,13 +5148,17 @@ function createQuote(copyQuote = null) {
   };
 
   if (copyQuote) {
+    quote.quoteGroupId = quoteGroupId(copyQuote);
+    const locked = Boolean(copyQuote.approvals?.length);
+    copyQuote = approvedQuoteSnapshot(copyQuote) || copyQuote;
+    quote.customerId = copyQuote.customerId || '';
     quote.clientName = copyQuote.clientName;
     quote.clientPhone = copyQuote.clientPhone;
     quote.clientEmail = copyQuote.clientEmail;
     quote.clientAddress = copyQuote.clientAddress;
     quote.projectName = copyQuote.projectName;
-    quote.packageId = packageId;
-    quote.presentationPackageId = '';
+    quote.packageId = locked && state.settings.packages.some((entry) => entry.id === copyQuote.packageId) ? copyQuote.packageId : packageId;
+    quote.presentationPackageId = locked && state.settings.packages.some((entry) => entry.id === copyQuote.presentationPackageId) ? copyQuote.presentationPackageId : '';
     quote.packageFinishes = Object.fromEntries(state.settings.packages.map((entry) => {
       const options = packageFinishOptions(entry);
       const selected = copyQuote.packageFinishes?.[entry.id];
@@ -2614,6 +5172,9 @@ function createQuote(copyQuote = null) {
       return { ...item, id: makeId('line') };
     });
   }
+  quote.quoteGroupId ||= quote.id;
+  quote.approvals = [];
+  if (customer) Object.assign(quote, customerDocumentFields(customer));
 
   state.nextSequence += 1;
   state.quotes.unshift(quote);
@@ -2650,6 +5211,63 @@ function createPackageQuoteFromProposal(sourceQuote) {
   showToast(`${selectedPackage.name} quotation ${quotation.number} created${includeTax ? ' with tax' : ' without tax'}.`);
 }
 
+function approveQuote(quoteId) {
+  let quote = findQuote(quoteId);
+  if (!quote) return showToast('This quotation could not be found.', true);
+  const approval = quoteGroupApproval(quote);
+  if (approval.current?.quoteId === quote.id && !approval.conflict) {
+    return showToast('This quotation is already marked final.');
+  }
+  const differentJob = state.quotes.some((entry) => entry.id !== quote.id && quoteGroupId(entry) === quoteGroupId(quote)
+    && ((entry.customerId && quote.customerId && entry.customerId !== quote.customerId)
+      || (entry.clientPhone && quote.clientPhone && customerPhoneKey(entry.clientPhone) !== customerPhoneKey(quote.clientPhone))
+      || (entry.projectName && quote.projectName && entry.projectName.trim().toLocaleLowerCase() !== quote.projectName.trim().toLocaleLowerCase())));
+  if (!window.confirm(`Mark quotation ${quote.number} as final / approved? Other related quotations will be superseded. ${differentJob ? 'Some related quotations have different customer or project details. If they are separate jobs, create a new quotation instead. ' : ''}Approved quotations cannot be edited; create a revised draft for changes.`)) return;
+  const lockedSnapshot = approvedQuoteSnapshot(quote);
+  if (quote.approvals?.length && !lockedSnapshot) {
+    return showToast('Open the quotation and select the approval snapshot to review first.', true);
+  }
+  if (!validateForPrint(lockedSnapshot || quote)) return;
+  if (!lockedSnapshot && !finishQuoteEdit('saved')) return;
+  quote = state.quotes.find((entry) => entry.id === quoteId);
+  if (!quote) return showToast('This quotation could not be found.', true);
+  if (!quoteEdit) {
+    quoteEdit = {
+      account: driveAccountEmail,
+      baseline: JSON.parse(JSON.stringify(quote)),
+      quote: JSON.parse(JSON.stringify(quote)),
+      libraryChanges: {}
+    };
+  }
+  const current = quoteGroupApproval(quote);
+  const snapshot = lockedSnapshot ? JSON.parse(JSON.stringify(lockedSnapshot)) : {
+    ...JSON.parse(JSON.stringify(quote)),
+    packageDefinitions: JSON.parse(JSON.stringify(state.settings.packages)),
+    companyDetails: {
+      companyName: state.settings.companyName,
+      companyEmail: state.settings.companyEmail,
+      companyPhone: state.settings.companyPhone,
+      companyAddress: state.settings.companyAddress,
+      currency: state.settings.currency
+    }
+  };
+  delete snapshot.approvals;
+  const event = {
+    id: makeId('quote-approval'),
+    ancestors: current.events.map((entry) => entry.event.id),
+    supersededQuoteIds: state.quotes.filter((entry) => entry.id !== quote.id && quoteGroupId(entry) === quoteGroupId(quote)).map((entry) => entry.id),
+    approvedAt: new Date().toISOString(),
+    ...currentActor(),
+    baseUpdatedAt: quote.updatedAt,
+    snapshot
+  };
+  quoteEdit.quote.approvals = [...(quoteEdit.quote.approvals || []), event];
+  if (!finishQuoteEdit('saved')) return;
+  quoteEdit = null;
+  showView('builder');
+  showToast(`Quotation ${quote.number} is marked final. Wait for Google Drive to finish saving.`);
+}
+
 function updateQuote(quote, key, value) {
   if (key === 'discountPercent' || key === 'taxRate') {
     quote[key] = Math.min(100, Math.max(0, Number(value) || 0));
@@ -2682,6 +5300,8 @@ function refreshQuoteEditor(quote) {
 
   const packageTotals = pageContent.querySelector('.builder-package-totals');
   if (packageTotals) packageTotals.innerHTML = renderBuilderPackageTotals(quote);
+  const validUntil = pageContent.querySelector('[data-valid-until]');
+  if (validUntil) validUntil.textContent = `Valid until ${formatDate(quoteValidityDate(quote))}`;
 
   renderLivePreview(quote);
   updateNavigation();
@@ -2690,15 +5310,19 @@ function refreshQuoteEditor(quote) {
 function validateForPrint(quote) {
   const clientName = pageContent.querySelector('[data-quote-field="clientName"]');
   const clientPhone = pageContent.querySelector('[data-quote-field="clientPhone"]');
-  if (!quote.clientName.trim()) {
-    showToast('Please add your client’s name before saving or printing the quotation.', true);
-    clientName?.focus();
-    return false;
+  if (!validatePersonDetails(quote.clientName, quote.clientPhone, clientName, clientPhone)) return false;
+  if (!validateDateFields(pageContent)) return false;
+  for (const input of pageContent.querySelectorAll('[data-quote-field]')) {
+    if (!input.reportValidity()) return false;
   }
-  if (!quote.clientPhone.trim()) {
-    showToast('Please add your client’s phone number before saving or printing the quotation.', true);
-    clientPhone?.focus();
-    return false;
+  if (quote.clientEmail && !pageContent.querySelector('[data-quote-field="clientEmail"]')) {
+    const email = document.createElement('input');
+    email.type = 'email';
+    email.value = quote.clientEmail;
+    if (!email.checkValidity()) {
+      showToast('Enter a valid client email address in the quotation before continuing.', true);
+      return false;
+    }
   }
   const billableItems = quote.items.filter((item) => item.type === 'item');
   if (!billableItems.length) {
@@ -2718,9 +5342,10 @@ function validateForPrint(quote) {
       pageContent.querySelector(`[data-item-field="${missingField}"][data-item-id="${CSS.escape(item.id)}"]`)?.focus();
       return false;
     }
+    const documentPackages = quote.packageDefinitions || state.settings.packages;
     const packagesToValidate = quote.presentationPackageId
-      ? state.settings.packages.filter((entry) => entry.id === quote.presentationPackageId)
-      : state.settings.packages;
+      ? documentPackages.filter((entry) => entry.id === quote.presentationPackageId)
+      : documentPackages;
     const missingPackage = packagesToValidate.find((entry) => quoteLineRate(item, entry.id) <= 0);
     if (missingPackage) {
       showToast(`Enter a ${missingPackage.name} price per ${item.pricingBasis === 'piece' ? 'piece' : 'sft'} for “${item.name}” before saving or printing.`, true);
@@ -2733,16 +5358,16 @@ function validateForPrint(quote) {
 
 function saveQuoteForOutput(quote) {
   if (!validateForPrint(quote)) return;
-  quote.status = 'saved';
-  quote.updatedAt = new Date().toISOString();
-  quote.updatedBy = currentActor().actor;
-  quote.updatedByEmail = currentActor().actorEmail;
-  saveState();
+  if (!finishQuoteEdit('saved')) return false;
   updateNavigation();
   return true;
 }
 
 function printQuote(quote) {
+  if (quote.approvals?.length && !approvedQuoteSnapshot(quote)) {
+    return showToast('Select the approval snapshot to review before printing.', true);
+  }
+  quote = approvedQuoteSnapshot(quote) || quote;
   if (!saveQuoteForOutput(quote)) return;
   renderLivePreview(quote);
   const previousTitle = document.title;
@@ -2757,6 +5382,10 @@ function printQuote(quote) {
 }
 
 async function exportQuotePdf(quote) {
+  if (quote.approvals?.length && !approvedQuoteSnapshot(quote)) {
+    return showToast('Select the approval snapshot to review before exporting.', true);
+  }
+  quote = approvedQuoteSnapshot(quote) || quote;
   if (!validateForPrint(quote)) return;
   try {
     let fileName;
@@ -2809,12 +5438,17 @@ async function exportQuotePdf(quote) {
 function startInvoiceConversion(quoteId) {
   const quote = state.quotes.find((entry) => entry.id === quoteId);
   if (!quote) return;
+  if (quote.approvals?.length && !approvedQuoteSnapshot(quote)) {
+    return showToast('Open the quotation and select the approval snapshot to review before invoicing.', true);
+  }
   const existingInvoice = state.invoices.find((invoice) => invoice.quoteId === quote.id);
   if (existingInvoice) {
     state.currentInvoiceId = existingInvoice.id;
     return showView('invoice');
   }
   state.currentQuoteId = quote.id;
+  conversionCustomerId = quote.customerId || '';
+  conversionCustomerChanged = false;
   showView('invoice-conversion');
 }
 
@@ -2832,24 +5466,38 @@ function createInvoiceFromQuote(quoteId) {
     return;
   }
 
+  const approvedSnapshot = approvedQuoteSnapshot(quote);
+  if (quote.approvals?.length && !approvedSnapshot) {
+    return showToast('Open the quotation and select the approval snapshot to review before invoicing.', true);
+  }
+  const source = approvedSnapshot || quote;
+  const allPackages = source.packageDefinitions || state.settings.packages;
+  const packages = approvedSnapshot && source.presentationPackageId
+    ? allPackages.filter((entry) => entry.id === source.presentationPackageId)
+    : allPackages;
   const packageId = pageContent.querySelector('[data-invoice-package]')?.value || '';
-  const selectedPackage = state.settings.packages.find((entry) => entry.id === packageId);
+  const selectedPackage = packages.find((entry) => entry.id === packageId);
   if (!selectedPackage) {
     showToast('Choose a valid package before creating the invoice.', true);
     return;
   }
   const includeTax = pageContent.querySelector('[data-invoice-tax]')?.checked === true;
-  const taxRate = includeTax ? Number(quote.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
+  const taxRate = includeTax ? Number(source.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
   if (includeTax && taxRate <= 0) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
     return;
   }
 
-  const snapshot = JSON.parse(JSON.stringify(quote));
+  const snapshot = JSON.parse(JSON.stringify(source));
+  if (conversionCustomerChanged) {
+    const customer = state.customers.find((entry) => entry.id === conversionCustomerId);
+    snapshot.customerId = customer?.id || '';
+    if (customer) Object.assign(snapshot, customerDocumentFields(customer));
+  }
   snapshot.packageId = selectedPackage.id;
   snapshot.presentationPackageId = selectedPackage.id;
   snapshot.taxRate = taxRate;
-  snapshot.packageDefinitions = state.settings.packages.map((entry) => ({
+  snapshot.packageDefinitions = packages.map((entry) => ({
     ...entry,
     finishOptions: packageFinishOptions(entry)
   }));
@@ -2861,6 +5509,13 @@ function createInvoiceFromQuote(quoteId) {
     currency: state.settings.currency
   };
   if (!validateForPrint(snapshot)) return;
+  const status = quotePageStatus(quote);
+  const relatedInvoices = state.invoices.filter((invoice) => state.quotes.some((entry) =>
+    entry.id === invoice.quoteId && quoteGroupId(entry) === quoteGroupId(quote)));
+  const changedApprovedDetails = status === 'Final / Approved'
+    && (taxRate !== Number(source.taxRate) || (conversionCustomerChanged && conversionCustomerId !== source.customerId));
+  if ((status !== 'Final / Approved' || relatedInvoices.length || changedApprovedDetails)
+    && !window.confirm(`${status !== 'Final / Approved' ? `Quotation ${quote.number} is ${status}, not the selected final quotation. ` : ''}${relatedInvoices.length ? `Related quotation${relatedInvoices.length === 1 ? ' already has' : 's already have'} invoice${relatedInvoices.length === 1 ? '' : 's'} ${relatedInvoices.map((invoice) => invoice.number).join(', ')}. ` : ''}${changedApprovedDetails ? 'The customer or tax differs from the approved quotation. ' : ''}Create this invoice anyway?`)) return;
 
   const now = new Date().toISOString();
   const invoiceId = makeId('invoice');
@@ -2872,10 +5527,11 @@ function createInvoiceFromQuote(quoteId) {
   const normalizedSnapshot = normalizeInvoiceSnapshot(
     snapshot,
     invoiceNumber,
-    state.settings.packages,
+    packages,
     state.settings.terms,
     state.settings
   );
+  const initialVersionId = makeId('invoice-version');
   const invoice = {
     id: invoiceId,
     number: invoiceNumber,
@@ -2885,6 +5541,13 @@ function createInvoiceFromQuote(quoteId) {
     clientName: normalizedSnapshot.clientName,
     projectName: normalizedSnapshot.projectName,
     snapshot: normalizedSnapshot,
+    currentVersionId: initialVersionId,
+    versions: [{
+      id: initialVersionId,
+      recordedAt: now,
+      ...currentActor(),
+      snapshot: JSON.parse(JSON.stringify(normalizedSnapshot))
+    }],
     payments: [],
     createdAt: now,
     updatedAt: now
@@ -2893,10 +5556,12 @@ function createInvoiceFromQuote(quoteId) {
   state.nextInvoiceSequence += 1;
   state.invoices.unshift(invoice);
   state.currentInvoiceId = invoice.id;
-  quote.status = 'saved';
-  quote.updatedAt = now;
-  quote.updatedBy = currentActor().actor;
-  quote.updatedByEmail = currentActor().actorEmail;
+  if (!quote.approvals?.length) {
+    quote.status = 'saved';
+    quote.updatedAt = now;
+    quote.updatedBy = currentActor().actor;
+    quote.updatedByEmail = currentActor().actorEmail;
+  }
   addActivity('created', 'invoice', invoice.id, `Invoice ${invoice.number} from quotation ${quote.number}`);
   saveState();
   showView('invoice');
@@ -2914,10 +5579,11 @@ function readInvoiceDraftItems() {
       return {
         id: row.dataset.invoiceLineId || makeId('heading'),
         type: 'header',
+        headingLevel: source.headingLevel === 'room' ? 'room' : 'floor',
         title: String(row.querySelector('[data-invoice-line-field="title"]')?.value || '')
       };
     }
-    const rate = Number(row.querySelector('[data-invoice-line-field="rate"]')?.value) || 0;
+    const rate = String(row.querySelector('[data-invoice-line-field="rate"]')?.value ?? '');
     return {
       ...source,
       id: row.dataset.invoiceLineId || makeId('line'),
@@ -2925,10 +5591,10 @@ function readInvoiceDraftItems() {
       name: String(row.querySelector('[data-invoice-line-field="name"]')?.value || ''),
       description: String(row.querySelector('[data-invoice-line-field="description"]')?.value || ''),
       pricingBasis: row.querySelector('[data-invoice-line-field="pricingBasis"]')?.value === 'piece' ? 'piece' : 'sft',
-      quantity: Math.max(0, Number(row.querySelector('[data-invoice-line-field="quantity"]')?.value) || 0),
-      sft: Math.max(0, Number(row.querySelector('[data-invoice-line-field="sft"]')?.value) || 0),
-      rate: Math.max(0, rate),
-      rates: { ...(source.rates || {}), [packageId]: Math.max(0, rate) }
+      quantity: String(row.querySelector('[data-invoice-line-field="quantity"]')?.value ?? ''),
+      sft: String(row.querySelector('[data-invoice-line-field="sft"]')?.value ?? ''),
+      rate,
+      rates: { ...(source.rates || {}), [packageId]: rate }
     };
   });
 }
@@ -2945,27 +5611,232 @@ function readInvoiceDraftSnapshot() {
   }
   return {
     ...snapshot,
-    clientName: String(values.get('clientName') || ''),
+    customerId: String(values.get('customerId') || ''),
+    clientName: joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), String(values.get('clientName') || '')),
     clientPhone: String(values.get('clientPhone') || ''),
     projectName: String(values.get('projectName') || ''),
     clientEmail: String(values.get('clientEmail') || ''),
     clientAddress: String(values.get('clientAddress') || ''),
-    issueDate: String(values.get('issueDate') || ''),
-    discountPercent: Number(values.get('discountPercent')) || 0,
-    taxRate: Number(values.get('taxRate')) || 0,
+    issueDate: parseDisplayDate(values.get('issueDate')) || '',
+    issueDateInput: String(values.get('issueDate') || ''),
+    discountPercent: String(values.get('discountPercent') ?? ''),
+    taxRate: String(values.get('taxRate') ?? ''),
     packageFinishes,
     terms: String(values.get('terms') || ''),
     items: readInvoiceDraftItems()
   };
 }
 
+function writeInvoiceRecovery() {
+  try {
+    localStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(invoiceEditRecovery));
+    return true;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
+    showToast(`Invoice edits could not be backed up on this computer. Keep this window open. ${detail}`, true);
+    return false;
+  }
+}
+
+function backupInvoiceEdit() {
+  const snapshot = readInvoiceDraftSnapshot();
+  if (!snapshot) return false;
+  const existing = invoiceEditRecovery[editingInvoiceId];
+  invoiceEditRecovery[editingInvoiceId] = {
+    ...existing,
+    account: driveAccountEmail,
+    baseVersionId: invoiceEditBaseVersionId,
+    baseDraftId: invoiceEditDraftId,
+    baseline: invoiceEditBaseline,
+    snapshot
+  };
+  return writeInvoiceRecovery();
+}
+
+function newInvoiceDraftRevision(invoice, snapshot, deleted = false) {
+  const previous = invoice.editDraft;
+  return {
+    id: makeId('invoice-draft'),
+    ancestors: previous ? [...previous.ancestors, previous.id] : [],
+    baseVersionId: invoiceEditBaseVersionId || invoice.currentVersionId,
+    deleted,
+    snapshot: deleted ? null : JSON.parse(JSON.stringify(snapshot))
+  };
+}
+
+function clearSyncedInvoiceRecovery(merged) {
+  let changed = false;
+  for (const [id, recovery] of Object.entries(invoiceEditRecovery)) {
+    const invoice = merged.invoices.find((entry) => entry.id === id);
+    if (!invoice || recovery.account !== driveAccountEmail || (!recovery.pendingRevisionId && !recovery.pendingInvoiceVersionId)) continue;
+    if (recovery.pendingRevisionId && invoice.editDraft?.id !== recovery.pendingRevisionId) continue;
+    if (recovery.pendingInvoiceVersionId && invoice.currentVersionId !== recovery.pendingInvoiceVersionId) continue;
+    if (JSON.stringify(recovery.snapshot) === JSON.stringify(recovery.pendingSnapshot)) {
+      delete invoiceEditRecovery[id];
+    } else {
+      recovery.baseDraftId = invoice.editDraft?.id || '';
+      recovery.baseVersionId = invoice.currentVersionId;
+      recovery.baseline = recovery.pendingSnapshot;
+      delete recovery.pendingRevisionId;
+      delete recovery.pendingInvoiceVersionId;
+      delete recovery.pendingSnapshot;
+    }
+    changed = true;
+  }
+  if (changed && !writeInvoiceRecovery()) throw new Error('The invoice was uploaded, but its local recovery copy could not be updated.');
+}
+
+function verifyPendingInvoiceChanges(local, merged, remote) {
+  for (const [id, recovery] of Object.entries(invoiceEditRecovery)) {
+    if (recovery.account !== driveAccountEmail) continue;
+    const before = local.invoices.find((entry) => entry.id === id);
+    const after = merged.invoices.find((entry) => entry.id === id);
+    if (!after && (merged.deletedInvoiceIds || []).includes(id)) {
+      throw new Error('An invoice with local edits was deleted elsewhere. Your edits remain on this computer; resolve the conflict before syncing.');
+    }
+    if (!before) continue;
+    const remoteInvoice = remote?.invoices.find((entry) => entry.id === id);
+    if (recovery.pendingInvoiceVersionId && before.currentVersionId === recovery.pendingInvoiceVersionId
+      && remoteInvoice && remoteInvoice.currentVersionId !== recovery.baseVersionId
+      && remoteInvoice.currentVersionId !== recovery.pendingInvoiceVersionId) {
+      throw new Error('The issued invoice changed elsewhere. Your edits remain on this computer; reconnect and resolve the conflict.');
+    }
+    if (recovery.pendingRevisionId && before.editDraft?.id === recovery.pendingRevisionId
+      && after?.editDraft?.id !== recovery.pendingRevisionId) {
+      throw new Error('The invoice draft changed elsewhere. Your edits remain on this computer; reconnect and resolve the conflict.');
+    }
+    if (recovery.pendingInvoiceVersionId && before.currentVersionId === recovery.pendingInvoiceVersionId
+      && after?.currentVersionId !== recovery.pendingInvoiceVersionId) {
+      throw new Error('The issued invoice changed elsewhere. Your edits remain on this computer; reconnect and resolve the conflict.');
+    }
+  }
+}
+
+function verifyPendingQuoteDeletions(merged) {
+  for (const [id, edit] of Object.entries(storedQuoteEdits)) {
+    if (edit.account === driveAccountEmail && !merged.quotes.some((quote) => quote.id === id)
+      && (merged.deletedQuoteIds || []).includes(id)) {
+      throw new Error('A quotation with local edits was deleted elsewhere. Your edits remain on this computer; resolve the conflict before syncing.');
+    }
+  }
+}
+
+function beginInvoiceEdit(invoice) {
+  const recovery = invoiceEditRecovery[invoice.id];
+  if (recovery && recovery.account !== driveAccountEmail) {
+    showToast('This invoice has unsaved edits from a different Google account on this computer.', true);
+    return false;
+  }
+  const draft = invoice.editDraft && !invoice.editDraft.deleted ? invoice.editDraft : null;
+  const currentDraftId = invoice.editDraft?.id || '';
+  if (recovery && recovery.baseDraftId !== currentDraftId && recovery.pendingRevisionId !== currentDraftId) {
+    showToast('This invoice draft changed elsewhere. Local edits remain on this computer; resolve the conflict before editing.', true);
+    return false;
+  }
+  editingInvoiceId = invoice.id;
+  invoiceEditDraftId = currentDraftId;
+  invoiceEditBaseVersionId = recovery?.baseVersionId || draft?.baseVersionId || invoice.currentVersionId;
+  invoiceDraftSnapshot = JSON.parse(JSON.stringify(recovery?.snapshot || draft?.snapshot || invoice.snapshot));
+  invoiceDraftItems = invoiceDraftSnapshot.items;
+  invoiceEditBaseline = recovery?.pendingRevisionId === currentDraftId
+    && draft && JSON.stringify(recovery.snapshot) === JSON.stringify(draft.snapshot)
+    ? null
+    : recovery?.baseline || null;
+  if (invoiceEditBaseVersionId !== invoice.currentVersionId) {
+    showToast('The issued invoice changed since this draft was started. Review the current invoice before applying this draft.', true);
+  } else if (recovery) {
+    showToast('Invoice edits were restored from this computer.');
+  }
+  return true;
+}
+
+function finishInvoiceDraft() {
+  const invoice = state.invoices.find((entry) => entry.id === editingInvoiceId);
+  if (!invoice || (invoice.editDraft?.id || '') !== invoiceEditDraftId) {
+    showToast('The invoice draft changed elsewhere. Your edits remain on this computer.', true);
+    return false;
+  }
+  if (!backupInvoiceEdit()) return false;
+  const previousRecovery = JSON.parse(JSON.stringify(invoiceEditRecovery[invoice.id]));
+  const revision = newInvoiceDraftRevision(invoice, invoiceEditRecovery[invoice.id].snapshot);
+  invoiceEditRecovery[invoice.id].pendingRevisionId = revision.id;
+  invoiceEditRecovery[invoice.id].pendingSnapshot = JSON.parse(JSON.stringify(revision.snapshot));
+  if (!writeInvoiceRecovery()) {
+    invoiceEditRecovery[invoice.id] = previousRecovery;
+    return false;
+  }
+  const previousDraft = invoice.editDraft;
+  invoice.editDraft = revision;
+  if (!saveState()) {
+    invoice.editDraft = previousDraft;
+    invoiceEditRecovery[invoice.id] = previousRecovery;
+    writeInvoiceRecovery();
+    return false;
+  }
+  showToast('Invoice draft is being saved to Google Drive. Wait for the Saved indicator.');
+  return true;
+}
+
+function leaveInvoiceEditor(onLeave) {
+  const snapshot = readInvoiceDraftSnapshot();
+  if (!snapshot || !invoiceEditBaseline || JSON.stringify(snapshot) === JSON.stringify(invoiceEditBaseline)) {
+    const previous = invoiceEditRecovery[editingInvoiceId];
+    if (previous && !previous.pendingRevisionId && !previous.pendingInvoiceVersionId) {
+      delete invoiceEditRecovery[editingInvoiceId];
+      if (!writeInvoiceRecovery()) {
+        invoiceEditRecovery[editingInvoiceId] = previous;
+        return;
+      }
+    }
+    onLeave();
+    return;
+  }
+  if (!backupInvoiceEdit()) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'quote-leave-dialog';
+  dialog.innerHTML = `<h2>Leave this invoice edit?</h2><p>Save a separate draft, discard these edits, or continue editing. The issued invoice stays unchanged.</p>
+    <div class="print-actions"><button type="button" data-choice="stay">Continue editing</button>
+    <button type="button" data-choice="discard">Discard changes</button>
+    <button type="button" data-choice="draft">Save as draft</button></div>`;
+  document.body.append(dialog);
+  dialog.addEventListener('click', (event) => {
+    const choice = event.target.closest('[data-choice]')?.dataset.choice;
+    if (!choice) return;
+    if (choice === 'draft' && !finishInvoiceDraft()) return;
+    if (choice === 'discard') {
+      const previous = invoiceEditRecovery[editingInvoiceId];
+      if (previous?.pendingRevisionId || previous?.pendingInvoiceVersionId) {
+        previous.snapshot = previous.pendingSnapshot;
+        previous.baseline = previous.pendingSnapshot;
+      } else {
+        delete invoiceEditRecovery[editingInvoiceId];
+      }
+      if (!writeInvoiceRecovery()) {
+        if (previous) invoiceEditRecovery[editingInvoiceId] = previous;
+        return;
+      }
+    }
+    dialog.close();
+    if (choice !== 'stay') onLeave();
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.showModal();
+}
+
 function saveInvoiceEdits() {
   const form = document.getElementById('invoiceEditorForm');
   const invoice = state.invoices.find((entry) => entry.id === editingInvoiceId);
-  if (!(form instanceof HTMLFormElement) || !invoice || !form.reportValidity()) return;
+  if (!(form instanceof HTMLFormElement) || !invoice || !validateDateFields(form) || !form.reportValidity()) return;
 
   const draft = readInvoiceDraftSnapshot();
   if (!draft) return;
+  if (!validatePersonDetails(draft.clientName, draft.clientPhone,
+    form.elements?.namedItem('clientName'), form.elements?.namedItem('clientPhone'))) return;
+  if (invoiceEditBaseline && (invoice.currentVersionId !== invoiceEditBaseVersionId
+    || (invoice.editDraft?.id || '') !== invoiceEditDraftId)) {
+    showToast('The issued invoice or its draft changed since editing began. Your edits remain on this computer.', true);
+    return;
+  }
   const items = draft.items;
   const billableItems = items.filter((item) => item.type === 'item');
   if (!billableItems.length) {
@@ -2991,29 +5862,76 @@ function saveInvoiceEdits() {
     clientAddress: draft.clientAddress.trim(),
     items
   }, invoice.number, draft.packageDefinitions, draft.terms, draft.companyDetails);
+  if (invoiceEditBaseline && !backupInvoiceEdit()) return;
   const now = new Date().toISOString();
+  let newVersion = null;
+  if (JSON.stringify(updatedSnapshot) !== JSON.stringify(invoice.snapshot)) {
+    const previousVersion = invoice.versions.find((version) => version.id === invoice.currentVersionId);
+    const previousTime = Date.parse(previousVersion?.recordedAt || '');
+    const recordedAt = Number.isFinite(previousTime) && previousTime >= Date.parse(now)
+      ? new Date(previousTime + 1).toISOString()
+      : now;
+    newVersion = {
+      id: makeId('invoice-version'),
+      recordedAt,
+      ...currentActor(),
+      snapshot: JSON.parse(JSON.stringify(updatedSnapshot))
+    };
+  }
+  const draftRemoval = invoice.editDraft ? newInvoiceDraftRevision(invoice, null, true) : null;
+  let previousRecovery = null;
+  if (invoiceEditBaseline) {
+    const recovery = invoiceEditRecovery[invoice.id];
+    previousRecovery = JSON.parse(JSON.stringify(recovery));
+    recovery.pendingInvoiceVersionId = newVersion?.id || invoice.currentVersionId;
+    if (draftRemoval) recovery.pendingRevisionId = draftRemoval.id;
+    else delete recovery.pendingRevisionId;
+    recovery.pendingSnapshot = JSON.parse(JSON.stringify(draft));
+    if (!writeInvoiceRecovery()) {
+      invoiceEditRecovery[invoice.id] = previousRecovery;
+      return;
+    }
+  }
+  const previousInvoice = JSON.parse(JSON.stringify(invoice));
+  const previousActivity = state.activityLog;
+  if (newVersion) {
+    invoice.versions.push(newVersion);
+    invoice.currentVersionId = newVersion.id;
+  }
   invoice.snapshot = updatedSnapshot;
   invoice.issueDate = updatedSnapshot.issueDate;
   invoice.clientName = updatedSnapshot.clientName;
   invoice.projectName = updatedSnapshot.projectName;
   invoice.updatedAt = now;
+  if (draftRemoval) invoice.editDraft = draftRemoval;
   addActivity('updated', 'invoice', invoice.id, `Invoice ${invoice.number}`);
+  if (!saveState()) {
+    Object.assign(invoice, previousInvoice);
+    state.activityLog = previousActivity;
+    if (previousRecovery) {
+      invoiceEditRecovery[invoice.id] = previousRecovery;
+      writeInvoiceRecovery();
+    }
+    return;
+  }
   editingInvoiceId = '';
   invoiceDraftSnapshot = null;
   invoiceDraftItems = [];
-  saveState();
+  invoiceEditBaseline = null;
+  invoiceEditBaseVersionId = '';
+  invoiceEditDraftId = '';
   showView('invoice');
-  showToast(`${invoice.number} was updated.`);
+  showToast(`${invoice.number} was updated. Google Drive is syncing the change.`);
 }
 
 function addInvoicePayment() {
   const form = document.getElementById('invoicePaymentForm');
   const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
-  if (!(form instanceof HTMLFormElement) || !invoice || !form.reportValidity()) return;
+  if (!(form instanceof HTMLFormElement) || !invoice || !validateDateFields(form) || !form.reportValidity()) return;
   const values = new FormData(form);
   const amountValue = Number(values.get('amount'));
   const amount = Number.isFinite(amountValue) ? Math.round(amountValue * 100) / 100 : 0;
-  const date = String(values.get('date') || '');
+  const date = parseDisplayDate(values.get('date')) || '';
   const mode = String(values.get('mode') || '').trim();
   if (amount <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !mode) {
     showToast('Enter a valid payment amount, date and payment mode.', true);
@@ -3026,6 +5944,31 @@ function addInvoicePayment() {
   saveState();
   showView('invoice');
   showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}.`);
+}
+
+function updateInvoicePaymentDate(form) {
+  const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
+  const payment = invoice?.payments.find((entry) => entry.id === form.dataset.paymentId);
+  const date = String(new FormData(form).get('date') || '');
+  if (!driveHistoryReady || !navigator.onLine || !payment || !validAccountingDate(date)) {
+    return showToast('Connect to Drive and enter a valid date for an existing payment.', true);
+  }
+  if (date === payment.date) return showToast('The payment date is unchanged.');
+  if (!window.confirm('Changing the payment date restates financial reports. Save this correction?')) return;
+  const oldDate = payment.date;
+  const oldUpdatedAt = invoice.updatedAt;
+  const oldActivity = state.activityLog;
+  payment.date = date;
+  invoice.updatedAt = new Date().toISOString();
+  addActivity('updated', 'invoice', invoice.id, `Payment date corrected for invoice ${invoice.number}`);
+  if (!saveState()) {
+    payment.date = oldDate;
+    invoice.updatedAt = oldUpdatedAt;
+    state.activityLog = oldActivity;
+    return;
+  }
+  showView('invoice', { syncDrive: false });
+  showToast('Payment date updated. Google Drive is syncing the change.');
 }
 
 function printSalesInvoice(invoice) {
@@ -3089,24 +6032,33 @@ async function exportSalesInvoicePdf(invoice) {
 }
 
 async function exportProjectInvoicePdf(project) {
+  return exportPaymentStatementPdf(renderProjectInvoice(project), 'Project payment statement', project.name, project.clientName);
+}
+
+async function exportPaymentStatementPdf(markup, documentType, number, clientName) {
+  const exportLabel = documentType === 'Payslip' ? 'Payslip' : 'Payment statement';
+  if (document.getElementById('projectInvoiceExport')) {
+    showToast('A document export is already in progress.', true);
+    return;
+  }
   const exportRoot = document.createElement('div');
   exportRoot.id = 'projectInvoiceExport';
-  exportRoot.innerHTML = renderProjectInvoice(project);
+  exportRoot.innerHTML = markup;
   document.body.append(exportRoot);
   document.body.classList.add('invoice-export-mode');
   try {
     let fileName;
     if (window.quoteStudio?.exportPdf) {
       const result = await window.quoteStudio.exportPdf({
-        documentType: 'Project payment statement',
-        number: project.name,
-        clientName: project.clientName
+        documentType,
+        number,
+        clientName
       });
       if (result.canceled) return;
       fileName = result.fileName;
       showToast(result.opened
-        ? `Payment statement exported and opened: ${fileName}`
-        : `Payment statement exported to ${fileName}, but could not open the preview.`);
+        ? `${exportLabel} exported and opened: ${fileName}`
+        : `${exportLabel} exported to ${fileName}, but could not open the preview.`);
       return;
     }
 
@@ -3118,7 +6070,7 @@ async function exportProjectInvoicePdf(project) {
       .replace(/[. ]+$/g, '')
       .trim()
       .slice(0, 80);
-    fileName = `Project payment statement - ${[safePart(project.name), safePart(project.clientName)].filter(Boolean).join(' - ') || 'Project'}.pdf`;
+    fileName = `${documentType} - ${[safePart(number), safePart(clientName)].filter(Boolean).join(' - ') || 'Statement'}.pdf`;
     await window.html2pdf()
       .set({
         margin: [8, 8, 8, 8],
@@ -3130,10 +6082,10 @@ async function exportProjectInvoicePdf(project) {
       })
       .from(exportRoot.querySelector('.project-invoice-paper'))
       .save();
-    showToast(`Payment statement downloaded: ${fileName}. Check your browser downloads.`);
+    showToast(`${exportLabel} downloaded: ${fileName}. Check your browser downloads.`);
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'An unexpected error prevented PDF export.';
-    showToast(`Could not export payment statement. ${detail}`, true);
+    showToast(`Could not export ${exportLabel.toLowerCase()}. ${detail}`, true);
   } finally {
     document.body.classList.remove('invoice-export-mode');
     exportRoot.remove();
@@ -3151,13 +6103,50 @@ function moveLine(quote, lineId, direction) {
   showView('builder');
 }
 
-function addLineItem(quote, type) {
-  if (type === 'header') {
-    quote.items.push({ id: makeId('heading'), type: 'header', title: 'Ground Floor' });
+function reorderLines(lines, sourceId, targetId, after) {
+  const sourceIndex = lines.findIndex((line) => line.id === sourceId);
+  const targetIndex = lines.findIndex((line) => line.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
+  const insertionIndex = targetIndex + (after ? 1 : 0) - (sourceIndex < targetIndex ? 1 : 0);
+  if (insertionIndex === sourceIndex) return false;
+  const [line] = lines.splice(sourceIndex, 1);
+  lines.splice(insertionIndex, 0, line);
+  return true;
+}
+
+function clearDragIndicators() {
+  pageContent.querySelectorAll('.line-drop-before, .line-drop-after, .line-dragging')
+    .forEach((row) => row.classList.remove('line-drop-before', 'line-drop-after', 'line-dragging'));
+}
+
+function dropLine(source, targetId, after) {
+  if (source.view === 'builder') {
+    const quote = findQuote();
+    if (!quote || !reorderLines(quote.items, source.id, targetId, after)) return;
     quote.updatedAt = new Date().toISOString();
     saveState();
     showView('builder');
-    const newHeading = pageContent.querySelector('[data-item-field="title"]:last-of-type');
+  } else {
+    const snapshot = readInvoiceDraftSnapshot();
+    if (!snapshot || !reorderLines(snapshot.items, source.id, targetId, after)) return;
+    invoiceDraftSnapshot = snapshot;
+    invoiceDraftItems = snapshot.items;
+    showView('invoice');
+    if (!backupInvoiceEdit()) return;
+  }
+  const action = source.view === 'builder' ? 'move-line' : 'move-invoice-line';
+  pageContent.querySelector(`[data-action="${action}"][data-line-id="${CSS.escape(source.id)}"]:not(:disabled)`)?.focus();
+  showToast('Item order updated.');
+}
+
+function addLineItem(quote, type) {
+  if (type === 'header' || type === 'room') {
+    const heading = { id: makeId('heading'), type: 'header', headingLevel: type === 'room' ? 'room' : 'floor', title: type === 'room' ? 'Room' : 'Ground Floor' };
+    quote.items.push(heading);
+    quote.updatedAt = new Date().toISOString();
+    saveState();
+    showView('builder');
+    const newHeading = pageContent.querySelector(`[data-item-field="title"][data-item-id="${CSS.escape(heading.id)}"]`);
     newHeading?.focus();
     newHeading?.select();
     return;
@@ -3178,8 +6167,8 @@ function addLineItem(quote, type) {
   quote.updatedAt = new Date().toISOString();
   saveState();
   showView('builder');
-  const dropdowns = pageContent.querySelectorAll('[data-select-catalog]');
-  dropdowns[dropdowns.length - 1]?.focus();
+  const searches = pageContent.querySelectorAll('[data-catalog-search]');
+  searches[searches.length - 1]?.focus();
 }
 
 function syncLineToLibrary(quote, line, changedPackageId = '', syncDescription = true) {
@@ -3214,6 +6203,64 @@ function syncLineToLibrary(quote, line, changedPackageId = '', syncDescription =
   return true;
 }
 
+function updateCatalogResults(input) {
+  const results = input.parentElement.querySelector('.catalog-results');
+  const query = input.value.trim().toLocaleLowerCase();
+  let count = 0;
+  results.querySelectorAll('[data-catalog-option]').forEach((option) => {
+    option.hidden = !option.textContent.toLocaleLowerCase().includes(query);
+    if (!option.hidden) count += 1;
+  });
+  results.querySelector('.catalog-no-results').hidden = count > 0;
+  results.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+}
+
+function chooseCatalogItem(lineId, itemId) {
+  if (currentView === 'invoice' && editingInvoiceId) {
+    const invoice = state.invoices.find((entry) => entry.id === editingInvoiceId);
+    const snapshot = readInvoiceDraftSnapshot();
+    const line = snapshot?.items.find((entry) => entry.id === lineId);
+    const item = state.settings.items.find((entry) => entry.id === itemId);
+    if (!invoice || !line || line.type !== 'item' || !item) {
+      showToast('This library item could not be found.', true);
+      return;
+    }
+    const packageId = invoice.snapshot.presentationPackageId;
+    const rate = Math.max(0, Number(item.rates?.[packageId]) || 0);
+    Object.assign(line, { catalogId: item.id, name: item.name, description: item.description,
+      quantity: 1, sft: 1, rate, rates: { ...line.rates, [packageId]: rate } });
+    invoiceDraftSnapshot = snapshot;
+    invoiceDraftItems = snapshot.items;
+    showView('invoice');
+    if (!backupInvoiceEdit()) return;
+    pageContent.querySelector(`[data-invoice-line-id="${CSS.escape(lineId)}"] [data-invoice-line-field="name"]`)?.focus();
+    if (!rate) showToast('This library item has no rate for the invoiced package. Enter the rate before saving the invoice.', true);
+    return;
+  }
+  const quote = findQuote();
+  const line = quote?.items.find((entry) => entry.id === lineId);
+  const item = state.settings.items.find((entry) => entry.id === itemId);
+  if (!line || line.type !== 'item' || !item) {
+    showToast('This library item could not be found.', true);
+    return;
+  }
+  line.catalogId = item.id;
+  line.name = item.name;
+  line.description = item.description;
+  line.quantity = 1;
+  line.sft = 1;
+  line.rates = Object.fromEntries(state.settings.packages.map((entry) => [
+    entry.id,
+    Math.max(0, Number(item.rates?.[entry.id]) || 0)
+  ]));
+  line.rate = quoteLineRate(line, state.settings.packages[0]?.id);
+  quote.updatedAt = new Date().toISOString();
+  saveState();
+  showView('builder');
+  pageContent.querySelector(`[data-item-field="name"][data-item-id="${CSS.escape(lineId)}"]`)?.focus();
+}
+
 function addCatalogItem() {
   const item = {
     id: makeId('catalog'),
@@ -3225,7 +6272,7 @@ function addCatalogItem() {
   state.settings.items.push(item);
   state.settings.updatedAt = item.updatedAt;
   saveState();
-  showView('catalog');
+  showView('settings');
   const itemInput = pageContent.querySelector(`[data-library-id="${CSS.escape(item.id)}"][data-library-field="name"]`);
   itemInput?.focus();
   itemInput?.select();
@@ -3322,8 +6369,10 @@ function removePackageFinishOption(packageId, optionIndex) {
 function addSalesExecutiveFromForm() {
   const form = document.getElementById('salesExecutiveForm');
   if (!(form instanceof HTMLFormElement) || !form.reportValidity()) return;
-  const name = String(new FormData(form).get('executiveName') || '').trim();
-  if (!name) {
+  const values = new FormData(form);
+  const rawName = String(values.get('executiveName') || '').trim();
+  const name = joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), rawName);
+  if (!rawName) {
     showToast('Enter a name for the sales executive.', true);
     return;
   }
@@ -3584,6 +6633,7 @@ async function loadDriveBackup(token, backupFile) {
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(backupFile.id)}?alt=media`,
       {
         headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
         signal: AbortSignal.timeout(20000)
       }
     );
@@ -3598,11 +6648,12 @@ async function loadDriveBackup(token, backupFile) {
     throw new Error(`Could not read quotation history from Google Drive (${response.status}): ${detail}`);
   }
   const contents = await response.text();
-  return hydrateState(JSON.parse(contents));
+  const raw = JSON.parse(contents);
+  return hydrateState(raw);
 }
 
 async function syncDrive(forceAccountChooser = false, autoConnect = false) {
-  if (driveSyncInProgress) return;
+  if (driveSyncInProgress || replacingHistory) return;
   if (!navigator.onLine) {
     setDriveStatus('Internet connection required', true);
     showToast('Connect to the internet before opening or saving history.', true);
@@ -3636,6 +6687,8 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remoteState = await loadDriveBackup(token, backupFile);
     const merged = remoteState ? mergeDriveData(state, remoteState) : state;
+    verifyPendingInvoiceChanges(state, merged, remoteState);
+    verifyPendingQuoteDeletions(merged);
     const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '' }, null, 2);
     await uploadDriveFile(
       token,
@@ -3645,6 +6698,7 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
       'application/json',
       backupFile?.id || ''
     );
+    clearSyncedInvoiceRecovery(merged);
     state = merged;
     driveHistoryReady = true;
     driveClientSecretRequired = false;
@@ -3671,6 +6725,171 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
       driveSavePending = false;
       scheduleDriveSave();
     }
+  }
+}
+
+async function replaceWithSampleData() {
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
+    showToast('Connect to Drive as an Admin and wait for any sync to finish before replacing history.', true);
+    return;
+  }
+  if (!window.confirm('Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional sample data for 10 customers? Settings and the library will be kept. Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.')) return;
+  if (!window.confirm('Final confirmation: replace the shared business history now? This removes the current records from the active workspace.')) return;
+
+  replacingHistory = true;
+  driveSyncInProgress = true;
+  window.clearTimeout(driveSaveTimer);
+  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Replacing workspace history…</h1><p>Keep this window open until Google Drive confirms the replacement.</p></div></div>';
+  setDriveStatus('Replacing history in Google Drive…');
+  let success = false;
+  let failure = '';
+  try {
+    await driveSaveQueue;
+    if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect and resolve it before replacing history.');
+    const token = await getDriveAccessToken();
+    if (!token) throw new Error('Google Drive authorization is required.');
+    const folder = await findOrCreateDriveFolder(token);
+    const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
+    const remote = await loadDriveBackup(token, backupFile);
+    if (!remote) throw new Error('The connected workspace backup could not be found. Reconnect before replacing history.');
+    const merged = mergeDriveData(state, remote);
+    if (roleForSettings(merged.settings) !== 'admin') throw new Error('Your current workspace role is not Admin. Reconnect before replacing history.');
+    const replacement = makeSampleHistory(merged);
+    replacement.currentView = 'dashboard';
+    const contents = JSON.stringify(replacement, null, 2);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', contents, 'application/json', backupFile.id);
+    const verified = await loadDriveBackup(token, backupFile);
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) {
+      throw new Error('The uploaded history could not be verified. Reconnect and inspect Drive before retrying.');
+    }
+    state = verified;
+    currentView = 'dashboard';
+    if (!saveState({ syncDrive: false })) throw new Error('Sample history was saved to Drive, but local history could not be cleared.');
+    success = true;
+  } catch (error) {
+    failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
+    driveHistoryReady = false;
+    currentView = 'dashboard';
+  } finally {
+    driveSavePending = false;
+    replacingHistory = false;
+    driveSyncInProgress = false;
+  }
+  showView(currentView);
+  if (success) {
+    setDriveStatus('Saved in Google Drive');
+    showToast('Drive history replaced and verified with 10 fictional customers.');
+  } else {
+    setDriveStatus('Reconnect and inspect Drive', true);
+    showToast(`Replacement was not confirmed; Drive may have changed. Reconnect and inspect it before retrying. ${failure}`, true);
+  }
+}
+
+async function bulkDeleteDocuments(type, ids) {
+  const permission = type === 'quotes' ? 'quotes.edit' : 'invoices.edit';
+  if (!['quotes', 'invoices'].includes(type) || !hasPermission(permission)) {
+    return showToast('Your assigned role cannot delete these documents.', true);
+  }
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
+    return showToast('Connect to Drive and wait for any sync to finish before deleting.', true);
+  }
+  const selectedIds = [...new Set(ids)];
+  const records = selectedIds.map((id) => state[type].find((entry) => entry.id === id));
+  if (!records.length || records.some((entry) => !entry)) return showToast('Select existing documents to delete.', true);
+  const blocked = records.map((entry) => ({ entry, reason: bulkDeletionBlockReason(type, entry) })).filter((item) => item.reason);
+  if (blocked.length) return showToast(`${blocked[0].entry.number}: ${blocked[0].reason}`, true);
+
+  const names = records.map((entry) => entry.number).join(', ');
+  let consequences;
+  if (type === 'quotes') {
+    const linked = state.invoices.filter((invoice) => selectedIds.includes(invoice.quoteId)).length;
+    consequences = hasPermission('view.invoices')
+      ? `${linked} linked invoice(s) and their payments will remain; their source quotation will no longer be available.`
+      : 'Any linked invoices and their payments will remain; their source quotation will no longer be available.';
+  } else {
+    const payments = records.reduce((sum, invoice) => sum + invoice.payments.length, 0);
+    const versions = records.reduce((sum, invoice) => sum + invoice.versions.length, 0);
+    const drafts = records.filter((invoice) => invoice.editDraft && !invoice.editDraft.deleted).length;
+    consequences = `This also removes ${payments} payment(s), ${versions} saved version(s), and ${drafts} saved draft(s) from customer statements and the workspace.`;
+  }
+  const label = type === 'quotes' ? 'quotation' : 'invoice';
+  if (!window.confirm(`Delete ${records.length} ${label}(s): ${names}?\n\n${consequences}\n\nThis cannot be undone in the app. Exported PDFs and older Drive file versions are not deleted. Close all other installations and update them before reconnecting.`)) return;
+  if (!window.confirm(`Final confirmation: permanently remove these ${records.length} ${label}(s) from the shared Google Drive workspace?`)) return;
+
+  replacingHistory = true;
+  driveSyncInProgress = true;
+  window.clearTimeout(driveSaveTimer);
+  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Deleting selected documents…</h1><p>Keep this window open while Google Drive verifies the changes.</p></div></div>';
+  setDriveStatus('Deleting in Google Drive…');
+  let uploaded = false;
+  let success = false;
+  let failure = '';
+  try {
+    await driveSaveQueue;
+    if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before deleting.');
+    const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
+    const token = await getDriveAccessToken();
+    if (!token) throw new Error('Google Drive authorization is required.');
+    const folder = await findOrCreateDriveFolder(token);
+    const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
+    const remote = await loadDriveBackup(token, backupFile);
+    if (!remote) throw new Error('The connected workspace backup could not be found.');
+    const merged = mergeDriveData(snapshot, remote);
+    verifyPendingInvoiceChanges(snapshot, merged, remote);
+    verifyPendingQuoteDeletions(merged);
+    if (!hasPermissionForSettings(merged.settings, permission)) throw new Error('Your workspace permissions changed.');
+    for (const id of selectedIds) {
+      const before = snapshot[type].find((entry) => entry.id === id);
+      const onDrive = remote[type].find((entry) => entry.id === id);
+      const latest = merged[type].find((entry) => entry.id === id);
+      if (!before || !onDrive || !latest || JSON.stringify(before) !== JSON.stringify(onDrive)
+        || JSON.stringify(before) !== JSON.stringify(latest)) {
+        throw new Error('A selected document changed or is not yet saved on Drive. Reconnect and review it before deleting.');
+      }
+      const reason = bulkDeletionBlockReason(type, latest, merged);
+      if (reason) throw new Error(`${latest.number}: ${reason}`);
+    }
+    if (type === 'quotes') {
+      const beforeLinks = snapshot.invoices.filter((invoice) => selectedIds.includes(invoice.quoteId)).map((invoice) => invoice.id).sort();
+      const latestLinks = merged.invoices.filter((invoice) => selectedIds.includes(invoice.quoteId)).map((invoice) => invoice.id).sort();
+      if (JSON.stringify(beforeLinks) !== JSON.stringify(latestLinks)) throw new Error('Linked invoices changed. Reconnect and review before deleting.');
+    }
+    const deletionKey = type === 'quotes' ? 'deletedQuoteIds' : 'deletedInvoiceIds';
+    merged[type] = merged[type].filter((entry) => !selectedIds.includes(entry.id));
+    merged[deletionKey] = [...new Set([...merged[deletionKey], ...selectedIds])];
+    const now = new Date().toISOString();
+    merged.activityLog = [
+      ...records.map((entry) => ({
+        id: makeId('activity'), action: 'deleted', entityType: label, entityId: entry.id,
+        label: `${type === 'quotes' ? 'Quotation' : 'Invoice'} ${entry.number}${entry.clientName ? ` for ${entry.clientName}` : ''}`,
+        ...currentActor(), at: now
+      })),
+      ...merged.activityLog
+    ].slice(0, 500);
+    const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
+    uploaded = true;
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    const verified = await loadDriveBackup(token, backupFile);
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The uploaded history could not be verified.');
+    clearSyncedInvoiceRecovery(verified);
+    state = verified;
+    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+    success = true;
+  } catch (error) {
+    failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
+    driveHistoryReady = false;
+  } finally {
+    driveSavePending = false;
+    replacingHistory = false;
+    driveSyncInProgress = false;
+  }
+  showView(type, { syncDrive: false });
+  if (success) {
+    setDriveStatus('Saved in Google Drive');
+    showToast(`${records.length} ${label}(s) deleted and verified.`);
+  } else {
+    setDriveStatus('Reconnect and inspect Drive', true);
+    showToast(`${uploaded ? 'Deletion was not confirmed; Drive may have changed.' : 'No deletion was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`, true);
   }
 }
 
@@ -3701,6 +6920,7 @@ async function uploadPdfsToDrive(files) {
 
 function removeQuote(quoteId) {
   const quote = state.quotes.find((entry) => entry.id === quoteId);
+  if (quote?.approvals?.length) return showToast('Approved quotation history cannot be removed. Create a revised draft instead.', true);
   if (!quote || !window.confirm(`Remove quotation ${quote.number}${quote.clientName ? ` for ${quote.clientName}` : ''}? This cannot be undone.`)) return;
   state.quotes = state.quotes.filter((entry) => entry.id !== quoteId);
   state.deletedQuoteIds = [...new Set([...(state.deletedQuoteIds || []), quoteId])];
@@ -3713,15 +6933,12 @@ function removeQuote(quoteId) {
 
 function saveLeadFromForm() {
   const form = document.getElementById('leadForm');
-  if (!(form instanceof HTMLFormElement) || !form.reportValidity()) return;
+  if (!(form instanceof HTMLFormElement) || !validateDateFields(form) || !form.reportValidity()) return;
 
   const values = new FormData(form);
-  const name = String(values.get('name') || '').trim();
-  const phone = String(values.get('phone') || '').trim();
-  if (!name || !phone) {
-    showToast('Enter both a name and phone number before saving this lead.', true);
-    return;
-  }
+  const name = joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), String(values.get('name') || '').trim());
+  const phone = String(values.get('phone') || '');
+  if (!validatePersonDetails(name, phone, form.elements?.namedItem('name'), form.elements?.namedItem('phone'))) return;
   const duplicate = findDuplicateLead(name, phone, editingLeadId === 'new' ? '' : editingLeadId);
   if (duplicate) {
     updateLeadDuplicateWarning();
@@ -3733,6 +6950,11 @@ function saveLeadFromForm() {
   const status = LEAD_STAGES.some(([value]) => value === values.get('status'))
     ? String(values.get('status'))
     : 'new';
+  const googleLocation = String(values.get('googleLocation') || '').trim();
+  if (googleLocation && !googleMapsUrl(googleLocation)) {
+    showToast('Enter a valid Google Maps link for the lead.', true);
+    return;
+  }
   const lead = {
     id: existing?.id || makeId('lead'),
     name,
@@ -3740,13 +6962,13 @@ function saveLeadFromForm() {
     email: String(values.get('email') || '').trim(),
     project: String(values.get('project') || '').trim(),
     source: String(values.get('source') || '').trim(),
-    googleLocation: String(values.get('googleLocation') || '').trim(),
+    googleLocation,
     salesperson: state.settings.salesExecutives.includes(String(values.get('salesperson') || ''))
       || String(values.get('salesperson') || '') === existing?.salesperson
       ? String(values.get('salesperson') || '')
       : '',
     status,
-    followUpDate: String(values.get('followUpDate') || ''),
+    followUpDate: parseDisplayDate(values.get('followUpDate')) || '',
     notes: String(values.get('notes') || '').trim(),
     convertedAt: status === 'converted' ? existing?.convertedAt || now : '',
     createdAt: existing?.createdAt || now,
@@ -3813,7 +7035,7 @@ function addProjectPayment() {
   const modeInput = form.elements.namedItem('paymentMode');
   const amountValue = Number(amountInput?.value);
   const amount = Number.isFinite(amountValue) ? Math.round(amountValue * 100) / 100 : 0;
-  const date = String(dateInput?.value || '');
+  const date = parseDisplayDate(dateInput?.value) || '';
   const mode = String(modeInput?.value || '').trim();
   if (amount <= 0) {
     showToast('Enter a received amount greater than zero.', true);
@@ -3833,7 +7055,7 @@ function addProjectPayment() {
 
   projectDraftPayments.push({ id: makeId('payment'), amount, date, mode });
   amountInput.value = '';
-  dateInput.value = localDateString();
+  dateInput.value = dateInputValue(localDateString());
   modeInput.value = '';
   const list = document.getElementById('projectPaymentList');
   if (list) list.innerHTML = renderProjectPaymentRows(projectDraftPayments);
@@ -3849,22 +7071,24 @@ function removeProjectPayment(button) {
 
 function saveProjectFromForm() {
   const form = document.getElementById('projectForm');
-  if (!(form instanceof HTMLFormElement) || !form.reportValidity()) return;
+  if (!(form instanceof HTMLFormElement) || !validateDateFields(form) || !form.reportValidity()) return;
 
   const values = new FormData(form);
   const name = String(values.get('name') || '').trim();
-  const clientName = String(values.get('clientName') || '').trim();
-  if (!name || !clientName) {
-    showToast('Enter a project name and client name before saving.', true);
+  const clientName = joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), String(values.get('clientName') || '').trim());
+  const phone = String(values.get('phone') || '');
+  if (!name) {
+    showToast('Enter a project name before saving.', true);
     return;
   }
+  if (!validatePersonDetails(clientName, phone, form.elements?.namedItem('clientName'), form.elements?.namedItem('phone'))) return;
   const googleLocation = String(values.get('googleLocation') || '').trim();
   if (googleLocation && !googleMapsUrl(googleLocation)) {
     showToast('Enter a valid Google Maps link for the project site.', true);
     return;
   }
-  const startDate = String(values.get('startDate') || '');
-  const targetDate = String(values.get('targetDate') || '');
+  const startDate = parseDisplayDate(values.get('startDate')) || '';
+  const targetDate = parseDisplayDate(values.get('targetDate')) || '';
   if (startDate && targetDate && targetDate < startDate) {
     showToast('Target completion cannot be earlier than the start date.', true);
     return;
@@ -3872,6 +7096,17 @@ function saveProjectFromForm() {
 
   const existing = editingProjectId === 'new' ? null : state.projects.find((project) => project.id === editingProjectId);
   const sourceLead = state.leads.find((lead) => lead.id === projectDraftLeadId);
+  const sourceInvoiceId = existing?.sourceInvoiceId || projectDraftInvoiceId;
+  if (!existing && sourceInvoiceId) {
+    if (!hasPermission('view.invoiceDetails') || !state.invoices.some((invoice) => invoice.id === sourceInvoiceId)) {
+      showToast('The source invoice is unavailable or your role cannot view it. The project was not saved.', true);
+      return;
+    }
+    if (state.projects.some((project) => project.sourceInvoiceId === sourceInvoiceId)) {
+      showToast('This invoice already has a linked project. Open that project instead.', true);
+      return;
+    }
+  }
   const statusValue = String(values.get('status') || '');
   const status = PROJECT_STAGES.some(([value]) => value === statusValue) ? statusValue : 'planning';
   const salespersonValue = String(values.get('salesperson') || '');
@@ -3885,7 +7120,7 @@ function saveProjectFromForm() {
     .map((row) => ({
       id: String(row.dataset.taskId || makeId('task')),
       title: String(row.querySelector('[data-project-task-title]')?.value || '').trim(),
-      dueDate: String(row.querySelector('[data-project-task-date]')?.value || ''),
+      dueDate: parseDisplayDate(row.querySelector('[data-project-task-date]')?.value) || '',
       done: row.querySelector('[data-project-task-done]')?.checked === true,
       remarks: String(row.querySelector('[data-project-task-remarks]')?.value || '').trim()
     }))
@@ -3894,34 +7129,41 @@ function saveProjectFromForm() {
   const project = {
     id: existing?.id || makeId('project'),
     sourceLeadId: existing?.sourceLeadId || projectDraftLeadId,
+    sourceInvoiceId,
     name,
     clientName,
-    phone: String(values.get('phone') || '').trim(),
+    phone,
     email: String(values.get('email') || '').trim(),
+    address: String(values.get('address') || '').trim(),
     googleLocation,
     salesperson,
     status,
     startDate,
     targetDate,
-    budget: Math.round(Math.max(0, Number(values.get('budget')) || 0) * 100) / 100,
-    estimatedCost: Math.round(Math.max(0, Number(values.get('estimatedCost')) || 0) * 100) / 100,
-    amountPaid: projectPaymentTotals({ payments: projectDraftPayments }).received,
-    payments: projectDraftPayments.map((payment) => ({ ...payment })),
+    budget: sourceInvoiceId ? existing?.budget || 0 : Math.round(Math.max(0, Number(values.get('budget')) || 0) * 100) / 100,
+    estimatedCost: values.has('estimatedCost') ? Math.round(Math.max(0, Number(values.get('estimatedCost')) || 0) * 100) / 100 : existing?.estimatedCost || 0,
+    amountPaid: sourceInvoiceId ? existing?.amountPaid || 0 : projectPaymentTotals({ payments: projectDraftPayments }).received,
+    payments: sourceInvoiceId ? existing?.payments || [] : projectDraftPayments.map((payment) => ({ ...payment })),
     notes: String(values.get('notes') || '').trim(),
     tasks,
     createdAt: existing?.createdAt || now,
     updatedAt: now
   };
+  const previousProjects = state.projects;
   if (existing) {
     state.projects = state.projects.map((entry) => entry.id === existing.id ? project : entry);
   } else {
-    state.projects.push(project);
+    state.projects = [...state.projects, project];
+  }
+  if (!saveState()) {
+    state.projects = previousProjects;
+    return;
   }
   editingProjectId = '';
   projectDraftLeadId = '';
+  projectDraftInvoiceId = '';
   projectDraftTasks = [];
   projectDraftPayments = [];
-  saveState();
   showView('projects');
   showToast(existing ? `${project.name} was updated.` : `${project.name} was added to projects.`);
 }
@@ -3934,6 +7176,7 @@ function removeProject(projectId) {
   if (editingProjectId === projectId) {
     editingProjectId = '';
     projectDraftLeadId = '';
+    projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
   }
@@ -3943,6 +7186,7 @@ function removeProject(projectId) {
 }
 
 function handleAction(button) {
+  if (replacingHistory) return;
   const quote = findQuote();
   const quoteId = button.dataset.quoteId;
   const leadId = button.dataset.leadId;
@@ -3953,8 +7197,30 @@ function handleAction(button) {
     showToast('Your assigned role does not have permission to perform that action.', true);
     return;
   }
-  if (action === 'sync-drive') return syncDrive();
+  if (action === 'sync-drive') {
+    const setup = document.getElementById('cloudSetup');
+    const clientInput = document.getElementById('cloudClientId');
+    if (setup && clientInput && !state.settings.googleDriveClientId.trim()) {
+      setup.open = true;
+      clientInput.focus();
+      showToast('Add the Google OAuth client ID in first-time setup, then continue.', true);
+      return;
+    }
+    return syncDrive();
+  }
+  if (action === 'settings-section') {
+    const page = button.dataset.settingsPage;
+    if (!SETTINGS_PAGES.some(([id]) => id === page)) return showToast('This Settings section is not available.', true);
+    if (settingsPage === 'employees' && page !== 'employees' && editingHrEmployeeId) {
+      if (!window.confirm('Leave the employee form? Unsaved changes will be lost.')) return;
+      editingHrEmployeeId = '';
+    }
+    settingsPage = page;
+    return showView('settings', { syncDrive: false });
+  }
   const settingsActions = [
+    'add-catalog-item',
+    'remove-catalog-item',
     'add-package',
     'remove-package',
     'add-package-finish-option',
@@ -3967,8 +7233,110 @@ function handleAction(button) {
     return;
   }
 
+  if (action === 'ledger-open' || action === 'cashbook-open') {
+    accountingTab = action === 'ledger-open' ? 'ledger' : 'cashbook';
+    return showView('accounting', { syncDrive: false });
+  }
+  if (action === 'ledger-activate') return void activateLedger();
+  if (action === 'ledger-add-line') {
+    const lines = document.getElementById('ledgerLines');
+    if (!lines || lines.querySelectorAll('[data-ledger-line]').length >= 100) return showToast('A journal can contain at most 100 lines.', true);
+    lines.insertAdjacentHTML('beforeend', ledgerLineMarkup([...LEDGER_DEFAULT_ACCOUNTS, ...state.ledgerAccounts]));
+    return;
+  }
+  if (action === 'ledger-remove-line') {
+    const lines = document.getElementById('ledgerLines');
+    if (!lines || lines.querySelectorAll('[data-ledger-line]').length <= 2) return showToast('A journal needs at least two lines.', true);
+    button.closest('[data-ledger-line]')?.remove();
+    return;
+  }
+  if (action === 'accounting-edit') {
+    const entry = state.accountingEntries.find((candidate) => candidate.id === button.dataset.entryId);
+    if (!entry) return showToast('This cashbook entry could not be found.', true);
+    editingAccountingEntryId = entry.id;
+    return showView('accounting', { syncDrive: false });
+  }
+  if (action === 'accounting-cancel') {
+    editingAccountingEntryId = '';
+    return showView('accounting', { syncDrive: false });
+  }
+  if (action === 'accounting-delete') return deleteAccountingEntry(button.dataset.entryId);
+  if (action === 'replace-with-sample-data') return replaceWithSampleData();
+  if (action === 'hr-employee-new') {
+    editingHrEmployeeId = 'new';
+    return showView('settings', { syncDrive: false });
+  }
+  if (action === 'hr-employee-edit') {
+    if (!hrHead(state.hrEvents, 'employee', button.dataset.employeeId)) return showToast('The employee could not be found.', true);
+    editingHrEmployeeId = button.dataset.employeeId;
+    return showView('settings', { syncDrive: false });
+  }
+  if (action === 'hr-employee-cancel') {
+    editingHrEmployeeId = '';
+    return showView('settings', { syncDrive: false });
+  }
+  if (action === 'hr-generate-drafts') return generateHrDrafts();
+  if (action === 'hr-edit-payslip') {
+    if (!hrHead(state.hrEvents, 'employee', button.dataset.employeeId)) return showToast('The employee could not be found.', true);
+    editingHrPayslipId = button.dataset.employeeId;
+    return showView('hr', { syncDrive: false });
+  }
+  if (action === 'hr-cancel-payslip') {
+    editingHrPayslipId = '';
+    return showView('hr', { syncDrive: false });
+  }
+  if (action === 'hr-issue-payslip') return issueHrPayslip(button.dataset.hrEventId);
+  if (action === 'hr-export-payslip') {
+    const entry = state.hrEvents.find((item) => item.id === button.dataset.hrEventId && item.kind === 'payslip');
+    if (!entry) return showToast('This payslip could not be found.', true);
+    return exportPaymentStatementPdf(renderHrPayslip(entry), 'Payslip', `${entry.data.snapshot.month} - ${entry.data.snapshot.code}`, entry.data.snapshot.name);
+  }
+  if (action === 'bulk-delete-quotes' || action === 'bulk-delete-invoices') {
+    const type = action === 'bulk-delete-quotes' ? 'quotes' : 'invoices';
+    const ids = [...pageContent.querySelectorAll(`[data-bulk-select="${type}"]:checked:not(:disabled)`)].map((input) => input.value);
+    return bulkDeleteDocuments(type, ids);
+  }
   if (action === 'export-leads-xls') return exportLeadsToExcel();
   if (action === 'export-all-leads-xls') return exportLeadsToExcel(true);
+  if (action === 'new-customer') {
+    editingCustomerId = 'new';
+    return showView('customers');
+  }
+  if (action === 'open-customer') {
+    if (!state.customers.some((entry) => entry.id === button.dataset.customerId)) return showToast('This customer could not be found.', true);
+    currentCustomerId = button.dataset.customerId;
+    editingCustomerId = '';
+    return showView('customers');
+  }
+  if (action === 'create-customer-quote') {
+    const customer = state.customers.find((entry) => entry.id === button.dataset.customerId);
+    if (!customer) return showToast('This customer could not be found.', true);
+    return createQuote(null, customer);
+  }
+  if (action === 'edit-customer') {
+    if (!state.customers.some((entry) => entry.id === button.dataset.customerId)) return showToast('This customer could not be found.', true);
+    editingCustomerId = button.dataset.customerId;
+    return showView('customers');
+  }
+  if (action === 'cancel-customer-edit') {
+    editingCustomerId = '';
+    return showView('customers');
+  }
+  if (action === 'save-inline-customer') {
+    const container = button.closest('[data-inline-customer]');
+    const customer = saveCustomer(container, true);
+    if (!customer) return;
+    const select = pageContent.querySelector('[data-customer-select]');
+    select.add(new Option(`${customer.name || 'Customer'} - ${customer.phone}`, customer.id));
+    select.value = customer.id;
+    selectCustomer(customer.id);
+    if (editingInvoiceId && currentView === 'invoice') backupInvoiceEdit();
+    container.querySelectorAll('[data-customer-field]').forEach((input) => { input.value = ''; });
+    delete container.dataset.customerPrefilled;
+    container.open = false;
+    updateNavigation();
+    return showToast('Customer saved and selected.');
+  }
   if (action === 'create-package-quote' && quote) return createPackageQuoteFromProposal(quote);
   if (action === 'create-invoice-from-quote') return startInvoiceConversion(quoteId || quote?.id);
   if (action === 'confirm-create-invoice') return createInvoiceFromQuote(quoteId || quote?.id);
@@ -3976,21 +7344,45 @@ function handleAction(button) {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
     state.currentInvoiceId = invoice.id;
+    currentInvoiceVersionId = '';
+    invoiceVersionCustomerId = '';
+    return showView('invoice');
+  }
+  if (action === 'open-invoice-version') {
+    const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
+    const version = invoice?.versions.find((entry) => entry.id === button.dataset.versionId);
+    if (!invoice || !version) return showToast('This invoice version could not be found.', true);
+    state.currentInvoiceId = invoice.id;
+    currentInvoiceVersionId = version.id;
+    invoiceVersionCustomerId = button.dataset.customerId || '';
     return showView('invoice');
   }
   if (action === 'edit-invoice') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
     state.currentInvoiceId = invoice.id;
-    editingInvoiceId = invoice.id;
-    invoiceDraftSnapshot = JSON.parse(JSON.stringify(invoice.snapshot));
-    invoiceDraftItems = JSON.parse(JSON.stringify(invoiceDraftSnapshot.items));
+    if (!beginInvoiceEdit(invoice)) return;
     return showView('invoice');
   }
   if (action === 'cancel-invoice-edit') {
+    return leaveInvoiceEditor(() => {
+      editingInvoiceId = '';
+      invoiceDraftSnapshot = null;
+      invoiceDraftItems = [];
+      invoiceEditBaseline = null;
+      invoiceEditBaseVersionId = '';
+      invoiceEditDraftId = '';
+      showView('invoice');
+    });
+  }
+  if (action === 'save-invoice-draft') {
+    if (!finishInvoiceDraft()) return;
     editingInvoiceId = '';
     invoiceDraftSnapshot = null;
     invoiceDraftItems = [];
+    invoiceEditBaseline = null;
+    invoiceEditBaseVersionId = '';
+    invoiceEditDraftId = '';
     return showView('invoice');
   }
   if (action === 'add-invoice-item' || action === 'add-invoice-heading'
@@ -4025,7 +7417,14 @@ function handleAction(button) {
       }
     }
     if (invoiceDraftSnapshot) invoiceDraftSnapshot.items = invoiceDraftItems;
-    return showView('invoice');
+    showView('invoice');
+    backupInvoiceEdit();
+    if (action === 'add-invoice-item') {
+      pageContent.querySelector(`[data-catalog-search="${CSS.escape(invoiceDraftItems[invoiceDraftItems.length - 1].id)}"]`)?.focus();
+    } else if (action === 'add-invoice-heading') {
+      pageContent.querySelector(`[data-invoice-line-id="${CSS.escape(invoiceDraftItems[invoiceDraftItems.length - 1].id)}"] [data-invoice-line-field="title"]`)?.focus();
+    }
+    return;
   }
   if (action === 'print-invoice' || action === 'export-invoice-pdf') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
@@ -4034,11 +7433,19 @@ function handleAction(button) {
   }
   if (action === 'export-project-invoice') {
     const project = state.projects.find((entry) => entry.id === button.dataset.projectId);
-    if (project) return exportProjectInvoicePdf(project);
+    if (!project || !projectFinancials(project)) return showToast('The project or its linked invoice financials are unavailable.', true);
+    return exportProjectInvoicePdf(project);
+  }
+  if (action === 'export-invoice-statement') {
+    const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
+    if (!invoice) return showToast('This invoice could not be found.', true);
+    if (editingInvoiceId === invoice.id) return showToast('Save or cancel invoice changes before exporting the statement.', true);
+    return exportPaymentStatementPdf(renderInvoicePaymentStatement(invoice), 'Invoice payment statement', invoice.number, invoice.clientName);
   }
   if (action === 'new-project') {
     editingProjectId = 'new';
     projectDraftLeadId = '';
+    projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
     return showView('projects');
@@ -4048,15 +7455,39 @@ function handleAction(button) {
     if (!sourceLead || sourceLead.status === 'lost') return;
     editingProjectId = 'new';
     projectDraftLeadId = sourceLead.id;
+    projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
     return showView('projects');
+  }
+  if (action === 'create-project-from-invoice') {
+    if (!hasPermission('view.invoiceDetails') || !hasPermission('view.projects')) return showToast('Your assigned role cannot create a project from this invoice.', true);
+    const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
+    if (!invoice) return showToast('The source invoice could not be found.', true);
+    if (state.projects.some((project) => project.sourceInvoiceId === invoice.id)) {
+      return showToast('This invoice already has a linked project.', true);
+    }
+    editingProjectId = 'new';
+    projectDraftLeadId = '';
+    projectDraftInvoiceId = invoice.id;
+    projectDraftTasks = [];
+    projectDraftPayments = [];
+    return showView('projects');
+  }
+  if (action === 'view-invoice-project') {
+    const project = state.projects.find((entry) => entry.id === button.dataset.projectId);
+    if (!project) return showToast('The linked project could not be found.', true);
+    const invoice = state.invoices.find((entry) => entry.id === project.sourceInvoiceId);
+    projectSearch = invoice && hasPermission('view.invoices') ? invoice.number : project.name;
+    projectStatusFilter = '';
+    return showView('projects', { preserveSearch: true });
   }
   if (action === 'edit-project') {
     const project = state.projects.find((entry) => entry.id === button.dataset.projectId);
     if (!project) return;
     editingProjectId = project.id;
     projectDraftLeadId = project.sourceLeadId;
+    projectDraftInvoiceId = project.sourceInvoiceId || '';
     projectDraftTasks = project.tasks.map((task) => ({ ...task }));
     projectDraftPayments = project.payments.map((payment) => ({ ...payment }));
     return showView('projects');
@@ -4064,6 +7495,7 @@ function handleAction(button) {
   if (action === 'cancel-project-edit') {
     editingProjectId = '';
     projectDraftLeadId = '';
+    projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
     return showView('projects');
@@ -4100,14 +7532,11 @@ function handleAction(button) {
     if (source) createQuote(source);
     return;
   }
+  if (action === 'approve-quote') return approveQuote(quoteId);
   if (action === 'delete-quote') return removeQuote(quoteId);
   if (action === 'save-quote' && quote) {
     if (!validateForPrint(quote)) return;
-    quote.status = 'saved';
-    quote.updatedAt = new Date().toISOString();
-    quote.updatedBy = currentActor().actor;
-    quote.updatedByEmail = currentActor().actorEmail;
-    saveState();
+    if (!finishQuoteEdit('saved')) return;
     showToast(`Quotation ${quote.number} was saved. Google Drive is syncing the change.`);
     updateNavigation();
     return;
@@ -4116,6 +7545,7 @@ function handleAction(button) {
   if (action === 'export-quote-pdf' && quote) return exportQuotePdf(quote);
   if (action === 'add-item' && quote) return addLineItem(quote, 'item');
   if (action === 'add-heading' && quote) return addLineItem(quote, 'header');
+  if (action === 'add-room-heading' && quote) return addLineItem(quote, 'room');
   if (action === 'move-line' && quote) return moveLine(quote, button.dataset.lineId, Number(button.dataset.direction));
   if (action === 'remove-line' && quote) {
     quote.items = quote.items.filter((item) => item.id !== button.dataset.lineId);
@@ -4148,7 +7578,7 @@ function handleAction(button) {
     state.deletedCatalogItemIds = [...new Set([...(state.deletedCatalogItemIds || []), item.id])];
     state.settings.updatedAt = new Date().toISOString();
     saveState();
-    showView('catalog');
+    showView('settings');
     return showToast(`${item.name || 'Line item'} was removed from the library.`);
   }
   if (action === 'add-package') return addPackage();
@@ -4175,9 +7605,32 @@ function handleAction(button) {
 }
 
 document.addEventListener('click', (event) => {
+  if (replacingHistory) {
+    event.preventDefault();
+    return;
+  }
+  const catalogOption = event.target.closest('[data-catalog-option]');
+  if (catalogOption) {
+    const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
+    if (!hasPermission(permission)) return showToast('Your assigned role cannot edit this document.', true);
+    return chooseCatalogItem(catalogOption.dataset.lineId, catalogOption.dataset.catalogOption);
+  }
+  if (!event.target.closest('.catalog-picker')) {
+    pageContent.querySelectorAll('.catalog-results').forEach((results) => {
+      results.hidden = true;
+      results.parentElement.querySelector('[data-catalog-search]')?.setAttribute('aria-expanded', 'false');
+    });
+  }
+  const customerSummary = event.target.closest('[data-inline-customer] > summary');
+  if (customerSummary) {
+    const container = customerSummary.parentElement;
+    if (!container.open && hasPermission('customers.edit') && driveHistoryReady && navigator.onLine) prefillInlineCustomer(container);
+  }
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
     if (navigation.dataset.nav === currentView) return;
+    if (currentView === 'builder') return leaveQuoteEditor(() => showView(navigation.dataset.nav));
+    if (currentView === 'invoice' && editingInvoiceId) return leaveInvoiceEditor(() => showView(navigation.dataset.nav));
     return showView(navigation.dataset.nav);
   }
 
@@ -4196,7 +7649,25 @@ document.addEventListener('click', (event) => {
   }
 
   const actionButton = event.target.closest('[data-action]');
-  if (actionButton) handleAction(actionButton);
+  if (actionButton) {
+    const leaveActions = ['new-quote', 'show-dashboard', 'edit-quote', 'duplicate-quote',
+      'create-package-quote', 'create-invoice-from-quote', 'open-invoice'];
+    if (currentView === 'builder' && leaveActions.includes(actionButton.dataset.action)) {
+      return leaveQuoteEditor(() => handleAction(actionButton));
+    }
+    if (currentView === 'invoice' && editingInvoiceId && leaveActions.includes(actionButton.dataset.action)) {
+      return leaveInvoiceEditor(() => {
+        editingInvoiceId = '';
+        invoiceDraftSnapshot = null;
+        invoiceDraftItems = [];
+        invoiceEditBaseline = null;
+        invoiceEditBaseVersionId = '';
+        invoiceEditDraftId = '';
+        handleAction(actionButton);
+      });
+    }
+    handleAction(actionButton);
+  }
 });
 
 function refreshLeadList() {
@@ -4225,7 +7696,85 @@ function refreshProjectList() {
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'project' : 'projects'}`;
 }
 
+document.addEventListener('change', (event) => {
+  const target = event.target;
+  const periodForm = target.closest('[data-period-form]');
+  if (periodForm && ((target instanceof HTMLSelectElement && target.name === 'preset')
+    || (target instanceof HTMLInputElement && ['start', 'end'].includes(target.name)))) {
+    const permission = permissionForInput(target);
+    if (permission && !hasPermission(permission)) return showToast('Your assigned role cannot change this report.', true);
+    const preset = periodForm.querySelector('[name="preset"]');
+    const start = periodForm.querySelector('[name="start"]');
+    const end = periodForm.querySelector('[name="end"]');
+    if (target === preset) {
+      try {
+        const dates = reportPresetDates(preset.value);
+        if (dates) {
+          start.value = dates.start;
+          end.value = dates.end;
+        }
+      } catch (error) {
+        return showToast(error instanceof Error ? error.message : 'Choose a valid report period.', true);
+      }
+    } else {
+      preset.value = 'custom';
+    }
+    start.required = end.required = preset.value !== 'all';
+    return;
+  }
+  if (target instanceof HTMLSelectElement && target.closest('#accountingForm') && target.name === 'type') {
+    const category = pageContent.querySelector('#accountingForm [name="category"]');
+    const categories = ACCOUNTING_CATEGORIES[target.value];
+    if (category && categories && !categories.includes(category.value)) category.value = categories[0];
+  }
+});
+
 document.addEventListener('submit', (event) => {
+  if (replacingHistory) {
+    event.preventDefault();
+    return;
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-period-form')) {
+    event.preventDefault();
+    const form = event.target;
+    const permission = form.id === 'ledgerReportForm' || form.id === 'cashbookPeriodForm'
+      ? 'view.accounting' : form.id === 'businessReportPeriodForm' ? 'view.dashboard' : 'view.customers';
+    if (!hasPermission(permission)) return showToast('Your assigned role cannot change this report.', true);
+    let period;
+    try {
+      period = readReportPeriod(form, form.id !== 'ledgerReportForm');
+    } catch (error) {
+      return showToast(error instanceof Error ? error.message : 'Choose a valid date range.', true);
+    }
+    if (form.id === 'ledgerReportForm') {
+      const currency = String(new FormData(form).get('currency') || '');
+      if (!CURRENCY_OPTIONS.some(([code]) => code === currency)) return showToast('Choose a valid currency.', true);
+      ledgerReportStart = period.start;
+      ledgerReportEnd = period.end;
+      ledgerReportPreset = period.preset;
+      ledgerReportCurrency = currency;
+    } else if (form.id === 'cashbookPeriodForm') {
+      cashbookPeriod = period;
+    } else if (form.id === 'businessReportPeriodForm') {
+      businessReportPeriod = period;
+    } else if (form.id === 'customerStatementPeriodForm') {
+      customerStatementPeriod = period;
+    } else {
+      return showToast('This report period is not supported.', true);
+    }
+    return showView(form.id === 'businessReportPeriodForm' ? 'reports' : form.id === 'customerStatementPeriodForm' ? 'customers' : 'accounting', { syncDrive: false });
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'customerForm') {
+    event.preventDefault();
+    if (!hasPermission('customers.edit')) return showToast('Your assigned role cannot edit customers.', true);
+    const customer = saveCustomer(event.target);
+    if (customer) {
+      currentCustomerId = customer.id;
+      editingCustomerId = '';
+      showView('customers');
+      showToast('Customer saved.');
+    }
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'invoiceEditorForm') {
     event.preventDefault();
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot edit invoices.', true);
@@ -4236,6 +7785,11 @@ document.addEventListener('submit', (event) => {
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
     addInvoicePayment();
   }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.invoicePaymentDateForm !== undefined) {
+    event.preventDefault();
+    if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot edit invoice payments.', true);
+    updateInvoicePaymentDate(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'leadForm') {
     event.preventDefault();
     if (!hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
@@ -4245,6 +7799,33 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('projects.edit')) return showToast('Your assigned role cannot edit projects.', true);
     saveProjectFromForm();
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'accountingForm') {
+    event.preventDefault();
+    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change accounting entries.', true);
+    saveAccountingEntry(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerAccountForm') {
+    event.preventDefault();
+    if (!hasPermission('settings.edit')) return showToast('Only an Admin can change accounts.', true);
+    return void addLedgerAccount(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-ledger-vendor-form')) {
+    event.preventDefault();
+    if (!hasPermission('settings.edit')) return showToast('Only an Admin can change vendors.', true);
+    return void saveLedgerVendor(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerJournalForm') {
+    event.preventDefault();
+    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot post journals.', true);
+    return void addLedgerJournal(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && ['hrEmployeeForm', 'hrAttendanceForm', 'hrPayslipForm'].includes(event.target.id)) {
+    event.preventDefault();
+    if (!hasPermission(event.target.id === 'hrEmployeeForm' ? 'settings.edit' : 'hr.edit')) return showToast('Your assigned role cannot edit this HR information.', true);
+    if (event.target.id === 'hrEmployeeForm') return void saveHrEmployee(event.target);
+    if (event.target.id === 'hrAttendanceForm') return void saveHrAttendance(event.target);
+    return void saveHrPayslip(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'salesExecutiveForm') {
     event.preventDefault();
@@ -4258,13 +7839,52 @@ document.addEventListener('submit', (event) => {
   }
 });
 
+document.addEventListener('beforeinput', (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.dataset.phoneInput !== undefined
+    && event.inputType.startsWith('insert') && event.data && /[^0-9]/.test(event.data)) {
+    event.preventDefault();
+    showToast('Phone numbers can contain digits only.', true);
+  }
+});
+
+document.addEventListener('paste', (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.dataset.phoneInput !== undefined
+    && /[^0-9]/.test(event.clipboardData?.getData('text') || '')) {
+    event.preventDefault();
+    showToast('Phone numbers can contain digits only.', true);
+  }
+});
+
 document.addEventListener('input', (event) => {
+  if (replacingHistory) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   const requiredPermission = permissionForInput(target);
   if (requiredPermission && !hasPermission(requiredPermission)) {
     showToast('Your assigned role does not have permission to change this information.', true);
     return;
+  }
+
+  if (editingInvoiceId && target.closest('#invoiceEditorForm') && target.dataset.catalogSearch === undefined) {
+    backupInvoiceEdit();
+  }
+
+  if (target.dataset.dateInput !== undefined && target instanceof HTMLInputElement) {
+    const parsed = parseDisplayDate(target.value);
+    target.setCustomValidity(parsed === null ? 'Enter a valid date in DD/MM/YYYY format.' : '');
+    if (target.dataset.quoteField === 'issueDate') {
+      const quote = findQuote();
+      if (!quote || !quoteEdit) return;
+      if (!parsed) {
+        quoteEdit.invalidDate = target.value;
+        saveState();
+      } else {
+        delete quoteEdit.invalidDate;
+        updateQuote(quote, 'issueDate', parsed);
+        refreshQuoteEditor(quote);
+      }
+      return;
+    }
   }
 
   if (target.id === 'cloudClientId') {
@@ -4285,6 +7905,10 @@ document.addEventListener('input', (event) => {
       const replacement = template.querySelector('#quoteListTable');
       if (replacement) list.replaceWith(replacement);
       applyRoleUi();
+      refreshBulkSelection('quotes');
+      const count = document.getElementById('quoteResultCount');
+      const updatedCount = template.querySelector('#quoteResultCount');
+      if (count && updatedCount) count.textContent = updatedCount.textContent;
     }
     const refreshedSearch = document.getElementById('quoteSearch');
     if (refreshedSearch) {
@@ -4313,14 +7937,30 @@ document.addEventListener('input', (event) => {
     return;
   }
 
+  if (target.dataset.catalogSearch) {
+    updateCatalogResults(target);
+    return;
+  }
+
   if (target instanceof HTMLInputElement && target.name === 'budget' && target.form?.id === 'projectForm') {
     refreshProjectPaymentSummary();
     return;
   }
 
   const quote = findQuote();
+  if (target.dataset.personTitle !== undefined && quote) {
+    const nameInput = target.closest('.person-name-control')?.querySelector('[data-quote-field="clientName"]');
+    if (nameInput) {
+      updateQuote(quote, 'clientName', joinPersonName(selectedPersonTitle(target), nameInput.value));
+      refreshQuoteEditor(quote);
+    }
+    return;
+  }
   if (target.dataset.quoteField && quote) {
-    updateQuote(quote, target.dataset.quoteField, target.value);
+    const value = target.dataset.quoteField === 'clientName'
+      ? joinPersonName(selectedPersonTitle(target.closest('.person-name-control')?.querySelector('select')), target.value)
+      : target.value;
+    updateQuote(quote, target.dataset.quoteField, value);
     refreshQuoteEditor(quote);
     return;
   }
@@ -4334,7 +7974,6 @@ document.addEventListener('input', (event) => {
     line.rates[packageRateId] = Math.max(0, Number(target.value) || 0);
     target.min = String(rateStepBase(line.rates[packageRateId]));
     if (packageRateId === state.settings.packages[0]?.id) line.rate = line.rates[packageRateId];
-    syncLineToLibrary(quote, line, packageRateId, false);
     quote.updatedAt = new Date().toISOString();
     saveState();
     refreshQuoteEditor(quote);
@@ -4346,9 +7985,6 @@ document.addEventListener('input', (event) => {
     const line = quote.items.find((entry) => entry.id === lineId);
     if (!line) return;
     line[itemField] = target.type === 'number' ? Math.max(0, Number(target.value) || 0) : target.value;
-    if (line.type === 'item' && itemField === 'name') {
-      syncLineToLibrary(quote, line, '', false);
-    }
     quote.updatedAt = new Date().toISOString();
     saveState();
     refreshQuoteEditor(quote);
@@ -4381,6 +8017,7 @@ document.addEventListener('input', (event) => {
 
   const settingField = target.dataset.settingField;
   if (settingField) {
+    if ((settingField === 'companyPhone' || settingField === 'companyEmail') && !target.validity.valid) return;
     const value = settingField === 'defaultValidity'
       ? Math.min(365, Math.max(1, Number(target.value) || 1))
       : settingField === 'defaultTax'
@@ -4435,6 +8072,7 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  if (replacingHistory) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   const requiredPermission = permissionForInput(target);
@@ -4442,6 +8080,58 @@ document.addEventListener('change', (event) => {
     showToast('Your assigned role does not have permission to change this information.', true);
     return;
   }
+
+  if (target instanceof HTMLInputElement && target.dataset.hrMonth !== undefined) {
+    try {
+      hrDaysInMonth(target.value);
+    } catch (error) {
+      return showToast(error instanceof Error ? error.message : 'Choose a valid payroll month.', true);
+    }
+    hrMonth = target.value;
+    editingHrPayslipId = '';
+    return showView('hr', { syncDrive: false });
+  }
+
+  if (target instanceof HTMLInputElement && target.dataset.bulkSelectAll) {
+    const type = target.dataset.bulkSelectAll;
+    pageContent.querySelectorAll(`[data-bulk-select="${type}"]:not(:disabled)`).forEach((box) => { box.checked = target.checked; });
+    refreshBulkSelection(type);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.bulkSelect) {
+    refreshBulkSelection(target.dataset.bulkSelect);
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.customerSelect !== undefined) {
+    selectCustomer(target.value);
+    if (editingInvoiceId && currentView === 'invoice') backupInvoiceEdit();
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.approvalSnapshot !== undefined) {
+    selectedQuoteApprovalId = target.value;
+    selectedQuoteApprovalQuoteId = state.currentQuoteId;
+    showView('builder', { syncDrive: false });
+    return;
+  }
+
+  if (target.dataset.settingField === 'companyPhone' || target.dataset.settingField === 'companyEmail') {
+    if (!target.reportValidity()) showToast('Correct this setting; the last valid value remains saved.', true);
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.personTitle !== undefined) {
+    const quote = findQuote();
+    const nameInput = target.closest('.person-name-control')?.querySelector('[data-quote-field="clientName"]');
+    if (quote && nameInput) {
+      updateQuote(quote, 'clientName', joinPersonName(selectedPersonTitle(target), nameInput.value));
+      refreshQuoteEditor(quote);
+    }
+    return;
+  }
+
+  if (editingInvoiceId && target.closest('#invoiceEditorForm')) backupInvoiceEdit();
 
   if (target instanceof HTMLSelectElement && target.dataset.invoiceLineField === 'pricingBasis') {
     const row = target.closest('[data-invoice-line-row]');
@@ -4460,12 +8150,16 @@ document.addEventListener('change', (event) => {
     return updateRoleAssignment(target.dataset.roleAssignmentEmail, target.value);
   }
 
-  if (target instanceof HTMLInputElement && target.dataset.salesExecutiveIndex !== undefined) {
-    const index = Number(target.dataset.salesExecutiveIndex);
-    const name = target.value.trim();
+  if ((target instanceof HTMLInputElement && target.dataset.salesExecutiveIndex !== undefined)
+    || (target instanceof HTMLSelectElement && target.dataset.salesExecutiveTitle !== undefined)) {
+    const index = Number(target.dataset.salesExecutiveIndex ?? target.dataset.salesExecutiveTitle);
+    const control = target.closest('.person-name-control');
+    const nameInput = control.querySelector('input');
+    const rawName = nameInput.value.trim();
+    const name = joinPersonName(selectedPersonTitle(control.querySelector('select')), rawName);
     const previousName = state.settings.salesExecutives[index];
     if (!previousName) return;
-    if (!name) {
+    if (!rawName) {
       showToast('Sales executive names cannot be empty.', true);
       return showView('settings');
     }
@@ -4537,40 +8231,106 @@ document.addEventListener('change', (event) => {
     return showView('builder');
   }
 
-  if (selectedQuote && target.dataset.selectCatalog) {
-    const selectedItem = state.settings.items.find((entry) => entry.id === target.value);
-    const line = selectedQuote.items.find((entry) => entry.id === target.dataset.selectCatalog);
-    if (!line || line.type !== 'item') return;
-    if (selectedItem) {
-      line.catalogId = selectedItem.id;
-      line.name = selectedItem.name;
-      line.description = selectedItem.description;
-      line.quantity = 1;
-      line.sft = 1;
-      line.rates = Object.fromEntries(state.settings.packages.map((entry) => [
-        entry.id,
-        Math.max(0, Number(selectedItem.rates?.[entry.id]) || 0)
-      ]));
-      line.rate = quoteLineRate(line, state.settings.packages[0]?.id);
-    } else {
-      line.catalogId = '';
-      line.name = '';
-      line.description = '';
-      line.quantity = 1;
-      line.sft = 1;
-      line.rate = 0;
-      line.rates = Object.fromEntries(state.settings.packages.map((entry) => [entry.id, 0]));
-    }
-    selectedQuote.updatedAt = new Date().toISOString();
-    saveState();
-    return showView('builder');
-  }
-
   if (target.id === 'settingCurrency') {
     state.settings.currency = target.value;
     saveState();
     return renderLivePreview(findQuote());
   }
+});
+
+document.addEventListener('focusin', (event) => {
+  const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
+  if (event.target instanceof HTMLInputElement && event.target.dataset.catalogSearch && hasPermission(permission)) {
+    updateCatalogResults(event.target);
+  }
+});
+
+document.addEventListener('dragstart', (event) => {
+  const handle = event.target.closest('[data-line-drag-handle]');
+  const row = handle?.closest('[data-line-id], [data-invoice-line-row]');
+  const view = currentView;
+  const permission = view === 'builder' ? 'quotes.edit' : 'invoices.edit';
+  const id = view === 'builder' ? row?.dataset.lineId : row?.dataset.invoiceLineId;
+  if (!handle || !id || !['builder', 'invoice'].includes(view)
+    || (view === 'invoice' && !editingInvoiceId) || !hasPermission(permission)) {
+    event.preventDefault();
+    return;
+  }
+  draggedLine = { id, view };
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', id);
+  row.classList.add('line-dragging');
+});
+
+document.addEventListener('dragover', (event) => {
+  if (!draggedLine || draggedLine.view !== currentView) return;
+  const row = event.target.closest(draggedLine.view === 'builder' ? '.line-card[data-line-id]' : '[data-invoice-line-row]');
+  if (!row) return;
+  const id = draggedLine.view === 'builder' ? row.dataset.lineId : row.dataset.invoiceLineId;
+  if (id === draggedLine.id) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  const rect = row.getBoundingClientRect();
+  const after = event.clientY >= rect.top + rect.height / 2;
+  clearDragIndicators();
+  row.classList.add(after ? 'line-drop-after' : 'line-drop-before');
+});
+
+document.addEventListener('drop', (event) => {
+  if (!draggedLine || draggedLine.view !== currentView) return;
+  const row = event.target.closest(draggedLine.view === 'builder' ? '.line-card[data-line-id]' : '[data-invoice-line-row]');
+  if (!row) return;
+  event.preventDefault();
+  const source = draggedLine;
+  const targetId = source.view === 'builder' ? row.dataset.lineId : row.dataset.invoiceLineId;
+  const rect = row.getBoundingClientRect();
+  clearDragIndicators();
+  draggedLine = null;
+  dropLine(source, targetId, event.clientY >= rect.top + rect.height / 2);
+});
+
+document.addEventListener('dragend', () => {
+  clearDragIndicators();
+  draggedLine = null;
+});
+
+document.addEventListener('keydown', (event) => {
+  const target = event.target;
+  const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
+  if (!(target instanceof HTMLElement) || !['builder', 'invoice'].includes(currentView) || !hasPermission(permission)) return;
+  const picker = target.closest('.catalog-picker');
+  if (picker) {
+    const input = picker.querySelector('[data-catalog-search]');
+    const results = picker.querySelector('.catalog-results');
+    const options = [...results.querySelectorAll('[data-catalog-option]')].filter((option) => !option.hidden);
+    if (event.key === 'Escape' && !results.hidden) {
+      event.preventDefault();
+      input.focus();
+      results.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    if (currentView !== 'builder') return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (results.hidden) updateCatalogResults(input);
+      const visible = [...results.querySelectorAll('[data-catalog-option]')].filter((option) => !option.hidden);
+      const position = visible.indexOf(target);
+      visible[event.key === 'ArrowDown' ? Math.min(position + 1, visible.length - 1) : Math.max(position - 1, 0)]?.focus();
+      return;
+    }
+    if (event.key === 'Enter' && target === input && !results.hidden && options.length) {
+      event.preventDefault();
+      return chooseCatalogItem(options[0].dataset.lineId, options[0].dataset.catalogOption);
+    }
+  }
+  if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !target.dataset.itemPackageRate) return;
+  const quote = findQuote();
+  const lastLine = quote?.items[quote.items.length - 1];
+  const lastPackage = state.settings.packages[state.settings.packages.length - 1];
+  if (lastLine?.type !== 'item' || lastLine.id !== target.dataset.itemId || lastPackage?.id !== target.dataset.itemPackageRate) return;
+  event.preventDefault();
+  addLineItem(quote, 'item');
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -4586,6 +8346,14 @@ window.addEventListener('offline', () => {
   driveHistoryReady = false;
   setDriveStatus('Internet connection required', true);
   showView(currentView);
+});
+
+window.addEventListener('beforeunload', (event) => {
+  const invoiceSnapshot = editingInvoiceId ? readInvoiceDraftSnapshot() : null;
+  if (!quoteEditIsDirty() && (!invoiceSnapshot || !invoiceEditBaseline
+    || JSON.stringify(invoiceSnapshot) === JSON.stringify(invoiceEditBaseline))) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 
 window.addEventListener('online', () => {
