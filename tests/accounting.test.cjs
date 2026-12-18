@@ -87,6 +87,153 @@ test('cashbook totals and ledger filtering use cents and the selected month', ()
   assert.doesNotMatch(result.html, /Outside period/);
 });
 
+test('cashbook derives invoice receipts alongside manual entries without mixing currencies or dates', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    state.accountingEntries = normalizeAccountingEntries([
+      ${JSON.stringify(entry('manual'))},
+      ${JSON.stringify(entry('expense', {type:'expense', category:'Materials', amountCents:2500}))}
+    ]);
+    state.invoices = [
+      {id:'i', number:'INV-123', clientName:'Client <A>', updatedAt:'2026-03-10',
+        snapshot:{companyDetails:{currency:'INR'}},
+        payments:[{id:'p1', date:'2026-03-09', amount:12.34, mode:'UPI'},
+          {id:'p2', date:'2026-04-01', amount:5, mode:'Cash'},
+          {id:'p3', date:'', amount:2, mode:'Bank'}]},
+      {id:'foreign', number:'USD-1', updatedAt:'', snapshot:{companyDetails:{currency:'USD'}},
+        payments:[{date:'2026-03-09', amount:900, mode:'Cash'}]}
+    ];
+    cashbookPeriod = {preset:'custom', start:'2026-03-01', end:'2026-03-31'};
+    const receipts = cashbookInvoicePayments(state.invoices, 'INR');
+    const totals = accountingTotals([...state.accountingEntries, ...receipts.filter((item) => dateInReportPeriod(item.date, cashbookPeriod))]);
+    const html = renderCashbook();
+    cashbookPeriod = {preset:'all', start:'', end:''};
+    const allHtml = renderCashbook();
+    state.invoices[0].payments.shift();
+    const afterDelete = accountingTotals(cashbookInvoicePayments(state.invoices, 'INR'));
+    state.invoices[0].payments[0].date = '2026-03-15';
+    const afterDateCorrection = accountingTotals(cashbookInvoicePayments(state.invoices, 'INR')
+      .filter((item) => dateInReportPeriod(item.date, {preset:'custom', start:'2026-03-01', end:'2026-03-31'})));
+    return JSON.stringify({totals, html, allHtml, afterDelete, afterDateCorrection, manualCount:state.accountingEntries.length});
+  })()`, context));
+  assert.deepEqual(result.totals, { incomeCents: 11239, expenseCents: 2500, netCents: 8739 });
+  assert.match(result.html, /Payment for INV-123/);
+  assert.match(result.html, /Client &lt;A&gt;/);
+  assert.match(result.html, /Managed on invoice/);
+  assert.match(result.html, /1 invoice payment without a valid date excluded/);
+  assert.doesNotMatch(result.html, /USD-1|2026-04-01/);
+  assert.match(result.allHtml, /without a valid date included under All dates/);
+  assert.match(result.allHtml, /Not recorded/);
+  assert.deepEqual(result.afterDelete, { incomeCents: 700, expenseCents: 0, netCents: 700 });
+  assert.deepEqual(result.afterDateCorrection, { incomeCents: 500, expenseCents: 0, netCents: 500 });
+  assert.equal(result.manualCount, 2);
+});
+
+test('invalid invoice receipt amounts do not produce misleading cashbook totals', () => {
+  const context = appContext();
+  const html = vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    state.invoices = [{number:'INV-BAD', snapshot:{companyDetails:{currency:'INR'}},
+      payments:[{date:'2026-03-01',amount:1e15,mode:'Cash'}]}];
+    return renderCashbook();
+  })()`, context);
+  assert.match(html, /Cashbook unavailable:.*invalid payment amount/);
+  assert.doesNotMatch(html, /Net movement/);
+});
+
+test('cashbook receipts persist through Drive merge and deleted receipts do not return', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const original = hydrateState(makeSampleHistory(hydrateState(makeDefaultState())));
+    original.accountingEntries = normalizeAccountingEntries([${JSON.stringify(entry('manual'))}]);
+    const invoice = original.invoices.find((item) => item.payments.length);
+    original.settings.currency = invoice.snapshot.companyDetails.currency;
+    const before = cashbookInvoicePayments(original.invoices, original.settings.currency).length;
+    const restored = hydrateState(JSON.parse(JSON.stringify(original)));
+    const changed = restored.invoices.find((item) => item.id === invoice.id);
+    const payment = changed.payments.shift();
+    changed.deletedPayments.push(payment);
+    const merged = hydrateState(mergeDriveData(original, restored));
+    const after = cashbookInvoicePayments(merged.invoices, original.settings.currency).length;
+    return JSON.stringify({before, after, manualCount:merged.accountingEntries.length});
+  })()`, context));
+  assert.equal(result.after, result.before - 1);
+  assert.ok(result.manualCount > 0);
+});
+
+test('adding a payment updates cashbook and ledger after reload, and failed saves roll back', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(hydrateState(makeDefaultState())));
+    const invoice = state.invoices.find((item) => item.payments.length);
+    state.currentInvoiceId = invoice.id;
+    state.settings.currency = invoice.snapshot.companyDetails.currency;
+    const before = cashbookInvoicePayments(state.invoices, state.settings.currency).reduce((sum, item) => sum + item.amountCents, 0);
+    const beforeLedger = ledgerStatements(state, state.settings.currency, '2000-01-01', '2099-12-31').cashFlow.operating.receipts;
+    class TestForm { reportValidity() { return true; } }
+    globalThis.HTMLFormElement = TestForm;
+    globalThis.FormData = class { get(key) { return {amount:'12.34',date:'15/03/2026',mode:'UPI'}[key]; } };
+    document.getElementById = () => new TestForm();
+    validateDateFields = () => true;
+    showView = () => {};
+    showToast = () => {};
+    let saved;
+    saveState = () => { saved = JSON.stringify(state); return true; };
+    addInvoicePayment();
+    const reloaded = hydrateState(JSON.parse(saved));
+    const cashbookAfter = cashbookInvoicePayments(reloaded.invoices, reloaded.settings.currency).reduce((sum, item) => sum + item.amountCents, 0);
+    const ledgerAfter = ledgerStatements(reloaded, reloaded.settings.currency, '2000-01-01', '2099-12-31').cashFlow.operating.receipts;
+    const count = invoice.payments.length;
+    const activityCount = state.activityLog.length;
+    const updatedAt = invoice.updatedAt;
+    saveState = () => false;
+    addInvoicePayment();
+    return JSON.stringify({cashbookChange:cashbookAfter-before, ledgerChange:ledgerAfter-beforeLedger,
+      count, afterFailure:invoice.payments.length, activityCount, activityAfterFailure:state.activityLog.length,
+      unchangedTimestamp:invoice.updatedAt === updatedAt, paymentHtml:renderInvoicePayments(invoice)});
+  })()`, context));
+  assert.equal(result.cashbookChange, 1234);
+  assert.equal(result.ledgerChange, 1234);
+  assert.equal(result.afterFailure, result.count);
+  assert.equal(result.activityAfterFailure, result.activityCount);
+  assert.equal(result.unchangedTimestamp, true);
+  assert.match(result.paymentHtml, /data-invoice-payment-date-form/);
+});
+
+test('cashbook and ledger expose receipt and activation information according to role', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    driveHistoryReady = true;
+    const inactiveAdmin = renderLedger();
+    driveHistoryReady = false;
+    const offline = renderLedger();
+    driveHistoryReady = true;
+    driveAccountEmail = 'books@example.test';
+    state.settings.roleAssignments = [{email:driveAccountEmail, role:'accountant'}];
+    const inactiveAccountant = renderLedger();
+    state.ledgerEnabled = true;
+    state.invoices = [{id:'i', number:'SECRET-123', clientName:'Private Client', updatedAt:'',
+      snapshot:{issueDate:'2026-03-01', companyDetails:{currency:'INR'}, presentationPackageId:'silver',
+        discountPercent:0, taxRate:0, items:[{type:'item',quantity:1,sft:1,pricingBasis:'piece',rates:{silver:100}}]},
+      payments:[{date:'2026-03-02', amount:10, mode:'UPI'}]}];
+    const cashbook = renderCashbook();
+    const ledger = renderLedger();
+    return JSON.stringify({inactiveAdmin, offline, inactiveAccountant, cashbook, ledger});
+  })()`, context));
+  assert.match(result.inactiveAdmin, /data-action="ledger-activate"/);
+  assert.match(result.offline, /Connect to Google Drive to activate/);
+  assert.doesNotMatch(result.offline, /data-action="ledger-activate"/);
+  assert.match(result.inactiveAccountant, /Ask an Admin/);
+  assert.doesNotMatch(result.inactiveAccountant, /data-action="ledger-activate"/);
+  assert.match(result.ledger, /Financial ledger: active/);
+  assert.match(result.ledger, /Automatic invoice postings/);
+  assert.match(result.ledger, /Invoice payment/);
+  assert.doesNotMatch(result.ledger, /SECRET-123|Private Client|data-action="ledger-activate"/);
+  assert.doesNotMatch(result.cashbook, /SECRET-123|Private Client/);
+});
+
 test('Drive merges keep the newest cashbook revision and propagate deletions', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -193,6 +340,25 @@ test('overpayments and payments received before invoicing are shown as customer 
       balanced:later.assets === later.liabilities + later.equity});
   })()`, context));
   assert.deepEqual(result, { earlyReceivable: 0, earlyLiability: 15000, laterReceivable: 0, laterLiability: 5000, balanced: true });
+});
+
+test('customer advances are classified once despite subsequent invoice and manual postings', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const data = hydrateState(makeDefaultState());
+    const invoice = (id, amount, paid) => ({id,number:id,snapshot:{issueDate:'2026-03-01',companyDetails:{currency:'INR'},
+      presentationPackageId:'silver',discountPercent:0,taxRate:0,
+      items:[{type:'item',quantity:1,sft:1,pricingBasis:'piece',rates:{silver:amount}}]},
+      payments:[{date:'2026-03-02',amount:paid}]});
+    data.invoices = [invoice('overpaid', 100, 150), invoice('unpaid', 100, 20)];
+    data.ledgerJournals = normalizeLedgerJournals([{id:'j',date:'2026-03-03',currency:'INR',description:'Expense',cashFlow:'operating',
+      at:'',actor:'',actorEmail:'',lines:[{accountId:'materials',amountCents:1000},{accountId:'cash',amountCents:-1000}]}], []);
+    const report = ledgerStatements(data,'INR','2026-03-01','2026-03-31');
+    return JSON.stringify({receivable:report.balances.get('receivable'), advances:-report.balances.get('customer-advances'),
+      cash:report.balances.get('cash'), receipts:report.cashFlow.operating.receipts,
+      balanced:report.assets === report.liabilities + report.equity});
+  })()`, context));
+  assert.deepEqual(result, {receivable:8000, advances:5000, cash:16000, receipts:17000, balanced:true});
 });
 
 test('opening cash journal is not misclassified as period cash flow', () => {

@@ -42,7 +42,6 @@ test('Settings navigation shows one section and preserves master-data editing in
   for (const [page, content] of [
     ['accounts', /id="ledgerAccountForm"/],
     ['vendors', /data-ledger-vendor-form/],
-    ['employees', /data-action="hr-employee-new"/],
     ['library', /data-action="add-catalog-item"/]
   ]) {
     vm.runInContext(`handleAction({dataset:{action:'settings-section',settingsPage:${JSON.stringify(page)}}})`, context);
@@ -59,6 +58,262 @@ test('Settings navigation shows one section and preserves master-data editing in
   assert.equal(vm.runInContext('settingsPage', context), 'drive');
 });
 
+test('added lead stages survive reload and appear in the pipeline, filters and dashboard', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.name = form.name; }
+    get(key) { return key === 'stageName' ? this.name : ''; }
+  };
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    addLeadStageFromForm({ name: 'Site <visit>' });
+    const stage = state.settings.leadPipelineStages[0];
+    state.leads[0].status = stage.id;
+    state = hydrateState(JSON.parse(JSON.stringify(state)));
+    leadStatusFilter = stage.id;
+    editingLeadId = state.leads[0].id;
+  `, context);
+
+  assert.equal(vm.runInContext('filterLeads().length', context), 1);
+  assert.equal(vm.runInContext('state.leads[0].status === stage.id', context), true);
+  const leads = vm.runInContext('renderLeads()', context);
+  assert.match(leads, /Site &lt;visit&gt;/);
+  assert.doesNotMatch(leads, /Site <visit>/);
+  assert.doesNotMatch(leads, /undefined \d+%/);
+  assert.match(vm.runInContext('renderDashboard()', context), /Site &lt;visit&gt;/);
+  assert.match(vm.runInContext('renderSettings()', context), /Lead pipeline stages/);
+  assert.equal(vm.runInContext('leadStages().slice(-2).map((entry) => entry[0]).join(",")', context), 'converted,lost');
+  vm.runInContext(`
+    globalThis.Blob = class Blob { constructor(parts) { window.exportedWorkbook = parts.join(''); } };
+    globalThis.URL = { createObjectURL: () => 'blob:test', revokeObjectURL() {} };
+    document.createElement = () => ({ click() {}, remove() {} });
+    document.body = { append() {} };
+    exportLeadsToExcel();
+  `, context);
+  assert.match(vm.runInContext('window.exportedWorkbook', context), /Site &lt;visit&gt;/);
+});
+
+test('a lead can be saved in an added stage and then converted normally', () => {
+  const context = appContext();
+  context.HTMLFormElement = class {
+    constructor() { this.elements = { namedItem: () => null }; }
+    reportValidity() { return true; }
+  };
+  context.FormData = class {
+    get(key) {
+      return { name: 'Test Lead', phone: '1234567890', status: 'lead-stage-visit-1' }[key] || '';
+    }
+  };
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.settings.leadPipelineStages = [{ id: 'lead-stage-visit-1', name: 'Site visit' }];
+    editingLeadId = 'new';
+    const form = new HTMLFormElement();
+    document.getElementById = () => form;
+    validateDateFields = () => true;
+    saveLeadFromForm();
+    const savedStatus = state.leads[0].status;
+    convertLead(state.leads[0].id);
+  `, context);
+  assert.equal(vm.runInContext('savedStatus', context), 'lead-stage-visit-1');
+  assert.equal(vm.runInContext('state.leads[0].status', context), 'converted');
+  assert.ok(vm.runInContext('state.leads[0].convertedAt', context));
+});
+
+test('adding lead stages rejects duplicate names and rolls back an unsuccessful local save', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.name = form.name; }
+    get() { return this.name; }
+  };
+  vm.runInContext(`
+    addLeadStageFromForm({ name: ' converted ' });
+    addLeadStageFromForm({ name: 'Site Visit' });
+    addLeadStageFromForm({ name: ' site visit ' });
+  `, context);
+  assert.equal(vm.runInContext('state.settings.leadPipelineStages.length', context), 1);
+  assert.match(vm.runInContext('lastMessage', context), /already exists/);
+  vm.runInContext(`
+    const previousUpdatedAt = state.settings.updatedAt;
+    saveState = () => false;
+    addLeadStageFromForm({ name: 'Follow up' });
+  `, context);
+  assert.equal(vm.runInContext('state.settings.leadPipelineStages.length', context), 1);
+  assert.equal(vm.runInContext('state.settings.updatedAt === previousUpdatedAt', context), true);
+});
+
+test('deleting custom and standard stages moves only their leads to New', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.settings.leadPipelineStages = [{ id: 'lead-stage-visit-1', name: 'Site visit' }];
+    state.leads[0].status = 'lead-stage-visit-1';
+    state.leads[1].status = 'contacted';
+    state.leads[2].status = 'converted';
+    const updatedAt = state.leads[0].updatedAt;
+    leadStatusFilter = 'lead-stage-visit-1';
+    removeLeadStage('lead-stage-visit-1');
+    removeLeadStage('contacted');
+    const reloaded = hydrateState(JSON.parse(JSON.stringify(state)));
+  `, context);
+
+  assert.equal(vm.runInContext('state.leads[0].status', context), 'new');
+  assert.equal(vm.runInContext('state.leads[1].status', context), 'new');
+  assert.equal(vm.runInContext('state.leads[2].status', context), 'converted');
+  assert.equal(vm.runInContext('state.leads[0].updatedAt === updatedAt', context), true);
+  assert.equal(vm.runInContext('leadStatusFilter', context), '');
+  assert.equal(vm.runInContext('leadStages(reloaded.settings).some(([id]) => id === "contacted" || id === "lead-stage-visit-1")', context), false);
+  assert.equal(vm.runInContext('reloaded.leads[0].status', context), 'new');
+  const html = vm.runInContext('renderSettings()', context);
+  for (const id of ['new', 'converted', 'lost']) assert.doesNotMatch(html, new RegExp(`data-lead-stage-id="${id}"`));
+  assert.match(html, /data-lead-stage-id="qualified"/);
+});
+
+test('stage deletion protects required stages, respects cancellation and rolls back failed local saves', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.leads[0].status = 'qualified';
+    const before = JSON.stringify(state);
+    removeLeadStage('new');
+    removeLeadStage('converted');
+    removeLeadStage('lost');
+    window.confirm = () => false;
+    removeLeadStage('qualified');
+  `, context);
+  assert.equal(vm.runInContext('JSON.stringify(state) === before', context), true);
+  vm.runInContext(`
+    window.confirm = () => true;
+    saveState = () => false;
+    removeLeadStage('qualified');
+  `, context);
+  assert.equal(vm.runInContext('JSON.stringify(state) === before', context), true);
+});
+
+test('stage deletion requires settings permission even when invoked directly from the UI', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => false;
+    handleAction({ dataset: { action: 'remove-lead-stage', leadStageId: 'contacted' } });
+  `, context);
+  assert.equal(vm.runInContext('state.settings.deletedLeadPipelineStageIds.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /does not have permission/);
+});
+
+test('deleted stages remain deleted when stale Drive data merges and preserve newer lead details', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.settings.leadPipelineStages = [{ id: 'lead-stage-visit-1', name: 'Site visit' }];
+    state.leads[0].status = 'lead-stage-visit-1';
+    const remote = hydrateState(JSON.parse(JSON.stringify(state)));
+    remote.leads[0].notes = 'Newer remote details';
+    remote.leads[0].updatedAt = '9999-01-01';
+    removeLeadStage('lead-stage-visit-1');
+    const forward = hydrateState(mergeDriveData(state, remote));
+    const reverse = hydrateState(mergeDriveData(remote, state));
+    driveHistoryReady = true;
+    driveAccessToken = 'token';
+    driveAccessTokenExpiresAt = Date.now() + 100000;
+    let uploaded;
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => remote;
+    uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
+    clearSyncedInvoiceRecovery = () => {};
+  `, context);
+
+  for (const copy of ['forward', 'reverse']) {
+    assert.equal(vm.runInContext(`${copy}.leads.find((lead) => lead.id === remote.leads[0].id).status`, context), 'new');
+    assert.equal(vm.runInContext(`${copy}.leads.find((lead) => lead.id === remote.leads[0].id).notes`, context), 'Newer remote details');
+    assert.equal(vm.runInContext(`leadStages(${copy}.settings).some(([id]) => id === 'lead-stage-visit-1')`, context), false);
+  }
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(vm.runInContext('uploaded.leads.find((lead) => lead.id === remote.leads[0].id).status', context), 'new');
+  assert.equal(vm.runInContext('uploaded.leads.find((lead) => lead.id === remote.leads[0].id).notes', context), 'Newer remote details');
+  assert.equal(vm.runInContext('hydrateState(uploaded).settings.deletedLeadPipelineStageIds.includes("lead-stage-visit-1")', context), true);
+});
+
+test('a remote stage deletion updates the active session after a Drive save', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.leads[0].status = 'qualified';
+    const remote = hydrateState(JSON.parse(JSON.stringify(state)));
+    remote.settings.deletedLeadPipelineStageIds = ['qualified'];
+    leadStatusFilter = 'qualified';
+    driveHistoryReady = true;
+    driveAccessToken = 'token';
+    driveAccessTokenExpiresAt = Date.now() + 100000;
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => hydrateState(remote);
+    uploadDriveFile = async () => {};
+    clearSyncedInvoiceRecovery = () => {};
+  `, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(vm.runInContext('state.leads[0].status', context), 'new');
+  assert.equal(vm.runInContext('leadStatusFilter', context), '');
+  assert.equal(vm.runInContext('leadStages().some(([id]) => id === "qualified")', context), false);
+});
+
+test('a deleted stage name can be added again without restoring its old leads', () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.name = form.name; } get() { return this.name; } };
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.leads[0].status = 'contacted';
+    const stale = hydrateState(JSON.parse(JSON.stringify(state)));
+    removeLeadStage('contacted');
+    addLeadStageFromForm({ name: 'Contacted' });
+    const merged = hydrateState(mergeDriveData(state, stale));
+  `, context);
+  assert.equal(vm.runInContext('leadStages(merged.settings).filter(([, label]) => label === "Contacted").length', context), 1);
+  assert.equal(vm.runInContext('merged.leads.find((lead) => lead.id === stale.leads[0].id).status', context), 'new');
+});
+
+test('Drive saves merge independently added pipeline stages without resetting lead statuses', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.settings.leadPipelineStages = [{ id: 'lead-stage-local-1', name: 'Local stage' }];
+    state.leads[0].status = 'lead-stage-local-1';
+    const remote = hydrateState(JSON.parse(JSON.stringify(state)));
+    remote.settings.leadPipelineStages = [{ id: 'lead-stage-remote-2', name: 'Remote stage' }];
+    remote.leads[0].status = 'lead-stage-remote-2';
+    remote.leads[0].updatedAt = '9999-01-01';
+    driveHistoryReady = true;
+    driveAccessToken = 'token';
+    driveAccessTokenExpiresAt = Date.now() + 100000;
+    let uploaded;
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => remote;
+    uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
+    clearSyncedInvoiceRecovery = () => {};
+  `, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(vm.runInContext('uploaded.settings.leadPipelineStages.length', context), 2);
+  assert.equal(vm.runInContext('state.settings.leadPipelineStages.length', context), 2);
+  assert.equal(vm.runInContext('hydrateState(uploaded).leads[0].status', context), 'lead-stage-remote-2');
+  assert.throws(() => vm.runInContext(`
+    const invalid = JSON.parse(JSON.stringify(uploaded));
+    invalid.settings.leadPipelineStages = [];
+    hydrateState(invalid);
+  `, context), /missing pipeline stage/);
+});
+
+test('conflicting concurrent lead stage names are surfaced rather than silently discarded', () => {
+  const context = appContext();
+  assert.throws(() => vm.runInContext(`
+    mergeLeadPipelineStages(
+      [{ id: 'lead-stage-one-1', name: 'Site visit' }],
+      [{ id: 'lead-stage-two-2', name: 'site visit' }]
+    );
+  `, context), /duplicate IDs or names/);
+});
+
 test('sample history has linked fictional records, versions and coherent balances while preserving settings', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -67,6 +322,9 @@ test('sample history has linked fictional records, versions and coherent balance
     base.nextInvoiceSequence = 31;
     base.settings.companyName = 'Kept company';
     base.settings.items.push({ id: 'custom-item', name: 'Kept item', rates: { silver: 37 } });
+    base.hrEvents = normalizeHrEvents([{id:'legacy-employee',kind:'employee',key:'employee-1',previousId:'',
+      at:'',actor:'',actorEmail:'',data:{name:'Legacy Employee',phone:'1234567890',code:'E01',
+        designation:'',grossPaise:1000,active:true,autoDeduct:false}}]);
     base.quotes.push({ id: 'old' });
     const sample = makeSampleHistory(base);
     state = sample;
@@ -79,6 +337,7 @@ test('sample history has linked fictional records, versions and coherent balance
       versions: sample.invoices.filter((invoice) => invoice.versions.length > 1).length,
       payments: sample.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0) && sample.invoices.some((invoice) => invoicePaymentTotals(invoice).due === 0),
       accountingEntries: sample.accountingEntries.length,
+      legacyHrRecords: sample.hrEvents.length,
       company: sample.settings.companyName, library: sample.settings.items.some((item) => item.id === 'custom-item' && item.rates.silver === 37), sequence: sample.nextSequence,
       invoiceSequence: sample.nextInvoiceSequence, old: sample.quotes.some((quote) => quote.id === 'old')
     });
@@ -88,6 +347,7 @@ test('sample history has linked fictional records, versions and coherent balance
   assert.equal(result.validPhones, true);
   assert.ok(result.linked && result.projectsLinked && result.payments);
   assert.equal(result.accountingEntries, 0);
+  assert.equal(result.legacyHrRecords, 1);
   assert.equal(result.versions, 3);
   assert.equal(result.company, 'Kept company');
   assert.equal(result.library, true);
@@ -256,7 +516,7 @@ test('dashboard workflow explains invoice-linked and independent projects and re
   const dashboard = vm.runInContext('dashboard', context);
   const workflow = dashboard.match(/<section class="workflow-panel"[\s\S]*?<\/section>/)[0];
   assert.match(workflow, /Quotation[\s\S]*Invoice &amp; payments[\s\S]*Project/);
-  assert.match(workflow, /choose Create project to link its current total and payments/);
+  assert.match(workflow, /Creating an invoice also creates a Planning project linked to its current total and payments/);
   assert.match(workflow, /data-nav="quotes"/);
   assert.doesNotMatch(workflow, /data-nav="invoices"/);
   assert.match(workflow, /data-nav="projects"/);
@@ -276,6 +536,8 @@ test('invoice project creation prefills customer details and keeps payments on t
   assert.match(html, /Linked to invoice DEMO-INV-01/);
   assert.match(html, /value="Sample Project 01"/);
   assert.match(html, /value="Sample Customer 01"/);
+  assert.match(html, /Project name \(from invoice\)[\s\S]*?value="Sample Project 01" readonly/);
+  assert.match(html, /Client name \(from invoice\)[\s\S]*?value="Sample Customer 01" readonly/);
   assert.match(html, /value="Sample address 01"/);
   assert.match(html, /Payments are recorded on the linked invoice/);
   assert.doesNotMatch(html, /data-action="add-project-payment"/);
@@ -297,6 +559,7 @@ test('invoice project creation prefills customer details and keeps payments on t
     const project = state.projects.find((item) => item.sourceInvoiceId === invoice.id);
   `, context);
   assert.equal(vm.runInContext('project.sourceInvoiceId === invoice.id', context), true);
+  assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName && project.clientName === invoice.snapshot.clientName', context), true);
   assert.equal(vm.runInContext('project.payments.length', context), 0);
   assert.equal(vm.runInContext('project.budget', context), 0);
   assert.equal(vm.runInContext('projectFinancials(project).received', context), vm.runInContext('invoicePaymentTotals(invoice).received', context));
@@ -309,6 +572,177 @@ test('invoice project creation prefills customer details and keeps payments on t
   assert.equal(vm.runInContext('filterProjects()[0].id === project.id', context), true);
   vm.runInContext(`handleAction({ dataset: { action: 'create-project-from-invoice', invoiceId: invoice.id } });`, context);
   assert.match(vm.runInContext('lastMessage', context), /already has a linked project/);
+});
+
+test('creating an invoice also creates one linked Planning project with copied details', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id);
+    const invoice = state.invoices[0];
+    const project = state.projects[0];
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 1);
+  assert.equal(vm.runInContext('state.projects.length', context), 1);
+  assert.equal(vm.runInContext('project.sourceInvoiceId === invoice.id', context), true);
+  assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName', context), true);
+  assert.equal(vm.runInContext('project.clientName === invoice.snapshot.clientName', context), true);
+  assert.equal(vm.runInContext('project.status', context), 'planning');
+  assert.equal(vm.runInContext('projectFinancials(project).invoice.id === invoice.id', context), true);
+  vm.runInContext('createInvoiceFromQuote(source.id)', context);
+  assert.equal(vm.runInContext('state.projects.length', context), 1);
+});
+
+test('failed local saving rolls back both the new invoice and its project', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    const originalQuote = JSON.stringify(source);
+    const sequence = state.nextInvoiceSequence;
+    const activity = JSON.stringify(state.activityLog);
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    saveState = () => false;
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.equal(vm.runInContext('state.projects.length', context), 0);
+  assert.equal(vm.runInContext('state.nextInvoiceSequence === sequence', context), true);
+  assert.equal(vm.runInContext('JSON.stringify(source) === originalQuote', context), true);
+  assert.equal(vm.runInContext('JSON.stringify(state.activityLog) === activity', context), true);
+});
+
+test('automatic projects preserve existing links and do not resurrect deleted linked projects', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.invoices = state.invoices.slice(0, 3);
+    state.projects = [state.projects[0]];
+    state.projects[0].sourceInvoiceId = state.invoices[0].id;
+    const first = state.projects[0];
+    const stale = hydrateState(JSON.parse(JSON.stringify(state)));
+    const created = createMissingInvoiceProjects(state);
+    const second = state.projects.find((project) => project.sourceInvoiceId === state.invoices[1].id);
+    removeProject(first.id);
+    const reloaded = hydrateState(JSON.parse(JSON.stringify(state)));
+    const merged = mergeDriveData(reloaded, stale);
+  `, context);
+  assert.equal(vm.runInContext('created', context), 2);
+  assert.equal(vm.runInContext('second.status', context), 'planning');
+  assert.equal(vm.runInContext('createMissingInvoiceProjects(reloaded)', context), 0);
+  assert.equal(vm.runInContext('reloaded.projects.some((project) => project.sourceInvoiceId === reloaded.invoices[0].id)', context), false);
+  assert.equal(vm.runInContext('reloaded.deletedProjectIds.includes(invoiceProjectId(reloaded.invoices[0].id))', context), true);
+  assert.equal(vm.runInContext('createMissingInvoiceProjects(merged)', context), 0);
+  assert.equal(vm.runInContext('merged.projects.some((project) => project.sourceInvoiceId === merged.invoices[0].id)', context), false);
+});
+
+test('connection uploads missing invoice projects only for an authorized user', async () => {
+  for (const role of ['sales', 'viewer']) {
+    const context = appContext();
+    vm.runInContext(`
+      state = makeDefaultState();
+      const remote = makeSampleHistory(makeDefaultState());
+      remote.invoices = remote.invoices.slice(0, 2);
+      remote.projects = [];
+      remote.settings.roleAssignments = [{ email: 'user@example.test', role: '${role}' }];
+      let uploaded;
+      getDriveAccessToken = async () => 'token';
+      driveApiRequest = async () => ({ email: 'user@example.test' });
+      findOrCreateDriveFolder = async () => ({ id: 'folder' });
+      findDriveFile = async () => ({ id: 'backup' });
+      loadDriveBackup = async () => remote;
+      uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
+      clearSyncedInvoiceRecovery = () => {};
+    `, context);
+    await vm.runInContext('syncDrive()', context);
+    assert.equal(vm.runInContext('uploaded.projects.length', context), role === 'sales' ? 2 : 0);
+    assert.equal(vm.runInContext('state.projects.length', context), role === 'sales' ? 2 : 0);
+    assert.equal(vm.runInContext('uploaded.projects.every((project) => project.status === "planning")', context), true);
+  }
+});
+
+test('project ID conflicts do not block Drive connection or change the existing project', async () => {
+  for (const existingLink of ['', 'other-invoice']) {
+    const context = appContext();
+    vm.runInContext(`
+      state = makeDefaultState();
+      let remote = makeSampleHistory(makeDefaultState());
+      remote.invoices = remote.invoices.slice(0, 2);
+      remote.projects = [createInvoiceProject(remote.invoices[0], remote)];
+      remote.projects[0].sourceInvoiceId = ${JSON.stringify(existingLink)};
+      remote.projects[0].name = 'Existing <project>';
+      remote.projects[0].notes = 'Keep these project details';
+      remote.projects[0].payments = [{ id: 'payment-1', amount: 100, date: '2026-01-01', mode: 'Cash' }];
+      remote = hydrateState(remote);
+      const originalProject = remote.projects[0];
+      let uploaded;
+      getDriveAccessToken = async () => 'token';
+      driveApiRequest = async () => ({ email: 'admin@example.test' });
+      findOrCreateDriveFolder = async () => ({ id: 'folder' });
+      findDriveFile = async () => ({ id: 'backup' });
+      loadDriveBackup = async () => remote;
+      uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
+      clearSyncedInvoiceRecovery = () => {};
+    `, context);
+
+    await vm.runInContext('syncDrive()', context);
+    assert.equal(vm.runInContext('driveHistoryReady', context), true);
+    assert.equal(vm.runInContext('JSON.stringify(uploaded.projects.find((project) => project.id === originalProject.id))', context),
+      vm.runInContext('JSON.stringify(originalProject)', context));
+    assert.equal(vm.runInContext('uploaded.projects.filter((project) => project.sourceInvoiceId === remote.invoices[0].id).length', context), 0);
+    assert.equal(vm.runInContext('uploaded.projects.filter((project) => project.sourceInvoiceId === remote.invoices[1].id).length', context), 1);
+    assert.match(vm.runInContext('lastMessage', context), /need review in Projects/);
+    assert.match(vm.runInContext('renderProjects()', context), /Invoice DEMO-INV-\d+: Existing &lt;project&gt;/);
+    assert.doesNotMatch(vm.runInContext('renderProjects()', context), /Existing <project>/);
+    await vm.runInContext('syncDrive()', context);
+    assert.equal(vm.runInContext('uploaded.projects.length', context), 2);
+  }
+});
+
+test('removing a manually linked project does not tombstone an occupied automatic project ID', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.invoices = state.invoices.slice(0, 1);
+    const invoice = state.invoices[0];
+    const existing = createInvoiceProject(invoice, state);
+    existing.sourceInvoiceId = '';
+    const linked = { ...createInvoiceProject(invoice, state), id: 'manual-project' };
+    state.projects = [existing, linked];
+    const otherCopy = hydrateState(JSON.parse(JSON.stringify(state)));
+    removeProject(linked.id);
+    const merged = mergeDriveData(state, otherCopy);
+  `, context);
+
+  assert.equal(vm.runInContext('state.deletedProjectIds.includes(existing.id)', context), false);
+  assert.equal(vm.runInContext('merged.projects.some((project) => project.id === existing.id)', context), true);
+  assert.equal(vm.runInContext('merged.projects.some((project) => project.id === linked.id)', context), false);
+});
+
+test('a failed connection upload does not commit backfilled projects to local state', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    const remote = makeSampleHistory(makeDefaultState());
+    remote.projects = [];
+    getDriveAccessToken = async () => 'token';
+    driveApiRequest = async () => ({ email: 'admin@example.test' });
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => remote;
+    uploadDriveFile = async () => { throw new Error('upload failed'); };
+  `, context);
+  await vm.runInContext('syncDrive()', context);
+  assert.equal(vm.runInContext('state.projects.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /upload failed/);
 });
 
 test('linked project financials follow current invoice changes and reports separate currencies', () => {
@@ -495,6 +929,96 @@ test('replacement waits for queued saves and reports an unverified upload as unc
   assert.match(vm.runInContext('lastMessage', context), /Drive may have changed/);
 });
 
+function resetWorkspaceContext() {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(hydrateState(makeDefaultState())));
+    state.sampleData = false;
+    state.settings.companyName = 'Kept company';
+    state.settings.quotationTemplate.style = 'modern';
+    state.settings.quotationTemplate.updatedAt = '2026-01-01';
+    state.settings.items.push({id:'custom',name:'Kept item',description:'',unit:'sft',
+      rates:{silver:1,gold:2,platinum:3},updatedAt:''});
+    state.ledgerEnabled = true;
+    state.hrEvents = normalizeHrEvents([{id:'employee-revision',kind:'employee',key:'employee',previousId:'',
+      at:'',actor:'',actorEmail:'',data:{name:'Example',phone:'1234567890',code:'E01',designation:'',grossPaise:1000,active:true,autoDeduct:false}}]);
+    driveAccountEmail = 'admin@example.test';
+    driveHistoryReady = true;
+    let remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    let oldData = hydrateState(JSON.parse(JSON.stringify(state)));
+    let uploaded = 0;
+    let verify = true;
+    const savedLocal = {};
+    localStorage.setItem = (key, value) => { savedLocal[key] = value; };
+    storedQuoteEdits = {old:{account:'admin@example.test'}, other:{account:'other@example.test'}};
+    invoiceEditRecovery = {old:{account:'admin@example.test'}, other:{account:'other@example.test'}};
+    getDriveAccessToken = async () => 'token';
+    findOrCreateDriveFolder = async () => ({id:'folder'});
+    findDriveFile = async () => ({id:'backup'});
+    loadDriveBackup = async () => hydrateState(JSON.parse(JSON.stringify(remoteData)));
+    uploadDriveFile = async (token, folder, name, contents) => {
+      uploaded++;
+      if (verify) remoteData = JSON.parse(contents);
+    };
+  `, context);
+  return context;
+}
+
+test('empty workspace reset verifies Drive and preserves configuration and library', async () => {
+  const context = resetWorkspaceContext();
+  await vm.runInContext('clearWorkspaceHistory()', context);
+  const result = JSON.parse(vm.runInContext(`JSON.stringify({
+    state, remoteData, uploaded, storedQuoteEdits, invoiceEditRecovery, lastMessage,
+    savedQuotes:JSON.parse(savedLocal[QUOTE_DRAFTS_KEY]),
+    savedInvoices:JSON.parse(savedLocal[INVOICE_DRAFTS_KEY])
+  })`, context));
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(result.state, result.remoteData);
+  for (const key of ['quotes','invoices','customers','leads','projects','accountingEntries',
+    'ledgerAccounts','ledgerJournals','ledgerVendors','hrEvents','activityLog']) {
+    assert.deepEqual(result.state[key], [], key);
+  }
+  assert.equal(result.state.ledgerEnabled, false);
+  assert.equal(result.state.sampleData, false);
+  assert.match(result.state.workspaceResetId, /^reset-/);
+  assert.equal(result.state.settings.companyName, 'Kept company');
+  assert.equal(result.state.settings.quotationTemplate.style, 'modern');
+  assert.ok(result.state.settings.items.some((item) => item.id === 'custom'));
+  assert.equal(result.state.nextSequence, vm.runInContext('oldData.nextSequence', context));
+  assert.equal(result.state.nextInvoiceSequence, vm.runInContext('oldData.nextInvoiceSequence', context));
+  assert.deepEqual(Object.keys(result.storedQuoteEdits), ['other']);
+  assert.deepEqual(Object.keys(result.invoiceEditRecovery), ['other']);
+  assert.deepEqual(result.savedQuotes, result.storedQuoteEdits);
+  assert.deepEqual(result.savedInvoices, result.invoiceEditRecovery);
+  assert.match(result.lastMessage, /cleared and verified/);
+  assert.throws(() => vm.runInContext('mergeDriveData(oldData, state)', context), /workspace was reset/);
+  assert.throws(() => vm.runInContext('mergeDriveData(state, oldData)', context), /workspace was reset/);
+  assert.equal(vm.runInContext('mergeDriveData(hydrateState(makeDefaultState()), state).workspaceResetId === state.workspaceResetId', context), true);
+  assert.equal(vm.runInContext('mergeDriveData(state, hydrateState(JSON.parse(JSON.stringify(state)))).customers.length', context), 0);
+});
+
+test('reset cancellation, changed permissions, and failed verification do not report success', async () => {
+  const cancelled = resetWorkspaceContext();
+  vm.runInContext('window.confirm = () => false', cancelled);
+  await vm.runInContext('clearWorkspaceHistory()', cancelled);
+  assert.equal(vm.runInContext('uploaded', cancelled), 0);
+  assert.ok(vm.runInContext('state.customers.length', cancelled) > 0);
+
+  const denied = resetWorkspaceContext();
+  vm.runInContext("remoteData.settings.roleAssignments = [{email:'admin@example.test',role:'accountant'}]", denied);
+  await vm.runInContext('clearWorkspaceHistory()', denied);
+  assert.equal(vm.runInContext('uploaded', denied), 0);
+  assert.match(vm.runInContext('lastMessage', denied), /Admin permission changed/);
+
+  const failed = resetWorkspaceContext();
+  vm.runInContext('verify = false', failed);
+  await vm.runInContext('clearWorkspaceHistory()', failed);
+  assert.equal(vm.runInContext('uploaded', failed), 1);
+  assert.ok(vm.runInContext('state.customers.length', failed) > 0);
+  assert.equal(vm.runInContext('driveHistoryReady', failed), false);
+  assert.match(vm.runInContext('lastMessage', failed), /not confirmed.*Drive may have changed/);
+});
+
 function bulkDeleteContext() {
   const context = appContext();
   vm.runInContext(`
@@ -516,6 +1040,78 @@ function bulkDeleteContext() {
   `, context);
   return context;
 }
+
+test('invoice payment deletion is verified and updates invoice and linked project balances', async () => {
+  const context = bulkDeleteContext();
+  vm.runInContext(`
+    var invoice = state.invoices.find((entry) => entry.payments.length);
+    var invoiceId = invoice.id;
+    state.projects[0].sourceInvoiceId = invoiceId;
+    remoteData.projects[0].sourceInvoiceId = invoiceId;
+    var payment = invoice.payments[0];
+    var paymentId = payment.id;
+    var before = invoicePaymentTotals(invoice);
+    state.ledgerEnabled = true;
+    remoteData.ledgerEnabled = true;
+    var beforeJournals = ledgerInvoiceJournals([invoice], invoice.snapshot.companyDetails.currency).length;
+    state.currentInvoiceId = invoiceId;
+  `, context);
+  assert.match(vm.runInContext('renderInvoicePayments(invoice)', context), /data-action="delete-invoice-payment"/);
+  await vm.runInContext('deleteInvoicePayment(invoiceId, paymentId)', context);
+  assert.equal(vm.runInContext('uploads', context), 1);
+  assert.equal(vm.runInContext('state.invoices.find((entry) => entry.id === invoiceId).payments.some((entry) => entry.id === paymentId)', context), false);
+  assert.equal(vm.runInContext('remoteData.invoices.find((entry) => entry.id === invoiceId).deletedPayments[0].id', context), vm.runInContext('paymentId', context));
+  assert.equal(vm.runInContext('invoicePaymentTotals(state.invoices.find((entry) => entry.id === invoiceId)).received', context), vm.runInContext('before.received - payment.amount', context));
+  assert.equal(vm.runInContext('projectFinancials(state.projects.find((entry) => entry.sourceInvoiceId === invoiceId)).received', context), vm.runInContext('before.received - payment.amount', context));
+  assert.equal(vm.runInContext('ledgerInvoiceJournals([state.invoices.find((entry) => entry.id === invoiceId)], invoice.snapshot.companyDetails.currency).length', context), vm.runInContext('beforeJournals - 1', context));
+  assert.match(vm.runInContext('confirmations[0]', context), /restates financial reports/);
+  assert.match(vm.runInContext('lastMessage', context), /deleted.*verified/);
+  assert.equal(vm.runInContext("state.activityLog.some((entry) => entry.action === 'deleted' && entry.label.includes(paymentId))", context), true);
+});
+
+test('deleted payments survive hydration and stale merges, but conflicting edits are rejected', () => {
+  const context = bulkDeleteContext();
+  vm.runInContext(`
+    var old = hydrateState(JSON.parse(JSON.stringify(state)));
+    var deleted = hydrateState(JSON.parse(JSON.stringify(state)));
+    var invoiceId = deleted.invoices.find((entry) => entry.payments.length).id;
+    var invoice = deleted.invoices.find((entry) => entry.id === invoiceId);
+    var payment = invoice.payments.shift();
+    invoice.deletedPayments.push(payment);
+    invoice.updatedAt = '2026-01-01';
+    old.invoices.find((entry) => entry.id === invoiceId).updatedAt = '9999-01-01';
+    var restored = hydrateState(deleted);
+  `, context);
+  for (const expression of ['mergeDriveData(old, restored)', 'mergeDriveData(restored, old)']) {
+    assert.equal(vm.runInContext(`${expression}.invoices.find((entry) => entry.id === invoiceId).payments.some((entry) => entry.id === payment.id)`, context), false);
+    assert.equal(vm.runInContext(`${expression}.invoices.find((entry) => entry.id === invoiceId).deletedPayments[0].id`, context), vm.runInContext('payment.id', context));
+  }
+  vm.runInContext("old.invoices.find((entry) => entry.id === invoiceId).payments.find((entry) => entry.id === payment.id).date = '2030-01-01'", context);
+  assert.throws(() => vm.runInContext('mergeDriveData(old, restored)', context), /deleted payment.*changed elsewhere/);
+});
+
+test('payment deletion rejects cancellation, missing permissions, stale data and uncertain uploads', async () => {
+  for (const scenario of ['cancel', 'permission', 'stale', 'unverified']) {
+    const context = bulkDeleteContext();
+    vm.runInContext(`
+      var invoice = state.invoices.find((entry) => entry.payments.length);
+      var invoiceId = invoice.id;
+      var paymentId = invoice.payments[0].id;
+    `, context);
+    if (scenario === 'cancel') vm.runInContext('window.confirm = () => false', context);
+    if (scenario === 'permission') vm.runInContext("state.settings.roleAssignments = [{ email: driveAccountEmail, role: 'viewer' }]", context);
+    if (scenario === 'stale') vm.runInContext("remoteData.invoices.find((entry) => entry.id === invoiceId).payments[0].date = '2030-01-01'", context);
+    if (scenario === 'unverified') vm.runInContext(`
+      var originalLoad = loadDriveBackup, loads = 0;
+      loadDriveBackup = async (...args) => { if (++loads === 2) throw new Error('verification failed'); return originalLoad(...args); };
+    `, context);
+    await vm.runInContext('deleteInvoicePayment(invoiceId, paymentId)', context);
+    assert.equal(vm.runInContext('state.invoices.find((entry) => entry.id === invoiceId).payments.some((entry) => entry.id === paymentId)', context), true, scenario);
+    assert.equal(vm.runInContext('uploads', context), scenario === 'unverified' ? 1 : 0, scenario);
+    if (scenario === 'unverified') assert.match(vm.runInContext('lastMessage', context), /Drive may have changed/);
+    if (scenario === 'stale') assert.match(vm.runInContext('lastMessage', context), /No deletion was uploaded/);
+  }
+});
 
 test('bulk invoice deletion warns about histories and verifies a durable tombstone', async () => {
   const context = bulkDeleteContext();

@@ -439,6 +439,7 @@ async function authorizeGoogleDrive(clientId, clientSecret) {
     }
 
     const authorizationError = callbackUrl.searchParams.get('error');
+    const authorizationErrorDescription = callbackUrl.searchParams.get('error_description');
     const code = callbackUrl.searchParams.get('code');
     if (authorizationError || !code) {
       response.writeHead(400, {
@@ -446,7 +447,7 @@ async function authorizeGoogleDrive(clientId, clientSecret) {
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'"
       });
       response.end('<!doctype html><title>Google Drive authorization</title><p>Authorization was not completed. Return to Quote Studio and try again.</p>');
-      finish(new Error(`Google authorization failed: ${authorizationError || 'no authorization code was returned'}`));
+      finish(new Error(`Google authorization failed: ${authorizationErrorDescription || authorizationError || 'no authorization code was returned'}`));
       return;
     }
 
@@ -603,9 +604,13 @@ ipcMain.handle('quote-studio:save-drive-client-id', async (event, clientId) => {
   return true;
 });
 
-ipcMain.handle('quote-studio:export-pdf', async (event, details) => {
+ipcMain.handle('quote-studio:export-pdf', async (event, details, pdfData) => {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
     throw new Error('PDF export is only available from the Quote Studio window.');
+  }
+  if (!(pdfData instanceof ArrayBuffer) || pdfData.byteLength < 8
+    || Buffer.from(pdfData, 0, 5).toString('ascii') !== '%PDF-') {
+    throw new Error('The rendered PDF is invalid. Try exporting again.');
   }
 
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
@@ -620,13 +625,7 @@ ipcMain.handle('quote-studio:export-pdf', async (event, details) => {
   });
   if (canceled || !filePath) return { canceled: true };
 
-  const pdf = await mainWindow.webContents.printToPDF({
-    pageSize: 'A4',
-    printBackground: true,
-    preferCSSPageSize: true,
-    margins: { top: 0, bottom: 0, left: 0, right: 0 }
-  });
-  await fs.promises.writeFile(filePath, pdf);
+  await fs.promises.writeFile(filePath, Buffer.from(pdfData));
 
   try {
     await createPdfPreview(filePath);

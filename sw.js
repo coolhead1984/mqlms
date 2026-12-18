@@ -1,4 +1,4 @@
-const CACHE_NAME = 'la-casa-quote-studio-v53';
+const CACHE_NAME = 'la-casa-quote-studio-v71';
 const APP_SHELL = [
   '/',
   '/index.html',

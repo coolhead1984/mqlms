@@ -21,7 +21,10 @@ function appContext() {
   const document = {
     getElementById: () => page,
     querySelectorAll: () => [],
-    addEventListener: (name, callback) => { handlers[name] = callback; },
+    addEventListener: (name, callback) => {
+      if (name === 'click' && !handlers.actionClick) handlers.actionClick = callback;
+      handlers[name] = callback;
+    },
     body: { append() {} },
     createElement() {
       return {
@@ -50,6 +53,7 @@ function appContext() {
     showToast = (message) => { lastMessage = message; };
     setDriveStatus = () => {};
     hasPermission = () => true;
+    sanitizeTermsHtml = (html) => html;
     let lastMessage = '';
   `, context);
   return context;
@@ -72,6 +76,102 @@ function editContext() {
   `, context);
   return context;
 }
+
+test('quotation editor distinguishes and numbers item and heading cards in their current order', () => {
+  const context = editContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const quote = quoteEdit.quote;
+    quote.items = [
+      {id:'floor', type:'header', headingLevel:'floor', title:'Ground floor'},
+      {id:'item', type:'item', name:'Wardrobe', description:'', quantity:1, sft:1, pricingBasis:'sft', rates:{}},
+      {id:'room', type:'header', headingLevel:'room', title:'Bedroom'}
+    ];
+    const before = quote.items.map((line, index) => renderLineEditor(line, quote, index));
+    reorderLines(quote.items, 'item', 'floor', false);
+    const after = quote.items.map((line, index) => renderLineEditor(line, quote, index));
+    return JSON.stringify({before, after});
+  })()`, context));
+  assert.match(result.before[0], /quote-line-heading[\s\S]*Line 1 · Floor heading/);
+  assert.match(result.before[1], /quote-line-item[\s\S]*Line 2 · Item/);
+  assert.match(result.before[2], /quote-line-heading[\s\S]*Line 3 · Room heading/);
+  assert.match(result.after[0], /quote-line-item[\s\S]*Line 1 · Item/);
+  assert.match(result.after[1], /quote-line-heading[\s\S]*Line 2 · Floor heading/);
+});
+
+test('quotation and invoice item editors group identity and pricing fields without losing rates', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    state.settings.packages.push({ id: 'extra', name: 'Extra' });
+    const line = { id: 'item', type: 'item', name: 'Wardrobe', description: 'Bedroom',
+      quantity: 2, sft: 4, pricingBasis: 'piece', rates: { extra: 500 } };
+    invoiceDraftItems = [line];
+    return JSON.stringify({
+      quote: renderLineEditor(line, { items: [line] }, 0),
+      invoice: renderInvoiceEditLine(line, { snapshot: { presentationPackageId: 'extra' } }, 0)
+    });
+  })()`, context));
+  for (const markup of [result.quote, result.invoice]) {
+    assert.match(markup, /line-identity-controls[\s\S]*Description or room[\s\S]*Pricing basis[\s\S]*line-pricing-controls[\s\S]*Quantity[\s\S]*Sft per quantity[\s\S]*line-package-rates/);
+    assert.match(markup, /data-(?:item-field|invoice-line-field)="sft"[^>]*disabled/);
+  }
+  assert.match(result.quote, /data-item-package-rate="extra"[^>]*value="500"/);
+  assert.match(result.invoice, /data-invoice-line-field="rate"[^>]*value="500"/);
+});
+
+test('selecting a quotation customer locks contact details without locking the project', () => {
+  const context = editContext();
+  vm.runInContext(`
+    state.customers = [{ id: 'c1', name: 'Ms. Alice', phone: '1234567890', email: 'alice@example.test', address: 'Example address' }];
+    const title = { value: '', dataset: {}, disabled: false };
+    const fields = Object.fromEntries(['clientName', 'clientPhone', 'clientEmail', 'clientAddress', 'projectName'].map((name) =>
+      [name, { value: '', readOnly: false, closest: () => ({ querySelector: () => title }) }]));
+    const hint = { hidden: true };
+    pageContent.querySelector = (selector) => selector === '[data-person-title]' ? title
+      : selector === '[data-client-lock-hint]' ? hint
+      : fields[selector.match(/data-quote-field="([^"]+)"/)?.[1]] || null;
+    saveState = () => true;
+    selectCustomer('c1');
+  `, context);
+  assert.equal(vm.runInContext('quoteEdit.quote.clientName', context), 'Ms. Alice');
+  assert.equal(vm.runInContext("['clientName', 'clientPhone', 'clientEmail', 'clientAddress'].every((name) => fields[name].readOnly)", context), true);
+  assert.equal(vm.runInContext('title.disabled && !fields.projectName.readOnly && !hint.hidden', context), true);
+  vm.runInContext("selectCustomer('')", context);
+  assert.equal(vm.runInContext("fields.clientName.readOnly || title.disabled || !hint.hidden", context), false);
+  assert.equal(vm.runInContext('quoteEdit.quote.clientName', context), 'Ms. Alice');
+});
+
+test('completed quotation sections stay collapsed across editor renders and can reopen', () => {
+  const context = editContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    quoteEdit.quote = state.quotes[0];
+    quoteEditorSections = { quoteId: quoteEdit.quote.id, client: true, materials: true };
+    const body = { hidden: false, querySelector: () => null };
+    const edit = { hidden: true, focus() {} };
+    const section = {
+      querySelector(selector) {
+        if (selector === '.section-card-body') return body;
+        if (selector === '[data-action="edit-quote-section"]') return edit;
+        if (selector.startsWith('[data-package-finish=')) {
+          const id = selector.match(/"([^"]+)"/)[1];
+          return { value: quoteEdit.quote.packageFinishes[id] };
+        }
+        return null;
+      },
+      querySelectorAll: () => []
+    };
+    pageContent.querySelector = (selector) => selector === '[data-quote-section="materials"]' ? section : null;
+    completeQuoteSection('materials', quoteEdit.quote);
+  `, context);
+  assert.equal(vm.runInContext('body.hidden && !edit.hidden && !quoteEditorSections.materials', context), true);
+  assert.match(vm.runInContext('renderBuilder(quoteEdit.quote)', context), /id="quote-materials-section" hidden/);
+  vm.runInContext("setQuoteSectionOpen('materials', true)", context);
+  assert.equal(vm.runInContext('!body.hidden && edit.hidden && quoteEditorSections.materials', context), true);
+  vm.runInContext("quoteEdit.quote.packageFinishes[state.settings.packages[0].id] = ''; completeQuoteSection('materials', quoteEdit.quote);", context);
+  assert.equal(vm.runInContext('body.hidden', context), false);
+  assert.match(vm.runInContext('lastMessage', context), /Choose a configured Materials/);
+});
 
 test('bulk select all excludes protected rows and keeps the selected count accurate', () => {
   const context = appContext();
@@ -189,10 +289,12 @@ test('related copies have one approved snapshot and revised drafts do not alter 
     const copy = createQuote(source);
     currentView = 'builder';
     beginQuoteEdit(copy.id);
+    state.settings.terms = 'Approved terms';
     approveQuote(copy.id);
     const approved = state.quotes.find((entry) => entry.id === copy.id);
     const originalCompany = approvedQuoteSnapshot(approved).companyDetails.companyName;
     state.settings.companyName = 'Changed studio';
+    state.settings.terms = 'Updated terms';
     const revised = createQuote(approved);
   `, context);
   assert.equal(vm.runInContext('quoteGroupId(source) === quoteGroupId(approved) && quoteGroupId(revised) === quoteGroupId(source)', context), true);
@@ -200,6 +302,8 @@ test('related copies have one approved snapshot and revised drafts do not alter 
   assert.equal(vm.runInContext('quotePageStatus(approved)', context), 'Final / Approved');
   assert.equal(vm.runInContext('quotePageStatus(revised)', context), 'Draft');
   assert.equal(vm.runInContext('approvedQuoteSnapshot(approved).companyDetails.companyName', context), vm.runInContext('originalCompany', context));
+  assert.match(vm.runInContext('renderApprovedQuote(approved)', context), /Approved terms/);
+  assert.match(vm.runInContext('renderQuotationPaper(approvedQuoteSnapshot(approved))', context), /Updated terms/);
   assert.match(vm.runInContext('renderQuotationPaper(approvedQuoteSnapshot(approved))', context), /LA CASA INTERIORS/);
   assert.equal(vm.runInContext('beginQuoteEdit(approved.id)', context), false);
   assert.match(vm.runInContext('renderApprovedQuote(approved)', context), /read-only/);
@@ -337,6 +441,138 @@ test('non-final invoice creation requires confirmation and leaves the quotation 
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
 });
 
+test('invoice conversion uses quotation customer and contact details without prompting for another customer', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    source.customerId = 'customer-original';
+    source.clientName = 'Quotation customer';
+    source.clientPhone = '1234567890';
+    source.clientEmail = 'quote@example.test';
+    source.clientAddress = 'Quotation address';
+    state.customers = [{ id: 'customer-original', name: 'Updated customer record', phone: '0987654321', email: 'new@example.test', address: 'New address' }];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    startInvoiceConversion(source.id);
+    const html = renderInvoiceConversion(source);
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.doesNotMatch(vm.runInContext('html', context), /data-customer-select/);
+  assert.match(vm.runInContext('html', context), /uses the customer and contact details from this quotation/);
+  assert.deepEqual(JSON.parse(vm.runInContext(`JSON.stringify((({ customerId, clientName, clientPhone, clientEmail, clientAddress }) =>
+    ({ customerId, clientName, clientPhone, clientEmail, clientAddress }))(state.invoices[0].snapshot))`, context)), {
+    customerId: 'customer-original', clientName: 'Quotation customer', clientPhone: '1234567890',
+    clientEmail: 'quote@example.test', clientAddress: 'Quotation address'
+  });
+});
+
+test('invoice conversion retains an unlinked quotation customer without guessing a customer record', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    source.customerId = '';
+    source.clientName = 'Direct customer';
+    source.clientPhone = '1234567890';
+    state.customers = [{ id: 'other', name: 'Other customer', phone: '1234567890' }];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    startInvoiceConversion(source.id);
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.customerId', context), '');
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.clientName', context), 'Direct customer');
+});
+
+test('invoice creation reports missing quotation contact details without changing the source', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    source.clientName = '';
+    driveHistoryReady = true;
+    currentView = 'invoice-conversion';
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /quotation has no client name.*Return to the quotation/);
+});
+
+test('creating an invoice from the editor saves current customer edits before conversion', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    source.clientName = '';
+    driveHistoryReady = true;
+    currentView = 'builder';
+    state.currentQuoteId = source.id;
+    beginQuoteEdit(source.id);
+    quoteEdit.quote.clientName = 'New customer';
+    let destination = '';
+    showView = (view) => { destination = view; };
+    const button = { dataset: { action: 'create-invoice-from-quote', quoteId: source.id } };
+    handlers.actionClick({ target: { closest: (selector) => selector === '[data-action]' ? button : null } });
+  `, context);
+  assert.equal(vm.runInContext('state.quotes[0].clientName', context), 'New customer');
+  assert.equal(vm.runInContext('destination', context), 'invoice-conversion');
+  assert.equal(vm.runInContext('quoteEdit', context), null);
+});
+
+test('failed quotation backup keeps the editor open instead of creating an invoice', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    driveHistoryReady = true;
+    currentView = 'builder';
+    state.currentQuoteId = source.id;
+    beginQuoteEdit(source.id);
+    quoteEdit.quote.clientName = 'Unsaved customer';
+    localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+    let destination = '';
+    showView = (view) => { destination = view; };
+    const button = { dataset: { action: 'create-invoice-from-quote', quoteId: source.id } };
+    handlers.actionClick({ target: { closest: (selector) => selector === '[data-action]' ? button : null } });
+  `, context);
+  assert.equal(vm.runInContext('destination', context), '');
+  assert.equal(vm.runInContext('quoteEdit.quote.clientName', context), 'Unsaved customer');
+  assert.match(vm.runInContext('lastMessage', context), /could not be backed up/);
+});
+
+test('invoice conversion uses the selected approved snapshot customer, not later quotation data', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const source = state.quotes[0];
+    source.customerId = 'approved-customer';
+    source.clientName = 'Approved customer';
+    driveAccountEmail = 'admin@example.com';
+    currentView = 'builder';
+    state.currentQuoteId = source.id;
+    validateForPrint = () => true;
+    beginQuoteEdit(source.id);
+    approveQuote(source.id);
+    source.customerId = 'later-customer';
+    source.clientName = 'Later customer';
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' } : null;
+    startInvoiceConversion(source.id);
+    const html = renderInvoiceConversion(source);
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.match(vm.runInContext('html', context), /Approved customer/);
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.customerId', context), 'approved-customer');
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.clientName', context), 'Approved customer');
+});
+
 test('an approved single-package quotation cannot invoice a different package without revision', () => {
   const context = appContext();
   vm.runInContext(`
@@ -399,18 +635,87 @@ test('adding a heading focuses the newly added heading', () => {
   assert.equal(vm.runInContext('quoteEdit.quote.items[1].headingLevel', context), 'room');
 });
 
-test('search filters library names without selecting the first match', () => {
+test('sidebar can be expanded offline and remembers its state locally', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const attributes = {};
+    const button = { setAttribute(name, value) { attributes[name] = value; } };
+    const sidebarClass = { collapsed: true, toggle(name, value) { this.collapsed = value; } };
+    document.body.classList = sidebarClass;
+    document.getElementById = () => button;
+    navigator.onLine = false;
+    handleAction({ dataset: { action: 'toggle-sidebar' } });
+  `, context);
+  assert.equal(vm.runInContext('sidebarClass.collapsed', context), false);
+  assert.equal(vm.runInContext("localStorage.getItem(SIDEBAR_PREFERENCE_KEY)", context), 'expanded');
+  assert.equal(vm.runInContext("attributes['aria-expanded']", context), 'true');
+  assert.equal(vm.runInContext("attributes['aria-label']", context), 'Collapse sidebar');
+  vm.runInContext("handleAction({ dataset: { action: 'toggle-sidebar' } })", context);
+  assert.equal(vm.runInContext('sidebarClass.collapsed', context), true);
+  assert.equal(vm.runInContext("localStorage.getItem(SIDEBAR_PREFERENCE_KEY)", context), 'collapsed');
+  vm.runInContext("localStorage.setItem = () => { throw new Error('disk full'); }; handleAction({ dataset: { action: 'toggle-sidebar' } });", context);
+  assert.match(vm.runInContext('lastMessage', context), /sidebar preference could not be saved/i);
+});
+
+test('catalog picker sorts names alphabetically without changing the library', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
-    const options = ['Wardrobe', 'Wall unit', 'Kitchen'].map((textContent) => ({ textContent, hidden: false }));
+    state.settings.items = [
+      { id: 'wardrobe', name: 'Wardrobe' }, { id: 'kitchen', name: 'Kitchen Wall Unit' },
+      { id: 'wall', name: 'wall Unit' }, { id: 'cafe', name: 'Café Shelf' }
+    ];
+    const markup = renderCatalogPicker('item');
+    return JSON.stringify({ ids: [...markup.matchAll(/data-catalog-option="([^"]+)"/g)].map((match) => match[1]),
+      library: state.settings.items.map((item) => item.id) });
+  })()`, context));
+  assert.deepEqual(result.ids, ['cafe', 'kitchen', 'wall', 'wardrobe']);
+  assert.deepEqual(result.library, ['wardrobe', 'kitchen', 'wall', 'cafe']);
+});
+
+test('search matches name fragments in any order, ignoring accents and punctuation', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const options = ['Café wall unit', 'Kitchen Wall Unit', 'Unit Kitchen Shelf', 'Wardrobe', 'किचन शेल्फ'].map((textContent) => ({ textContent, hidden: false }));
     const empty = { hidden: true };
     const results = { hidden: true, querySelectorAll: () => options, querySelector: () => empty };
-    const input = { value: 'w', parentElement: { querySelector: () => results }, setAttribute() {} };
+    const input = { value: '  UNIT--KIT  ', parentElement: { querySelector: () => results }, setAttribute() {} };
     updateCatalogResults(input);
-    return JSON.stringify({ visible: options.filter((item) => !item.hidden).map((item) => item.textContent), empty: empty.hidden });
+    const visible = options.filter((item) => !item.hidden).map((item) => item.textContent);
+    input.value = 'cafe unit'; updateCatalogResults(input);
+    const accent = options.filter((item) => !item.hidden).map((item) => item.textContent);
+    input.value = 'शेल्फ किचन'; updateCatalogResults(input);
+    const unicode = options.filter((item) => !item.hidden).map((item) => item.textContent);
+    input.value = 'nonexistent'; updateCatalogResults(input);
+    return JSON.stringify({ visible, accent, unicode, noResults: !empty.hidden });
   })()`, context));
-  assert.deepEqual(result.visible, ['Wardrobe', 'Wall unit']);
-  assert.equal(result.empty, true);
+  assert.deepEqual(result.visible, ['Kitchen Wall Unit', 'Unit Kitchen Shelf']);
+  assert.deepEqual(result.accent, ['Café wall unit']);
+  assert.deepEqual(result.unicode, ['किचन शेल्फ']);
+  assert.equal(result.noResults, true);
+});
+
+test('invoice catalog search supports arrow and Enter selection', () => {
+  const context = appContext();
+  vm.runInContext(`
+    currentView = 'invoice';
+    editingInvoiceId = 'invoice';
+    let focused = false;
+    let chosen = '';
+    const option = { textContent: 'Kitchen Wall Unit', hidden: false,
+      dataset: { lineId: 'line', catalogOption: 'item' }, focus() { focused = true; } };
+    const results = { hidden: true, querySelectorAll: () => [option], querySelector: () => ({ hidden: true }) };
+    const input = new HTMLElement();
+    input.value = 'wall kitchen';
+    input.parentElement = { querySelector: () => results };
+    input.setAttribute = () => {};
+    const picker = { querySelector: (selector) => selector === '[data-catalog-search]' ? input : results };
+    input.closest = () => picker;
+    chooseCatalogItem = (lineId, itemId) => { chosen = lineId + ':' + itemId; };
+    handlers.keydown({ target: input, key: 'ArrowDown', preventDefault() {} });
+    handlers.keydown({ target: input, key: 'Enter', preventDefault() {} });
+  `, context);
+  assert.equal(vm.runInContext('focused', context), true);
+  assert.equal(vm.runInContext('chosen', context), 'line:item');
 });
 
 test('choosing a search result fills the correct item and rates', () => {
