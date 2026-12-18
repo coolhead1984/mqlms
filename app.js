@@ -1,9 +1,11 @@
 'use strict';
 
-const STORAGE_KEY = 'la-casa-quote-studio-v1';
-const QUOTE_DRAFTS_KEY = 'la-casa-quote-editor-drafts-v1';
-const INVOICE_DRAFTS_KEY = 'la-casa-invoice-editor-drafts-v1';
-const SIDEBAR_PREFERENCE_KEY = 'la-casa-sidebar-v1';
+const WEB_STORAGE_SUFFIX = window.quoteStudioWebEnabled ? `:${window.QUOTE_STUDIO_WEB_CONFIG.url}` : '';
+const appStorage = window.quoteStudioWebEnabled ? window.sessionStorage : localStorage;
+const STORAGE_KEY = window.quoteStudioWebEnabled ? `la-casa-web-studio-v1${WEB_STORAGE_SUFFIX}` : 'la-casa-quote-studio-v1';
+const QUOTE_DRAFTS_KEY = window.quoteStudioWebEnabled ? `la-casa-web-quote-drafts-v1${WEB_STORAGE_SUFFIX}` : 'la-casa-quote-editor-drafts-v1';
+const INVOICE_DRAFTS_KEY = window.quoteStudioWebEnabled ? `la-casa-web-invoice-drafts-v1${WEB_STORAGE_SUFFIX}` : 'la-casa-invoice-editor-drafts-v1';
+const SIDEBAR_PREFERENCE_KEY = window.quoteStudioWebEnabled ? `la-casa-web-sidebar-v1${WEB_STORAGE_SUFFIX}` : 'la-casa-sidebar-v1';
 const PACKAGE_PRESETS = [
   { id: 'silver', name: 'Silver', description: 'VS Neem Ply\nEbco Hardware', finishOptions: ['VS Neem Ply · Ebco Hardware'] },
   { id: 'gold', name: 'Gold', description: 'Greenply\nHettich Hardware', finishOptions: ['Greenply · Hettich Hardware'] },
@@ -1375,16 +1377,16 @@ function mergeDriveData(local, remote) {
 }
 
 function makeDefaultState() {
-  const packages = PACKAGE_PRESETS.map((entry) => ({
-    ...entry,
-    finishOptions: packageFinishOptions(entry)
-  }));
+  const packages = PACKAGE_PRESETS.map((entry) => {
+    const preset = window.quoteStudioWebEnabled ? { ...entry, description: '', finishOptions: [] } : entry;
+    return { ...preset, finishOptions: packageFinishOptions(preset) };
+  });
   return {
     version: 1,
     workspaceResetId: '',
     sampleData: false,
     currentView: 'dashboard',
-    nextSequence: 23,
+    nextSequence: window.quoteStudioWebEnabled ? 1 : 23,
     nextInvoiceSequence: 1,
     currentQuoteId: '',
     currentInvoiceId: '',
@@ -1409,9 +1411,9 @@ function makeDefaultState() {
     activityLog: [],
     settings: {
       companyName: 'LA CASA INTERIORS',
-      companyEmail: 'info@lacasa-decores.com',
+      companyEmail: window.quoteStudioWebEnabled ? '' : 'info@lacasa-decores.com',
       companyPhone: '',
-      companyAddress: 'Bengaluru, Karnataka 560091',
+      companyAddress: window.quoteStudioWebEnabled ? '' : 'Bengaluru, Karnataka 560091',
       currency: 'INR',
       defaultValidity: 30,
       defaultTax: 0,
@@ -1433,7 +1435,7 @@ function makeDefaultState() {
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
-      items: STARTER_ITEMS.map(([name, unit, silverRate], index) => ({
+      items: (window.quoteStudioWebEnabled ? [] : STARTER_ITEMS).map(([name, unit, silverRate], index) => ({
         id: `catalog-starter-${index + 1}`,
         name,
         description: '',
@@ -2038,7 +2040,7 @@ function hydrateState(value) {
 
 function loadStoredState() {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = appStorage.getItem(STORAGE_KEY);
     if (stored === null) return makeDefaultState();
     return hydrateState(JSON.parse(stored));
   } catch (error) {
@@ -2052,7 +2054,7 @@ state = loadStoredState();
 currentView = state.currentView;
 
 try {
-  const savedEdits = localStorage.getItem(QUOTE_DRAFTS_KEY);
+  const savedEdits = appStorage.getItem(QUOTE_DRAFTS_KEY);
   if (savedEdits) storedQuoteEdits = JSON.parse(savedEdits);
 } catch (error) {
   storageUnavailable = true;
@@ -2060,7 +2062,7 @@ try {
 }
 
 try {
-  const saved = localStorage.getItem(INVOICE_DRAFTS_KEY);
+  const saved = appStorage.getItem(INVOICE_DRAFTS_KEY);
   if (saved) invoiceEditRecovery = JSON.parse(saved);
 } catch (error) {
   storageUnavailable = true;
@@ -2105,7 +2107,7 @@ function setSidebarCollapsed(collapsed, persist = true) {
   }
   if (!persist) return;
   try {
-    localStorage.setItem(SIDEBAR_PREFERENCE_KEY, collapsed ? 'collapsed' : 'expanded');
+    appStorage.setItem(SIDEBAR_PREFERENCE_KEY, collapsed ? 'collapsed' : 'expanded');
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
     showToast(`The sidebar preference could not be saved on this computer. ${detail}`, true);
@@ -2128,7 +2130,7 @@ function saveState({ syncDrive = true } = {}) {
       };
     }
     else if (quoteEdit && !storedQuoteEdits[quoteEdit.quote.id]?.pendingUpload) delete storedQuoteEdits[quoteEdit.quote.id];
-    localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+    appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
     showToast(`Quotation edits could not be backed up on this computer. Keep this window open. ${detail}`, true);
@@ -2162,7 +2164,7 @@ function saveState({ syncDrive = true } = {}) {
         }
       : { ...state };
     localState.settings = withoutSharedImages(state.settings);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(localState));
+    appStorage.setItem(STORAGE_KEY, JSON.stringify(localState));
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
     storageUnavailable = true;
@@ -2172,7 +2174,7 @@ function saveState({ syncDrive = true } = {}) {
       return false;
     }
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      appStorage.removeItem(STORAGE_KEY);
       showToast(`History is saved in Google Drive, but app settings could not be saved locally. ${detail}`, true);
     } catch (clearError) {
       const clearDetail = clearError instanceof Error ? clearError.message : 'Local data could not be cleared.';
@@ -2211,7 +2213,7 @@ function scheduleDriveSave() {
 async function persistDriveHistory() {
   if (!driveHistoryReady) return;
   const tokenExpired = !driveAccessToken || Date.now() >= driveAccessTokenExpiresAt;
-  if (!navigator.onLine || (tokenExpired && !hasDesktopGoogleDriveAuth)) {
+  if (!navigator.onLine || (tokenExpired && !hasDesktopGoogleDriveAuth && !window.quoteStudioWebEnabled)) {
     driveHistoryReady = false;
     setDriveStatus('Reconnect to save changes', true);
     showView(currentView);
@@ -2282,7 +2284,7 @@ async function persistDriveHistory() {
       clearedPending = true;
     }
   }
-  if (clearedPending) localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+  if (clearedPending) appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
   if (approvalChanged) {
     state = mergeDriveData(state, merged);
     const conflict = state.quotes.some((quote) => quoteGroupApproval(quote).conflict);
@@ -2374,7 +2376,7 @@ function finishQuoteEdit(status) {
   const previousPending = storedQuoteEdits[quote.id];
   storedQuoteEdits[quote.id] = { ...JSON.parse(JSON.stringify(quoteEdit)), pendingUpload: true };
   try {
-    localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
+    appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(storedQuoteEdits));
   } catch (error) {
     if (previousPending) storedQuoteEdits[quote.id] = previousPending;
     else delete storedQuoteEdits[quote.id];
@@ -6351,7 +6353,7 @@ function readInvoiceDraftSnapshot() {
 
 function writeInvoiceRecovery() {
   try {
-    localStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(invoiceEditRecovery));
+    appStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(invoiceEditRecovery));
     return true;
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
@@ -7697,8 +7699,8 @@ async function clearWorkspaceHistory() {
     if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
     const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
     const remainingInvoiceEdits = Object.fromEntries(Object.entries(invoiceEditRecovery).filter(([, edit]) => edit.account !== driveAccountEmail));
-    localStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(remainingQuoteEdits));
-    localStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(remainingInvoiceEdits));
+    appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(remainingQuoteEdits));
+    appStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(remainingInvoiceEdits));
     storedQuoteEdits = remainingQuoteEdits;
     invoiceEditRecovery = remainingInvoiceEdits;
     quoteEdit = null;
@@ -8179,7 +8181,7 @@ function handleAction(button) {
     if (setup && clientInput && !state.settings.googleDriveClientId.trim()) {
       driveConnectionError = 'Add the Google OAuth client ID in first-time setup, then continue.';
       try {
-        setSidebarCollapsed(localStorage.getItem(SIDEBAR_PREFERENCE_KEY) !== 'expanded', false);
+        setSidebarCollapsed(appStorage.getItem(SIDEBAR_PREFERENCE_KEY) !== 'expanded', false);
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'Storage is unavailable.';
         showToast(`The sidebar preference could not be read on this computer. ${detail}`, true);
@@ -9411,7 +9413,7 @@ document.addEventListener('keydown', (event) => {
   addLineItem(quote, 'item');
 });
 
-if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+if (!window.quoteStudioWebEnabled && 'serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch((error) => {
       const detail = error instanceof Error ? error.message : 'The offline application cache could not be enabled.';
@@ -9438,6 +9440,7 @@ window.addEventListener('online', () => {
   setDriveStatus('Reconnect to Google Drive');
   showView(currentView);
   attemptDesktopAutoConnect();
+  if (typeof window.startQuoteStudioWeb === 'function') void window.startQuoteStudioWeb();
 });
 
 async function attemptDesktopAutoConnect() {
@@ -9473,8 +9476,10 @@ async function attemptDesktopAutoConnect() {
   }
 }
 
+if (typeof window.installQuoteStudioWeb === 'function') window.installQuoteStudioWeb();
 showView(currentView);
 attemptDesktopAutoConnect();
+if (typeof window.startQuoteStudioWeb === 'function') void window.startQuoteStudioWeb();
 if (storageUnavailable) {
   showToast(`App settings could not be read from this browser. You can still connect to Google Drive to access history. ${storageMessage}`, true);
 }

@@ -1,0 +1,355 @@
+'use strict';
+
+window.quoteStudioWebEnabled = true;
+
+window.installQuoteStudioWeb = function installQuoteStudioWeb() {
+  const client = new window.QuoteStudioWebClient({
+    ...window.QUOTE_STUDIO_WEB_CONFIG,
+    storage: window.sessionStorage,
+    fetch: window.fetch.bind(window)
+  });
+  const recoveryKey = `la-casa-web-recovery-v1${WEB_STORAGE_SUFFIX}`;
+  const draftOwnerKey = `la-casa-web-draft-owner-v1${WEB_STORAGE_SUFFIX}`;
+  let localDrafts = Object.keys(storedQuoteEdits).length || Object.keys(invoiceEditRecovery).length
+    ? { quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery }
+    : null;
+  let observedRevision = null;
+  let webRole = '';
+  let verifiedUserId = '';
+  let recoveryAuthorized = false;
+  let storageCleanupError = '';
+  let initialConnect = false;
+  let startupInitialized = false;
+  let saveGeneration = 0;
+  let savedGeneration = 0;
+  const originalSchedule = scheduleDriveSave;
+  const originalPersist = persistDriveHistory;
+  scheduleDriveSave = () => {
+    if (webRole === 'viewer') return;
+    if (driveHistoryReady) {
+      saveGeneration += 1;
+      try {
+        appStorage.setItem(recoveryKey, JSON.stringify({
+          userId: verifiedUserId, state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
+        }));
+        recoveryAuthorized = true;
+      } catch (error) {
+        driveHistoryReady = false;
+        const detail = error instanceof Error ? error.message : 'Browser storage is unavailable.';
+        showToast(`Changes could not be protected on this browser. Keep this window open. ${detail}`, true);
+        return;
+      }
+    }
+    return originalSchedule();
+  };
+  persistDriveHistory = async () => {
+    const savingGeneration = saveGeneration;
+    await originalPersist();
+    if (driveHistoryReady) {
+      savedGeneration = Math.max(savedGeneration, savingGeneration);
+      if (savedGeneration === saveGeneration) appStorage.removeItem(recoveryKey);
+    }
+  };
+  window.addEventListener('beforeunload', (event) => {
+    if (saveGeneration <= savedGeneration && !quoteEditIsDirty() && !editingInvoiceId
+      && !Object.keys(storedQuoteEdits).length && !Object.keys(invoiceEditRecovery).length) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  for (const id of ['roles', 'drive']) {
+    const index = SETTINGS_PAGES.findIndex(([page]) => page === id);
+    if (index >= 0) SETTINGS_PAGES.splice(index, 1);
+  }
+  if (!SETTINGS_PAGES.some(([page]) => page === settingsPage)) settingsPage = 'studio';
+
+  roleForSettings = () => webRole;
+  renderCloudAccess = () => `
+    <div class="cloud-gate"><div class="cloud-gate-card">
+      <p class="eyebrow">La Casa · Quote Studio</p>
+      <h1>Sign in to your workspace</h1>
+      <p class="cloud-intro">This preview is available to provisioned administrators and viewers.</p>
+      ${driveConnectionError ? `<div class="drive-connection-error" role="alert">${escapeHtml(driveConnectionError)}</div>` : ''}
+      ${appStorage.getItem(recoveryKey) && recoveryAuthorized ? `<div class="drive-connection-error" role="alert">
+        <p>Unsaved local changes need review. Download a recovery copy before discarding them and reconnecting.</p>
+        <button class="button button-secondary" type="button" data-web-recovery>Download recovery</button>
+        <button class="button button-secondary" type="button" data-web-discard>Discard local recovery</button>
+      </div>` : ''}
+      <form id="webSignInForm">
+        <label class="field-group"><span class="field-label">Email</span>
+          <input class="form-control" type="email" name="email" autocomplete="username" required></label>
+        <label class="field-group"><span class="field-label">Password</span>
+          <input class="form-control" type="password" name="password" autocomplete="current-password" required></label>
+        <button class="button button-primary cloud-connect-button" type="submit" ${navigator.onLine ? '' : 'disabled'}>Sign in</button>
+      </form>
+    </div></div>`;
+
+  const originalStatus = setDriveStatus;
+  setDriveStatus = (message, isError = false) => originalStatus(
+    message.replaceAll('Google Drive', 'cloud workspace').replaceAll('Drive', 'cloud workspace'),
+    isError
+  );
+  const originalToast = showToast;
+  showToast = (message, isError = false) => originalToast(
+    message.replaceAll('Google Drive', 'cloud workspace').replaceAll('Drive', 'cloud workspace'),
+    isError
+  );
+  const originalBreadcrumb = breadcrumbMarkup;
+  breadcrumbMarkup = (label) => originalBreadcrumb(label === 'Connect to Google Drive' ? 'Sign in' : label);
+  const originalShowView = showView;
+  const signOutButton = document.getElementById('webSignOutAction');
+  if (!signOutButton) throw new Error('The web sign-out control is missing.');
+  showView = (view, options) => {
+    const result = originalShowView(driveHistoryReady ? view : 'dashboard', options);
+    signOutButton.hidden = !driveHistoryReady;
+    return result;
+  };
+  const originalMerge = mergeDriveData;
+  mergeDriveData = (local, remote) => initialConnect ? remote : originalMerge(local, remote);
+
+  getDriveAccessToken = async () => {
+    driveAccessToken = await client.accessToken();
+    driveAccessTokenExpiresAt = client.session.expires_at * 1000 - 60000;
+    return driveAccessToken;
+  };
+  driveApiRequest = async (path) => {
+    if (path !== '/oauth2/v3/userinfo') throw new Error('This web operation is not supported.');
+    const user = await client.verifyAccess();
+    if (user.role !== webRole || user.id !== verifiedUserId) throw new Error('Your workspace account or role changed. Sign in again.');
+    return { email: user.email, name: user.email };
+  };
+  findOrCreateDriveFolder = async () => ({ id: 'web-workspace', webViewLink: '' });
+  findDriveFile = async (_token, _folder, name) => {
+    if (name !== 'quote-studio-backup.json') throw new Error('File uploads are not available in this preview.');
+    const result = await client.readWorkspace();
+    if (observedRevision !== null && result.revision !== observedRevision) {
+      throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
+    }
+    observedRevision = result.revision;
+    return result.data === null ? null : { id: String(result.revision) };
+  };
+  loadDriveBackup = async (_token, file) => {
+    if (!file) return null;
+    const result = await client.readWorkspace();
+    if (result.data === null) throw new Error('The saved workspace is no longer available.');
+    if (result.revision !== observedRevision) {
+      throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
+    }
+    file.id = String(result.revision);
+    return hydrateState(result.data);
+  };
+  uploadDriveFile = async (_token, _folder, name, content, mimeType, fileId = '') => {
+    if (name !== 'quote-studio-backup.json' || mimeType !== 'application/json' || typeof content !== 'string') {
+      throw new Error('File uploads are not available in this preview.');
+    }
+    const revision = fileId === '' ? 0 : Number(fileId);
+    await client.saveWorkspace(revision, JSON.parse(content));
+    observedRevision = revision + 1;
+    return { id: String(revision + 1) };
+  };
+
+  const footer = document.querySelector('.sidebar-footer');
+  if (footer) {
+    footer.innerHTML = '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span>'
+      + '<p>Web preview</p>';
+  }
+
+  async function connect() {
+    if (storageCleanupError) throw new Error(storageCleanupError);
+    recoveryAuthorized = false;
+    const user = await client.verifyAccess();
+    const recovery = appStorage.getItem(recoveryKey);
+    if (recovery) {
+      let saved;
+      try {
+        saved = JSON.parse(recovery);
+      } catch {
+        throw new Error('Local recovery is invalid. Keep this tab open and contact your administrator.');
+      }
+      if (!saved || saved.userId !== user.id) {
+        state = makeDefaultState();
+        storedQuoteEdits = {};
+        invoiceEditRecovery = {};
+        throw new Error('Local recovery belongs to another account. Sign in as that account to review it.');
+      }
+      recoveryAuthorized = true;
+      try {
+        state = hydrateState(saved.state);
+        if (!saved.quotationDrafts || typeof saved.quotationDrafts !== 'object'
+          || Array.isArray(saved.quotationDrafts) || !saved.invoiceDrafts
+          || typeof saved.invoiceDrafts !== 'object' || Array.isArray(saved.invoiceDrafts)) {
+          throw new Error('Invalid recovery drafts.');
+        }
+        storedQuoteEdits = saved.quotationDrafts;
+        invoiceEditRecovery = saved.invoiceDrafts;
+      } catch {
+        throw new Error('Local recovery could not be opened. Download it before discarding it.');
+      }
+      throw new Error('Unsaved local changes need review before reconnecting.');
+    }
+    const hasDrafts = localDrafts || Object.keys(storedQuoteEdits).length || Object.keys(invoiceEditRecovery).length;
+    if (hasDrafts && (appStorage.getItem(draftOwnerKey) !== user.id || user.role !== 'admin')) {
+      localDrafts = localDrafts || { quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery };
+      storedQuoteEdits = {};
+      invoiceEditRecovery = {};
+      throw new Error('Local drafts belong to another account or require administrator access. Sign in as their administrator to review them.');
+    }
+    if (localDrafts) {
+      storedQuoteEdits = localDrafts.quotationDrafts;
+      invoiceEditRecovery = localDrafts.invoiceDrafts;
+      localDrafts = null;
+    }
+    appStorage.setItem(draftOwnerKey, user.id);
+    webRole = user.role;
+    verifiedUserId = user.id;
+    recoveryAuthorized = false;
+    if (webRole === 'viewer') {
+      const workspace = await client.readWorkspace();
+      if (!workspace.data) throw new Error('An administrator must initialize the workspace first.');
+      observedRevision = workspace.revision;
+      state = hydrateState(workspace.data);
+      driveAccountEmail = user.email;
+      driveAccountName = user.email;
+      driveHistoryReady = true;
+      if (!saveState({ syncDrive: false })) {
+        driveHistoryReady = false;
+        throw new Error('The browser could not store session settings.');
+      }
+      currentView = 'dashboard';
+      showView(currentView, { syncDrive: false });
+      setDriveStatus('Connected · read only');
+      return;
+    }
+    initialConnect = observedRevision === null;
+    try {
+      await syncDrive();
+    } finally {
+      initialConnect = false;
+    }
+  }
+
+  document.addEventListener('submit', (event) => {
+    if (event.target.id !== 'webSignInForm') return;
+    event.preventDefault();
+    const form = event.target;
+    const values = new FormData(form);
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    void (async () => {
+      try {
+        await client.signIn(String(values.get('email') || '').trim(), String(values.get('password') || ''));
+        await connect();
+      } catch (error) {
+        driveHistoryReady = false;
+        driveConnectionError = error instanceof Error ? error.message : 'Sign-in failed.';
+        showView(currentView, { syncDrive: false });
+      } finally {
+        button.disabled = false;
+      }
+    })();
+  }, true);
+
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-web-recovery]')) {
+      if (!recoveryAuthorized) return showToast('Sign in as the account that created this recovery.', true);
+      const contents = appStorage.getItem(recoveryKey);
+      if (!contents) return showToast('No local recovery is available.', true);
+      const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'quote-studio-local-recovery.json';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+    if (event.target.closest('[data-web-discard]')) {
+      if (!recoveryAuthorized) return showToast('Sign in as the account that created this recovery.', true);
+      if (!window.confirm('Discard local recovery and unsaved edits on this browser? Cloud records are not deleted.')) return;
+      try {
+        for (const key of [STORAGE_KEY, QUOTE_DRAFTS_KEY, INVOICE_DRAFTS_KEY, recoveryKey, draftOwnerKey]) appStorage.removeItem(key);
+        state = makeDefaultState();
+        storedQuoteEdits = {};
+        invoiceEditRecovery = {};
+        saveGeneration = 0;
+        savedGeneration = 0;
+        observedRevision = null;
+        recoveryAuthorized = false;
+        localDrafts = null;
+        driveConnectionError = '';
+        showView('dashboard', { syncDrive: false });
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Local recovery could not be cleared.', true);
+      }
+      return;
+    }
+    if (!event.target.closest('[data-web-sign-out]')) return;
+    event.preventDefault();
+    if (driveSyncInProgress || replacingHistory || quoteEditIsDirty() || editingInvoiceId
+      || Object.keys(storedQuoteEdits).length || Object.keys(invoiceEditRecovery).length) {
+      showToast('Finish or discard recovered edits and wait for saves before signing out.', true);
+      return;
+    }
+    void (async () => {
+      try {
+        window.clearTimeout(driveSaveTimer);
+        await driveSaveQueue;
+        if (webRole !== 'viewer') {
+          if (!driveHistoryReady) throw new Error('A save failed. Reconnect and resolve it before signing out.');
+          await persistDriveHistory();
+          if (!driveHistoryReady || saveGeneration > savedGeneration) {
+            throw new Error('Changes have not been saved. Reconnect before signing out.');
+          }
+        }
+        try {
+          await client.signOut();
+        } finally {
+          try {
+            for (const key of [STORAGE_KEY, QUOTE_DRAFTS_KEY, INVOICE_DRAFTS_KEY, recoveryKey, draftOwnerKey]) appStorage.removeItem(key);
+          } catch {
+            storageCleanupError = 'This browser could not clear the previous session. Close this tab before signing in again.';
+          }
+          driveHistoryReady = false;
+          driveAccountEmail = '';
+          driveAccountName = '';
+          driveAccessToken = '';
+          driveAccessTokenExpiresAt = 0;
+          observedRevision = null;
+          webRole = '';
+          verifiedUserId = '';
+          recoveryAuthorized = false;
+          localDrafts = null;
+          state = makeDefaultState();
+          storedQuoteEdits = {};
+          invoiceEditRecovery = {};
+          quoteEdit = null;
+          editingInvoiceId = '';
+          currentView = 'dashboard';
+          driveConnectionError = storageCleanupError;
+          showView(currentView, { syncDrive: false });
+          setDriveStatus('Signed out');
+          showToast('Signed out.');
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Sign-out failed.', true);
+      }
+    })();
+  }, true);
+
+  window.startQuoteStudioWeb = async () => {
+    if (driveHistoryReady) return;
+    if (!startupInitialized) {
+      state = makeDefaultState();
+      storedQuoteEdits = {};
+      invoiceEditRecovery = {};
+      startupInitialized = true;
+    }
+    setDriveStatus('Sign in to cloud workspace');
+    if (!client.session) return;
+    try {
+      await connect();
+    } catch (error) {
+      driveConnectionError = error instanceof Error ? error.message : 'Could not reconnect.';
+      showView(currentView, { syncDrive: false });
+    }
+  };
+};

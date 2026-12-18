@@ -1,0 +1,279 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+function storage() {
+  const data = new Map();
+  return {
+    getItem: (key) => data.get(key) || null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key)
+  };
+}
+
+function harness(sessionStorage = storage(), authorized = true, url = 'https://project.example') {
+  const handlers = {};
+  const elements = new Map();
+  const makeElement = () => ({
+    classList: { toggle() {}, add() {}, remove() {} },
+    lastChild: {}, innerHTML: '', hidden: false,
+    querySelector: () => null, querySelectorAll: () => [], setAttribute() {}
+  });
+  const remote = { revision: 0, data: null, calls: [], user: { id: 'admin-id', email: 'admin@example.test' } };
+  const document = {
+    body: makeElement(),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeElement());
+      return elements.get(id);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(type, handler, capture) {
+      if (!handlers[type]) handlers[type] = [];
+      handlers[type].push({ handler, capture });
+    }
+  };
+  const context = vm.createContext({
+    document, navigator: { onLine: true }, localStorage: storage(), sessionStorage,
+    QUOTE_STUDIO_WEB_CONFIG: { url, key: 'sb_publishable_test' },
+    addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, console, URL, AbortSignal,
+    FormData: class {
+      constructor(form) { this.values = form.values; }
+      get(key) { return this.values[key]; }
+    },
+    fetch: async (url, options) => {
+      remote.calls.push(url);
+      let status = 200;
+      let body;
+      if (url.endsWith('/auth/v1/token?grant_type=password')) {
+        body = { access_token: 'access', refresh_token: 'refresh', expires_at: Date.now() / 1000 + 3600, user: remote.user };
+      } else if (url.endsWith('/auth/v1/user')) {
+        body = remote.user;
+      } else if (url.endsWith('/auth/v1/logout')) {
+        status = 204;
+        body = null;
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_current_role')) {
+        body = authorized === true ? 'admin' : authorized === false ? null : authorized;
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
+        body = remote.data === null ? [] : [{ revision: remote.revision, data: structuredClone(remote.data) }];
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace')) {
+        const request = JSON.parse(options.body);
+        if (authorized !== true && authorized !== 'admin') {
+          status = 403;
+          body = { code: '42501' };
+        } else if (request.expected_revision !== remote.revision) {
+          status = 409;
+          body = { code: '40001' };
+        } else {
+          remote.data = structuredClone(request.workspace_data);
+          body = ++remote.revision;
+        }
+      } else {
+        throw new Error(`Unexpected request: ${url}`);
+      }
+      return { ok: status < 400, status, json: async () => body };
+    }
+  });
+  context.window = context;
+  for (const file of ['web/client.js', 'web/bridge.js', 'app.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
+  }
+  return { context, handlers, remote, sessionStorage };
+}
+
+async function waitFor(condition) {
+  for (let i = 0; i < 100; i += 1) {
+    if (condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error('The web operation did not complete.');
+}
+
+test('web sign-in opens an empty workspace and saves changes without Google requests', async () => {
+  const { context, handlers, remote } = harness();
+  const submit = handlers.submit.find((entry) => entry.capture).handler;
+  const button = { disabled: false };
+  submit({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => button },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  assert.equal(remote.revision, 1);
+  assert.equal(remote.data.quotes.length, 0);
+  assert.equal(remote.data.settings.items.length, 0);
+  assert.equal(remote.data.nextSequence, 1);
+  assert.ok(remote.data.settings.packages.every((entry) => entry.finishOptions.length === 0));
+  await vm.runInContext(`
+    state.settings.companyName = 'New studio';
+    state.settings.updatedAt = new Date().toISOString();
+    persistDriveHistory();
+  `, context);
+  assert.equal(remote.revision, 2);
+  assert.equal(remote.data.settings.companyName, 'New studio');
+  assert.ok(remote.calls.every((url) => url.startsWith('https://project.example/')));
+});
+
+test('a concurrent web update cannot be overwritten by an older snapshot', async () => {
+  const { context, handlers, remote } = harness();
+  const submit = handlers.submit.find((entry) => entry.capture).handler;
+  submit({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  await vm.runInContext(`
+    var file;
+    (async () => {
+      file = await findDriveFile('token', 'web-workspace', 'quote-studio-backup.json');
+      await loadDriveBackup('token', file);
+    })();
+  `, context);
+  remote.revision += 1;
+  remote.data.settings.companyName = 'Other edit';
+  await assert.rejects(vm.runInContext(`
+    uploadDriveFile('token', 'web-workspace', 'quote-studio-backup.json',
+      JSON.stringify(state), 'application/json', file.id)
+  `, context), /changed elsewhere/);
+  assert.equal(remote.data.settings.companyName, 'Other edit');
+});
+
+test('a later remote revision blocks stale saves and local recovery blocks automatic replay', async () => {
+  const first = harness();
+  const submit = first.handlers.submit.find((entry) => entry.capture).handler;
+  const event = {
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  };
+  submit(event);
+  await waitFor(() => vm.runInContext('driveHistoryReady', first.context));
+  await vm.runInContext('persistDriveHistory()', first.context);
+  first.remote.revision += 1;
+  first.remote.data.settings.companyName = 'Other edit';
+  vm.runInContext(`
+    state.settings.companyName = 'Unsaved local edit';
+    scheduleDriveSave();
+  `, first.context);
+  await assert.rejects(vm.runInContext('persistDriveHistory()', first.context), /changed elsewhere/);
+  assert.equal(first.remote.data.settings.companyName, 'Other edit');
+  vm.runInContext('driveHistoryReady = false; showView("dashboard", { syncDrive: false })', first.context);
+
+  const otherAccount = harness(first.sessionStorage);
+  otherAccount.remote.user = { id: 'other-id', email: 'other@example.test' };
+  await waitFor(() => vm.runInContext('driveConnectionError', otherAccount.context).includes('another account'));
+  assert.notEqual(vm.runInContext('state.settings.companyName', otherAccount.context), 'Unsaved local edit');
+  assert.doesNotMatch(vm.runInContext('pageContent.innerHTML', otherAccount.context), /data-web-recovery/);
+
+  const reopened = harness(first.sessionStorage);
+  reopened.handlers.submit.find((entry) => entry.capture).handler(event);
+  await waitFor(() => vm.runInContext('driveConnectionError', reopened.context).includes('Unsaved local changes'));
+  assert.equal(reopened.remote.revision, 0);
+  assert.equal(vm.runInContext('state.settings.companyName', reopened.context), 'Unsaved local edit');
+});
+
+test('a quotation created in the existing editor is saved to web storage', async () => {
+  const { context, handlers, remote } = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  await vm.runInContext('persistDriveHistory()', context);
+  vm.runInContext('createQuote()', context);
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(remote.data.quotes.length, 1);
+  assert.equal(remote.data.quotes[0].createdByEmail, 'admin@example.test');
+});
+
+test('a signed-in non-admin cannot initialize or read the workspace', async () => {
+  const { context, handlers, remote } = harness(storage(), false);
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'user@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveConnectionError', context).includes('not authorized'));
+  assert.equal(remote.revision, 0);
+  assert.equal(vm.runInContext('driveHistoryReady', context), false);
+  assert.equal(remote.calls.some((url) => url.endsWith('/quote_studio_read_workspace')), false);
+});
+
+test('local recovery from one Supabase project is not replayed into another', async () => {
+  const first = harness();
+  first.handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+
+  await waitFor(() => vm.runInContext('driveHistoryReady', first.context));
+  vm.runInContext(`
+    state.settings.companyName = 'First project';
+    scheduleDriveSave();
+  `, first.context);
+  const second = harness(first.sessionStorage, true, 'https://other.example');
+  assert.notEqual(vm.runInContext('state.settings.companyName', second.context), 'First project');
+  assert.doesNotMatch(vm.runInContext('renderCloudAccess()', second.context), /Unsaved local changes need review/);
+});
+
+test('local drafts survive a reload only for their verified administrator', async () => {
+  const first = harness();
+  first.handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', first.context));
+  await vm.runInContext('persistDriveHistory()', first.context);
+  vm.runInContext(`appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify({ draft: { note: 'Private draft' } }))`, first.context);
+
+  const wrongAccount = harness(first.sessionStorage);
+  wrongAccount.remote.user = { id: 'other-id', email: 'other@example.test' };
+  await waitFor(() => vm.runInContext('driveConnectionError || driveHistoryReady', wrongAccount.context));
+  assert.match(vm.runInContext('driveConnectionError', wrongAccount.context), /Local drafts belong/);
+  assert.equal(vm.runInContext('Object.keys(storedQuoteEdits).length', wrongAccount.context), 0);
+
+  const reopened = harness(first.sessionStorage);
+  reopened.remote.data = structuredClone(first.remote.data);
+  reopened.remote.revision = first.remote.revision;
+  await waitFor(() => vm.runInContext('driveHistoryReady', reopened.context));
+  assert.equal(vm.runInContext('storedQuoteEdits.draft.note', reopened.context), 'Private draft');
+});
+
+test('a viewer opens an existing workspace without writing or gaining edit permissions', async () => {
+  const { context, handlers, remote } = harness(storage(), 'viewer');
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+  remote.revision = 1;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'viewer@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  assert.equal(vm.runInContext('currentRole()', context), 'viewer');
+  assert.equal(vm.runInContext("hasPermission('quotes.edit')", context), false);
+  assert.equal(vm.runInContext("hasPermission('view.quotes')", context), true);
+  vm.runInContext('scheduleDriveSave()', context);
+  assert.equal(remote.revision, 1);
+  assert.equal(remote.calls.some((url) => url.endsWith('/quote_studio_save_workspace')), false);
+});
+
+test('signing out clears web session data before another user can sign in', async () => {
+  const { context, handlers, remote, sessionStorage } = harness(storage(), 'viewer');
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+  remote.data.settings.companyName = 'Private company';
+  remote.revision = 1;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'viewer@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  const stateKey = vm.runInContext('STORAGE_KEY', context);
+  assert.match(sessionStorage.getItem(stateKey), /Private company/);
+  handlers.click.find((entry) => entry.capture).handler({
+    target: { closest: (selector) => selector === '[data-web-sign-out]' },
+    preventDefault() {}
+  });
+  await waitFor(() => !vm.runInContext('driveHistoryReady', context));
+  assert.equal(sessionStorage.getItem(stateKey), null);
+  assert.notEqual(vm.runInContext('state.settings.companyName', context), 'Private company');
+});

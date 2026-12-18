@@ -26,7 +26,8 @@
   box-sizing: border-box;
 }
 
-#newQuoteAction[hidden] {
+#newQuoteAction[hidden],
+#webSignOutAction[hidden] {
   display: none;
 }
 

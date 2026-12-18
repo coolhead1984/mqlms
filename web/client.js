@@ -1,0 +1,165 @@
+'use strict';
+
+function validatePublishableKey(key) {
+  if (typeof key !== 'string' || !key) throw new Error('The Supabase publishable key is required.');
+  if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) return;
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = typeof Buffer === 'undefined'
+        ? atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))
+        : Buffer.from(parts[1], 'base64url').toString('utf8');
+      if (JSON.parse(payload).role === 'anon') return;
+    } catch {
+      // Invalid public keys are rejected below.
+    }
+  }
+  throw new Error('Use a Supabase publishable or legacy anon key, never a secret or service-role key.');
+}
+
+class QuoteStudioWebClient {
+  constructor({ url, key, storage, fetch: fetchRequest }) {
+    const endpoint = new URL(url);
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+      || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
+      throw new Error('The Supabase URL must be an HTTPS origin.');
+    }
+    validatePublishableKey(key);
+    this.url = endpoint.origin;
+    this.key = key;
+    this.storage = storage;
+    this.fetch = fetchRequest;
+    this.sessionKey = `quote-studio-session:${this.url}`;
+    this.session = null;
+    this.refreshing = null;
+    const saved = this.storage.getItem(this.sessionKey);
+    if (saved) {
+      try {
+        this.setSession(JSON.parse(saved));
+      } catch {
+        this.storage.removeItem(this.sessionKey);
+        throw new Error('The saved session is invalid. Sign in again.');
+      }
+    }
+  }
+
+  setSession(session) {
+    if (!session || typeof session.access_token !== 'string' || !session.access_token
+      || typeof session.refresh_token !== 'string' || !session.refresh_token
+      || !Number.isFinite(session.expires_at) || !session.user
+      || typeof session.user.email !== 'string' || !session.user.email) {
+      throw new Error('The authentication service returned an invalid session.');
+    }
+    this.storage.setItem(this.sessionKey, JSON.stringify(session));
+    this.session = session;
+  }
+
+  async request(path, { method = 'GET', body, token } = {}) {
+    let response;
+    try {
+      response = await this.fetch(`${this.url}${path}`, {
+        method,
+        headers: {
+          apikey: this.key,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new Error('The workspace service timed out. Check your connection and try again.');
+      }
+      throw error;
+    }
+    if (!response.ok) {
+      let detail;
+      try {
+        detail = await response.json();
+      } catch {
+        detail = null;
+      }
+      if (detail?.code === '40001') throw new Error('The workspace changed elsewhere. Reconnect and review your changes before saving.');
+      if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
+      throw new Error(`The workspace service rejected the request (${response.status}).`);
+    }
+    if (response.status === 204) return null;
+    return response.json();
+  }
+
+  async signIn(email, password) {
+    const session = await this.request('/auth/v1/token?grant_type=password', {
+      method: 'POST', body: { email, password }
+    });
+    this.setSession(session);
+    return session.user;
+  }
+
+  async accessToken() {
+    if (!this.session) throw new Error('Sign in before opening the workspace.');
+    if (Date.now() / 1000 < this.session.expires_at - 60) return this.session.access_token;
+    if (!this.refreshing) {
+      this.refreshing = this.request('/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST', body: { refresh_token: this.session.refresh_token }
+      }).then((session) => {
+        this.setSession(session);
+        return session.access_token;
+      }).finally(() => { this.refreshing = null; });
+    }
+    return this.refreshing;
+  }
+
+  async verifyAccess() {
+    const token = await this.accessToken();
+    const role = await this.request('/rest/v1/rpc/quote_studio_current_role', { method: 'POST', body: {}, token });
+    if (!['admin', 'viewer'].includes(role)) throw new Error('This account is not authorized to access the workspace.');
+    const user = await this.request('/auth/v1/user', { token });
+    if (!user || typeof user.id !== 'string' || !user.id || typeof user.email !== 'string' || !user.email) {
+      throw new Error('The authentication service returned an invalid user.');
+    }
+    return { ...user, role };
+  }
+
+  async readWorkspace() {
+    const token = await this.accessToken();
+    const rows = await this.request('/rest/v1/rpc/quote_studio_read_workspace', { method: 'POST', body: {}, token });
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('The workspace service returned invalid data.');
+    if (!rows.length) return { revision: 0, data: null };
+    const revision = Number(rows[0].revision);
+    if (!Number.isSafeInteger(revision) || revision < 1
+      || !rows[0].data || typeof rows[0].data !== 'object' || Array.isArray(rows[0].data)) {
+      throw new Error('The saved workspace is invalid.');
+    }
+    return { revision, data: rows[0].data };
+  }
+
+  async saveWorkspace(revision, data) {
+    if (!Number.isSafeInteger(revision) || revision < 0 || !data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('The workspace or revision is invalid.');
+    }
+    const token = await this.accessToken();
+    const saved = await this.request('/rest/v1/rpc/quote_studio_save_workspace', {
+      method: 'POST', token, body: { expected_revision: revision, workspace_data: data }
+    });
+    const next = Number(saved);
+    if (!Number.isSafeInteger(next) || next !== revision + 1) throw new Error('The saved workspace revision could not be verified.');
+    return next;
+  }
+
+  async signOut() {
+    try {
+      if (this.session) {
+        const token = await this.accessToken();
+        await this.request('/auth/v1/logout', { method: 'POST', token });
+      }
+    } finally {
+      this.session = null;
+      this.storage.removeItem(this.sessionKey);
+    }
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { QuoteStudioWebClient, validatePublishableKey };
+else globalThis.QuoteStudioWebClient = QuoteStudioWebClient;

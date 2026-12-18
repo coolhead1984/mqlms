@@ -1,0 +1,103 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { QuoteStudioWebClient, validatePublishableKey } = require('../web/client.js');
+
+function createClient(replies) {
+  const calls = [];
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) || null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key)
+  };
+  const fetch = async (url, options) => {
+    calls.push({ url, options });
+    const reply = replies.shift();
+    assert.ok(reply, 'Unexpected request');
+    return {
+      ok: reply.status >= 200 && reply.status < 300,
+      status: reply.status,
+      json: async () => reply.body
+    };
+  };
+  return { client: new QuoteStudioWebClient({ url: 'https://project.example', key: 'sb_publishable_test', storage, fetch }), calls, values };
+}
+
+function session(expiresAt = Date.now() / 1000 + 3600) {
+  return { access_token: 'access', refresh_token: 'refresh', expires_at: expiresAt, user: { id: 'admin-id', email: 'admin@example.test' } };
+}
+
+test('signs in, verifies authorization and saves a revision using the signed-in token', async () => {
+  const { client, calls } = createClient([
+    { status: 200, body: session() },
+    { status: 200, body: 'admin' },
+    { status: 200, body: { id: 'admin-id', email: 'admin@example.test' } },
+    { status: 200, body: [{ revision: 1, data: { quotes: [] } }] },
+    { status: 200, body: 2 }
+  ]);
+  assert.equal((await client.signIn('admin@example.test', 'password')).email, 'admin@example.test');
+  await client.verifyAccess();
+  assert.deepEqual(await client.readWorkspace(), { revision: 1, data: { quotes: [] } });
+  assert.equal(await client.saveWorkspace(1, { quotes: ['new'] }), 2);
+  assert.equal(calls[4].options.headers.Authorization, 'Bearer access');
+  assert.deepEqual(JSON.parse(calls[4].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
+});
+
+test('uses the verified server identity rather than locally stored session metadata', async () => {
+  const { client } = createClient([
+    { status: 200, body: session() },
+    { status: 200, body: 'admin' },
+    { status: 200, body: { id: 'actual-id', email: 'actual@example.test' } }
+  ]);
+  await client.signIn('admin@example.test', 'password');
+  assert.equal((await client.verifyAccess()).id, 'actual-id');
+});
+
+test('concurrent expired-session requests share one refresh', async () => {
+  const { client, calls } = createClient([
+    { status: 200, body: session(1) },
+    { status: 200, body: session() }
+  ]);
+  await client.signIn('admin@example.test', 'password');
+  assert.deepEqual(await Promise.all([client.accessToken(), client.accessToken()]), ['access', 'access']);
+  assert.equal(calls.length, 2);
+});
+
+test('refuses unauthorized access and stale writes without reporting success', async () => {
+  const { client } = createClient([
+    { status: 200, body: session() },
+    { status: 200, body: null },
+    { status: 409, body: { code: '40001' } }
+  ]);
+  await client.signIn('admin@example.test', 'password');
+  await assert.rejects(client.verifyAccess(), /not authorized/);
+  await assert.rejects(client.saveWorkspace(1, {}), /changed elsewhere/);
+});
+
+test('sign-out removes the local session even if revocation fails', async () => {
+  const { client, values } = createClient([
+    { status: 200, body: session() },
+    { status: 500, body: {} }
+  ]);
+  await client.signIn('admin@example.test', 'password');
+  await assert.rejects(client.signOut(), /rejected/);
+  assert.equal(values.size, 0);
+  await assert.rejects(client.accessToken(), /Sign in/);
+});
+
+test('rejects secret keys while accepting publishable and legacy anon keys', () => {
+  assert.doesNotThrow(() => validatePublishableKey('sb_publishable_test'));
+  const key = (role) => `header.${Buffer.from(JSON.stringify({ role })).toString('base64url')}.signature`;
+  assert.doesNotThrow(() => validatePublishableKey(key('anon')));
+  assert.throws(() => validatePublishableKey(key('service_role')), /never a secret/);
+  assert.throws(() => validatePublishableKey('sb_secret_example'), /never a secret/);
+});
+
+test('reports an authentication timeout without creating a session', async () => {
+  const { client } = createClient([]);
+  client.fetch = async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); };
+  await assert.rejects(client.signIn('admin@example.test', 'password'), /timed out/);
+  assert.equal(client.session, null);
+});

@@ -2,6 +2,18 @@
 
 A private quotation, invoice, lead, project and basic cashbook app for Windows and macOS. It recreates the Silver, Gold and Platinum material cards and floor-by-floor item table in the supplied La Casa quote, with separate sales, project and accounting workflows. Business history is stored in Google Drive; an internet connection and your Google OAuth client ID are required to use the app.
 
+## Web conversion preview
+
+The web build is an **Admin and read-only Viewer preview, not production-ready**. It starts with an empty Supabase workspace, an empty item library and quotation number 001; it does not access or delete existing Google Drive records. Some existing interface messages still refer to Drive. Sales, Designer and Accountant access is not yet implemented for the web. Do not use real business data or connect the production domain until granular permissions, browser workflows, backups and deployment have been validated.
+
+To try the preview in a new Supabase project:
+
+1. Run `web/workspace.sql` once in the project's SQL editor. Create test users in Supabase Authentication, then use the SQL editor to add each administrator's UUID to `public.quote_studio_admins` and each viewer's UUID to `public.quote_studio_viewers`. Only administrators can write; viewers receive a restricted sales-data projection without accounting, HR or activity records. Other users cannot access the workspace. Do not grant users direct access to the tables.
+2. Set `SUPABASE_URL` to the project's HTTPS URL and `SUPABASE_PUBLISHABLE_KEY` to its publishable key (or legacy anon key), then run `npm run build:web`. **Never use a secret or service-role key.** The output is `dist/web-preview`.
+3. `render.yaml` describes an optional separate Render static-site preview. It does not configure `books.lacasa-decors.com`. Set the same two public values in Render; configuring DNS and deploying requires access to the respective accounts.
+
+The preview stores the workspace in Supabase rather than on the Render filesystem. Overlapping saves are rejected instead of silently replacing a newer revision. If a save fails, a recovery copy is available in the current browser tab to the same authenticated account, with a download option before discarding it. It may contain sensitive data and is **not a backup**: closing the tab can permanently lose it. Keep the tab open until saving succeeds or the recovery is downloaded. Sign out after use. The Supabase free plan does not include automatic backups.
+
 ## Open the app
 
 ### Install from a desktop package

@@ -1,0 +1,58 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { validatePublishableKey } = require('./client.js');
+
+const root = path.resolve(__dirname, '..');
+const output = path.join(root, 'dist', 'web-preview');
+const url = process.env.SUPABASE_URL;
+const key = process.env.SUPABASE_PUBLISHABLE_KEY;
+
+if (!url) throw new Error('SUPABASE_URL is required.');
+const endpoint = new URL(url);
+if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+  || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
+  throw new Error('SUPABASE_URL must be an HTTPS origin.');
+}
+validatePublishableKey(key);
+
+const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const googleScript = /  <script src="https:\/\/accounts\.google\.com\/gsi\/client" async defer><\/script>\r?\n/;
+const appScript = '  <script src="app.js"></script>';
+const topbarEnd = /        <\/div>\r?\n      <\/header>/;
+if (!googleScript.test(original) || !original.includes(appScript) || !topbarEnd.test(original)) {
+  throw new Error('The application shell changed; review the web build before deploying.');
+}
+
+fs.mkdirSync(path.join(output, 'assets'), { recursive: true });
+fs.mkdirSync(path.join(output, 'web'), { recursive: true });
+
+for (const name of ['app.js', 'styles.css']) {
+  fs.copyFileSync(path.join(root, name), path.join(output, name));
+}
+for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
+  fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
+}
+for (const name of ['client.js', 'bridge.js']) {
+  fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
+}
+
+const html = original
+  .replace(googleScript, '')
+  .replace('Private quotation, invoice, lead and project management with history stored in Google Drive.', 'Private quotation, invoice, lead and project management.')
+  .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
+  .replace(appScript, [
+    '  <script src="web/config.js"></script>',
+    '  <script src="web/client.js"></script>',
+    '  <script src="web/bridge.js"></script>',
+    appScript
+  ].join('\n'));
+fs.writeFileSync(path.join(output, 'index.html'), html);
+
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+manifest.description = 'Private quotation, invoice, lead and project management.';
+fs.writeFileSync(path.join(output, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+const config = JSON.stringify({ url: endpoint.origin, key }).replace(/</g, '\\u003c');
+fs.writeFileSync(path.join(output, 'web', 'config.js'), `window.QUOTE_STUDIO_WEB_CONFIG = ${config};\n`);
+console.log(`Built web preview in ${output}`);
