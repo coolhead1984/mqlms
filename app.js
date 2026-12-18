@@ -240,7 +240,7 @@ const LEGACY_HR_DEDUCTION_FIELDS = [['pf', 'PF'], ['esi', 'ESI'], ['professional
 
 const ROLE_DEFINITIONS = [
   { id: 'admin', name: 'Admin', description: 'Full access to all workspace data and settings.', permissions: ['*'] },
-  { id: 'accountant', name: 'Accountant', description: 'Manage cashbook entries and journals; view financial statements.', permissions: ['view.dashboard', 'view.accounting', 'accounting.edit'] },
+  { id: 'accountant', name: 'Accountant', description: 'Manage bookkeeping without access to invoice details.', permissions: ['view.dashboard', 'view.accounting', 'accounting.edit'] },
   { id: 'sales', name: 'Sales', description: 'Manage customers, leads, quotations, invoices, exports and projects.', permissions: ['view.dashboard', 'view.customers', 'customers.edit', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.invoices', 'view.invoiceDetails', 'invoices.edit', 'invoices.export', 'view.leads', 'leads.edit', 'leads.export', 'view.projects', 'projects.edit'] },
   { id: 'designer', name: 'Designer', description: 'Manage customers, quotations and project tasks; view the line item library.', permissions: ['view.dashboard', 'view.customers', 'customers.edit', 'view.quotes', 'view.quoteDetails', 'quotes.edit', 'view.projects', 'projects.edit', 'view.catalog'] },
   { id: 'viewer', name: 'Viewer', description: 'Read-only access to the dashboard, customers, quotations, invoices, leads, projects and library.', permissions: ['view.dashboard', 'view.customers', 'view.quotes', 'view.quoteDetails', 'view.invoices', 'view.invoiceDetails', 'view.leads', 'view.projects', 'view.catalog'] }
@@ -366,6 +366,7 @@ function permissionForView(view) {
     leads: 'view.leads',
     projects: 'view.projects',
     reports: 'view.dashboard',
+    bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
     catalog: 'view.catalog',
     settings: 'settings.edit'
@@ -449,6 +450,9 @@ const ACTION_PERMISSIONS = {
   'accounting-edit': 'accounting.edit',
   'accounting-cancel': 'accounting.edit',
   'accounting-delete': 'accounting.edit',
+  'business-report-tab': 'view.dashboard',
+  'bookkeeping-tab': 'view.accounting',
+  'bookkeeping-void': 'accounting.edit',
   'ledger-open': 'view.accounting',
   'cashbook-open': 'view.accounting',
   'ledger-activate': 'settings.edit',
@@ -467,6 +471,7 @@ function permissionForInput(target) {
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
   if (target.closest('#leadForm')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('[data-bookkeeping-form]')) return 'accounting.edit';
   if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
   if (target.closest('#accountingForm') || target.closest('#ledgerJournalForm')) return 'accounting.edit';
   if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
@@ -713,6 +718,165 @@ function readReportPeriod(form, allowAll = true) {
 
 function dateInReportPeriod(date, period) {
   return period.preset === 'all' || (validAccountingDate(date) && date >= period.start && date <= period.end);
+}
+
+function bookkeepingAmount(value, allowZero = false) {
+  const text = String(value).trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) throw new Error('Enter a valid amount with at most two decimal places.');
+  const [whole, fraction = ''] = text.split('.');
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents > ACCOUNTING_MAX_CENTS || (allowZero ? cents < 0 : cents <= 0)) {
+    throw new Error(`Enter an amount ${allowZero ? 'from zero' : 'greater than zero'} up to 1,000,000,000.`);
+  }
+  return cents;
+}
+
+function normalizeBookkeeping(value) {
+  if (value == null) return null;
+  const invalid = () => { throw new Error('Bookkeeping data is invalid. Preserve the workspace backup before reconnecting.'); };
+  if (typeof value !== 'object' || value.version !== 1 || !validAccountingDate(value.openingDate)
+    || !CURRENCY_OPTIONS.some(([code]) => code === value.currency) || !Array.isArray(value.accounts)
+    || value.accounts.length !== 3 || !Array.isArray(value.entries)) invalid();
+  const accounts = value.accounts.map((account) => {
+    if (!account || typeof account.id !== 'string' || !account.id || typeof account.name !== 'string'
+      || !account.name.trim() || account.name.length > 100 || !Number.isSafeInteger(account.openingCents)
+      || account.openingCents < 0 || account.openingCents > ACCOUNTING_MAX_CENTS) invalid();
+    return { id: account.id, name: account.name, openingCents: account.openingCents };
+  });
+  if (new Set(accounts.map((account) => account.id)).size !== accounts.length
+    || new Set(accounts.map((account) => account.name.trim().toLocaleLowerCase())).size !== accounts.length) invalid();
+  const ids = new Set(accounts.map((account) => account.id));
+  const types = ['bill', 'vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation', 'void'];
+  const entries = value.entries.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
+      || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !entry.createdAt
+      || typeof entry.accountId !== 'string' || typeof entry.toAccountId !== 'string'
+      || typeof entry.billId !== 'string' || typeof entry.invoiceId !== 'string'
+      || typeof entry.paymentId !== 'string' || typeof entry.targetId !== 'string'
+      || typeof entry.party !== 'string' || entry.party.length > 160
+      || typeof entry.description !== 'string' || entry.description.length > 500
+      || !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 0 || entry.amountCents > ACCOUNTING_MAX_CENTS) invalid();
+    if (['vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation'].includes(entry.type)
+      && !ids.has(entry.accountId)) invalid();
+    if (entry.type === 'transfer' && (!ids.has(entry.toAccountId) || entry.toAccountId === entry.accountId)) invalid();
+    if (['bill', 'vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out'].includes(entry.type)
+      && entry.amountCents <= 0) invalid();
+    if (entry.type === 'vendor-payment' && !entry.billId) invalid();
+    if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
+    if (entry.type === 'void' && !entry.targetId) invalid();
+    return { id: entry.id, type: entry.type, date: entry.date, createdAt: entry.createdAt,
+      accountId: entry.accountId, toAccountId: entry.toAccountId, billId: entry.billId,
+      invoiceId: entry.invoiceId, paymentId: entry.paymentId, targetId: entry.targetId,
+      party: entry.party, description: entry.description, amountCents: entry.amountCents };
+  });
+  if (new Set(entries.map((entry) => entry.id)).size !== entries.length) invalid();
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const voided = new Set(entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const activeAllocations = new Set();
+  for (const entry of entries) {
+    if (entry.type === 'vendor-payment' && byId.get(entry.billId)?.type !== 'bill') invalid();
+    if (entry.type === 'vendor-payment' && (entry.date < byId.get(entry.billId).date || (voided.has(entry.billId) && !voided.has(entry.id)))) invalid();
+    if (entry.type === 'void' && (!byId.has(entry.targetId) || byId.get(entry.targetId).type === 'void')) invalid();
+    if (!['bill', 'allocation', 'void'].includes(entry.type) && entry.date < value.openingDate) invalid();
+    if (entry.type === 'allocation' && !voided.has(entry.id)) {
+      const key = `${entry.invoiceId}\u0000${entry.paymentId}`;
+      if (activeAllocations.has(key)) throw new Error('Conflicting account assignments for an invoice payment. Preserve both copies and resolve the conflict.');
+      activeAllocations.add(key);
+    }
+  }
+  for (const bill of entries.filter((entry) => entry.type === 'bill' && !voided.has(entry.id))) {
+    const paid = entries.filter((entry) => entry.type === 'vendor-payment' && entry.billId === bill.id && !voided.has(entry.id))
+      .reduce((sum, entry) => sum + entry.amountCents, 0);
+    if (!Number.isSafeInteger(paid) || paid > bill.amountCents) invalid();
+  }
+  return { version: 1, openingDate: value.openingDate, currency: value.currency, accounts, entries };
+}
+
+function mergeBookkeeping(local, remote) {
+  const first = normalizeBookkeeping(local);
+  const second = normalizeBookkeeping(remote);
+  if (!first) return second;
+  if (!second) return first;
+  if (JSON.stringify({ ...first, entries: [] }) !== JSON.stringify({ ...second, entries: [] })) {
+    throw new Error('Bookkeeping opening balances differ between workspaces. Preserve both copies and resolve the conflict.');
+  }
+  return normalizeBookkeeping({ ...first, entries: mergeLedgerRecords(first.entries, second.entries, 'Bookkeeping') });
+}
+
+function bookkeepingData(data, period, through) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  if (!book) return null;
+  if (!validAccountingDate(through) || through < book.openingDate) {
+    throw new Error('Choose an end date on or after the bookkeeping opening date.');
+  }
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const entries = book.entries.filter((entry) => entry.type !== 'void' && !voided.has(entry.id));
+  const allocations = new Map();
+  for (const entry of entries.filter((entry) => entry.type === 'allocation')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))) {
+    allocations.set(`${entry.invoiceId}\u0000${entry.paymentId}`, entry.accountId);
+  }
+  const balances = new Map(book.accounts.map((account) => [account.id, account.openingCents]));
+  const change = (accountId, amount) => {
+    const total = balances.get(accountId) + amount;
+    if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping balances exceed the supported precision.');
+    balances.set(accountId, total);
+  };
+  const receipts = [];
+  let missingPaymentDates = 0;
+  let missingInvoiceDates = 0;
+  let receivables = 0;
+  let customerAdvances = 0;
+  for (const invoice of data.invoices.filter((item) => item.snapshot.companyDetails.currency === book.currency)) {
+    const issued = invoice.snapshot.issueDate;
+    let receivedThrough = 0;
+    for (const payment of invoice.payments) {
+      const cents = invoicePaymentCents(invoice, payment);
+      if (!validAccountingDate(payment.date)) {
+        missingPaymentDates += 1;
+        continue;
+      }
+      if (payment.date > through) continue;
+      receivedThrough += cents;
+      const accountId = allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
+      receipts.push({ invoiceId: invoice.id, paymentId: payment.id, number: invoice.number,
+        party: invoice.clientName, date: payment.date, amountCents: cents, accountId });
+      if (payment.date >= book.openingDate && accountId) change(accountId, cents);
+    }
+    if (!validAccountingDate(issued)) {
+      missingInvoiceDates += 1;
+      continue;
+    }
+    const total = issued <= through ? Math.round(invoicePaymentTotals(invoice).invoiceTotal * 100) : 0;
+    receivables += Math.max(0, total - receivedThrough);
+    customerAdvances += Math.max(0, receivedThrough - total);
+  }
+  const bills = entries.filter((entry) => entry.type === 'bill' && entry.date <= through);
+  for (const entry of entries) {
+    if (entry.date > through || entry.date < book.openingDate) continue;
+    if (['vendor-payment', 'vendor-expense', 'salary', 'owner-out', 'transfer'].includes(entry.type)) change(entry.accountId, -entry.amountCents);
+    if (entry.type === 'owner-in') change(entry.accountId, entry.amountCents);
+    if (entry.type === 'transfer') change(entry.toAccountId, entry.amountCents);
+  }
+  const billRows = bills.map((bill) => {
+    const paid = entries.filter((entry) => entry.type === 'vendor-payment' && entry.billId === bill.id && entry.date <= through)
+      .reduce((sum, entry) => sum + entry.amountCents, 0);
+    if (!Number.isSafeInteger(paid) || paid > bill.amountCents) throw new Error(`Payments for vendor bill ${bill.party} exceed its amount.`);
+    return { ...bill, paidCents: paid, dueCents: bill.amountCents - paid };
+  });
+  const periodEntries = entries.filter((entry) => entry.date >= book.openingDate && entry.date <= through && dateInReportPeriod(entry.date, period));
+  const periodReceipts = receipts.filter((entry) => entry.date >= book.openingDate && dateInReportPeriod(entry.date, period));
+  const sum = (items) => {
+    const total = items.reduce((result, item) => result + item.amountCents, 0);
+    if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
+    return total;
+  };
+  const spending = periodEntries.filter((entry) => ['vendor-payment', 'vendor-expense', 'salary'].includes(entry.type));
+  const unallocated = receipts.filter((entry) => entry.date >= book.openingDate && !entry.accountId);
+  if (![receivables, customerAdvances].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
+  return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, billRows,
+    collectionsCents: sum(periodReceipts), spendingCents: sum(spending),
+    receivables, customerAdvances, unallocated, missingPaymentDates, missingInvoiceDates };
 }
 
 function normalizeAccountingEntries(value) {
@@ -1114,7 +1278,7 @@ function withoutSharedImages(settings) {
 }
 
 function workspaceHasHistory(data) {
-  return data.ledgerEnabled === true || [
+  return data.ledgerEnabled === true || data.bookkeeping != null || [
     'quotes', 'invoices', 'customers', 'leads', 'projects', 'accountingEntries',
     'ledgerAccounts', 'ledgerJournals', 'ledgerVendors', 'hrEvents', 'activityLog',
     'deletedQuoteIds', 'deletedInvoiceIds', 'deletedLeadIds', 'deletedProjectIds',
@@ -1363,6 +1527,7 @@ function mergeDriveData(local, remote) {
     ledgerJournals,
     ledgerVendors,
     accountingEntries,
+    bookkeeping: mergeBookkeeping(local.bookkeeping, remote.bookkeeping),
     deletedAccountingEntryIds,
     hrEvents: mergeHrEvents(local.hrEvents, remote.hrEvents),
     deletedActivityIds,
@@ -1393,6 +1558,7 @@ function makeDefaultState() {
     quotes: [],
     invoices: [],
     accountingEntries: [],
+    bookkeeping: null,
     deletedAccountingEntryIds: [],
     ledgerEnabled: false,
     ledgerAccounts: [],
@@ -1576,6 +1742,8 @@ let toastTimer = 0;
 let cashbookPeriod = { preset: 'this-month', ...reportPresetDates('this-month') };
 let editingAccountingEntryId = '';
 let accountingTab = 'ledger';
+let businessReportTab = 'invoices';
+let bookkeepingTab = 'accounts';
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -1949,7 +2117,7 @@ function hydrateState(value) {
     version: 1,
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'accounting', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -1963,6 +2131,7 @@ function hydrateState(value) {
     ledgerJournals,
     ledgerVendors,
     accountingEntries: normalizeAccountingEntries(value.accountingEntries),
+    bookkeeping: normalizeBookkeeping(value.bookkeeping),
     hrEvents: normalizeHrEvents(value.hrEvents),
     leads,
     projects,
@@ -2078,6 +2247,7 @@ const projectCount = document.getElementById('projectCount');
 const toast = document.getElementById('toast');
 const storageStatus = document.getElementById('storageStatus');
 const newQuoteAction = document.getElementById('newQuoteAction');
+const newLeadAction = document.getElementById('newLeadAction');
 const hasDesktopGoogleDriveAuth = typeof window.quoteStudio?.googleDriveAuth?.getAccessToken === 'function';
 
 function persistDesktopGoogleDriveClientId(clientId) {
@@ -2098,6 +2268,8 @@ function showToast(message, isError = false) {
 function setSidebarCollapsed(collapsed, persist = true) {
   sidebarCollapsed = collapsed;
   document.body?.classList?.toggle('sidebar-collapsed', collapsed);
+  document.body?.classList?.toggle('mobile-sidebar-open', !collapsed && window.matchMedia('(max-width: 820px)').matches);
+  document.getElementById('mobileMenuButton')?.setAttribute('aria-expanded', String(!collapsed));
   const button = document.getElementById('sidebarToggle');
   if (typeof button?.setAttribute === 'function') {
     const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
@@ -2146,6 +2318,7 @@ function saveState({ syncDrive = true } = {}) {
           quotes: [],
           invoices: [],
           accountingEntries: [],
+          bookkeeping: null,
           ledgerAccounts: [],
           ledgerJournals: [],
           ledgerVendors: [],
@@ -2579,6 +2752,7 @@ function updateNavigation() {
     salesNavigation.hidden = ![...salesNavigation.querySelectorAll('[data-nav]')].some((button) => !button.hidden);
   }
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
+  newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
 }
 
 function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
@@ -2592,7 +2766,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'accounting', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (!hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
@@ -2672,7 +2846,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     leads: 'Lead management',
     projects: 'Project management',
     reports: 'Reports',
-    accounting: 'Accounting',
+    bookkeeping: 'Bookkeeping',
     builder: quote ? `Quotation ${quote.number}` : 'New quotation',
     catalog: 'Line item library',
     settings: 'Settings'
@@ -2681,7 +2855,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
 
   if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
-  else if (currentView === 'accounting') pageContent.innerHTML = renderAccounting();
+  else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
   else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
@@ -3219,11 +3393,310 @@ function renderCashbook() {
     </section>`;
 }
 
+function bookkeepingAccountOptions(book, selected = '') {
+  return `<option value="">Choose account</option>${book.accounts.map((account) =>
+    `<option value="${escapeHtml(account.id)}" ${selected === account.id ? 'selected' : ''}>${escapeHtml(account.name)}</option>`
+  ).join('')}`;
+}
+
+function bookkeepingEntry(type, values = {}) {
+  return {
+    id: makeId('book'), type, date: values.date || localDateString(), createdAt: new Date().toISOString(),
+    accountId: values.accountId || '', toAccountId: values.toAccountId || '', billId: values.billId || '',
+    invoiceId: values.invoiceId || '', paymentId: values.paymentId || '', targetId: values.targetId || '',
+    party: values.party || '', description: values.description || '', amountCents: values.amountCents || 0
+  };
+}
+
+function saveBookkeeping(next, message) {
+  const previous = state.bookkeeping;
+  state.bookkeeping = normalizeBookkeeping(next);
+  if (!saveState() || !driveHistoryReady) {
+    state.bookkeeping = previous;
+    return false;
+  }
+  showView('bookkeeping', { syncDrive: false });
+  showToast(`${message} Waiting for the cloud save.`);
+  return true;
+}
+
+function submitBookkeeping(form) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  const type = form.dataset.bookkeepingForm;
+  try {
+    if (type === 'setup') {
+      if (state.bookkeeping) throw new Error('Bookkeeping is already set up.');
+      const openingDate = read('openingDate');
+      if (!validAccountingDate(openingDate) || openingDate > localDateString()) throw new Error('Choose a valid opening date that is not in the future.');
+      const accounts = ['bank1', 'bank2', 'cash'].map((id) => ({
+        id, name: read(`${id}Name`), openingCents: bookkeepingAmount(read(`${id}Balance`), true)
+      }));
+      if (accounts.some((account) => !account.name || account.name.length > 100)
+        || new Set(accounts.map((account) => account.name.toLocaleLowerCase())).size !== 3) {
+        throw new Error('Enter three different account names.');
+      }
+      return saveBookkeeping({ version: 1, openingDate, currency: state.settings.currency, accounts, entries: [] }, 'Opening balances recorded.');
+    }
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) throw new Error('Set up opening balances first.');
+    const accountId = read('accountId');
+    const account = book.accounts.find((item) => item.id === accountId);
+    if (!account) throw new Error('Choose a valid account.');
+    let entry;
+    let replacedAllocations = [];
+    if (type === 'allocation') {
+      const invoiceId = read('invoiceId');
+      const paymentId = read('paymentId');
+      const invoice = state.invoices.find((item) => item.id === invoiceId);
+      const payment = invoice?.payments.find((item) => item.id === paymentId);
+      if (!payment || invoice.snapshot.companyDetails.currency !== book.currency) throw new Error('The invoice payment is unavailable in this bookkeeping currency.');
+      if (!validAccountingDate(payment.date) || payment.date < book.openingDate) throw new Error('Only payments dated on or after the opening date can be allocated.');
+      const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+      replacedAllocations = book.entries.filter((item) => item.type === 'allocation' && item.invoiceId === invoiceId
+        && item.paymentId === paymentId && !voided.has(item.id)).map((item) => bookkeepingEntry('void', { targetId: item.id }));
+      entry = bookkeepingEntry('allocation', { accountId, invoiceId, paymentId });
+    } else {
+      const date = read('date');
+      if (!validAccountingDate(date) || date < book.openingDate) throw new Error('Choose a valid date on or after the opening date.');
+      const amountCents = bookkeepingAmount(read('amount'));
+      const party = read('party');
+      const description = read('description');
+      if (party.length > 160 || description.length > 500) throw new Error('The name or description is too long.');
+      if (type === 'transfer') {
+        const toAccountId = read('toAccountId');
+        if (!book.accounts.some((item) => item.id === toAccountId) || accountId === toAccountId) throw new Error('Choose two different accounts.');
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, toAccountId, description });
+      } else if (type === 'vendor-payment') {
+        const billId = read('billId');
+        const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+        const bill = book.entries.find((item) => item.id === billId && item.type === 'bill' && !voided.has(item.id));
+        if (!bill || date < bill.date) throw new Error('Choose an existing bill and a payment date on or after its date.');
+        const paid = book.entries.filter((item) => item.type === 'vendor-payment' && item.billId === billId && !voided.has(item.id))
+          .reduce((sum, item) => sum + item.amountCents, 0);
+        if (!Number.isSafeInteger(paid) || amountCents > bill.amountCents - paid) throw new Error('The payment exceeds the unpaid bill amount.');
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, party: bill.party, description });
+      } else if (['vendor-expense', 'salary', 'owner-in', 'owner-out'].includes(type)) {
+        if (!party) throw new Error('Enter the vendor, employee or owner name.');
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, party, description });
+      } else {
+        throw new Error('This bookkeeping entry is not supported.');
+      }
+    }
+    return saveBookkeeping({ ...book, entries: [...book.entries, ...replacedAllocations, entry] }, 'Entry recorded.');
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The bookkeeping entry could not be saved.', true);
+  }
+}
+
+function saveVendorBill(form) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) throw new Error('Set up opening balances first.');
+    const date = String(values.get('date') || '');
+    const party = String(values.get('party') || '').trim();
+    const description = String(values.get('description') || '').trim();
+    const amountCents = bookkeepingAmount(values.get('amount'));
+    if (!validAccountingDate(date) || !party || party.length > 160 || description.length > 500) throw new Error('Enter a valid bill date, vendor and description.');
+    const entry = bookkeepingEntry('bill', { date, party, description, amountCents });
+    return saveBookkeeping({ ...book, entries: [...book.entries, entry] }, 'Vendor bill recorded.');
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The vendor bill could not be saved.', true);
+  }
+}
+
+function voidBookkeepingEntry(id) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) return showToast('A connected bookkeeping editor is required.', true);
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    const entry = book?.entries.find((item) => item.id === id);
+    if (!entry || entry.type === 'void' || book.entries.some((item) => item.type === 'void' && item.targetId === id)) {
+      throw new Error('This bookkeeping entry is unavailable.');
+    }
+    const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+    if (entry.type === 'bill' && book.entries.some((item) => item.type === 'vendor-payment' && item.billId === id && !voided.has(item.id))) {
+      throw new Error('Reverse this bill’s payments before reversing the bill.');
+    }
+    if (!window.confirm('Reverse this bookkeeping entry? It will be excluded from balances and reports.')) return;
+    return saveBookkeeping({ ...book, entries: [...book.entries, bookkeepingEntry('void', { targetId: id })] }, 'Entry reversed.');
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The entry could not be reversed.', true);
+  }
+}
+
+function bookkeepingFormFields(book, { partyLabel = '', destination = false } = {}) {
+  return `<label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
+    <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="1000000000" required></label>
+    <label class="field-group"><span class="field-label">${destination ? 'From account' : 'Account'}</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book)}</select></label>
+    ${destination ? `<label class="field-group"><span class="field-label">To account</span><select class="form-control" name="toAccountId" required>${bookkeepingAccountOptions(book)}</select></label>` : ''}
+    ${partyLabel ? `<label class="field-group"><span class="field-label">${partyLabel}</span><input class="form-control" name="party" maxlength="160" required></label>` : ''}
+    <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label>`;
+}
+
+function bookkeepingEntryForm(book, type, title, options = {}) {
+  if (!hasPermission('accounting.edit')) return '';
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2></div></div><div class="section-card-body">
+    <form data-bookkeeping-form="${type}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book, options)}</div>
+      <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
+}
+
+function renderBookkeeping() {
+  const book = normalizeBookkeeping(state.bookkeeping);
+  const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record cash, bank movements, expenses and owner transactions.</p></div></div>`;
+  if (!book) {
+    if (!hasPermission('accounting.edit')) return `${heading}<p class="report-notice">An administrator must set up opening balances.</p>`;
+    return `${heading}<section class="section-card"><div class="section-card-heading"><div><h2>Set opening balances</h2><p>Enter balances at the start of the chosen date. Earlier payments are not added again.</p></div></div>
+      <div class="section-card-body"><form data-bookkeeping-form="setup"><div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="openingDate" value="${localDateString()}" required></label>
+        ${[['bank1', 'Bank 1'], ['bank2', 'Bank 2'], ['cash', 'Cash locker']].map(([id, label]) => `
+          <label class="field-group"><span class="field-label">${label} name</span><input class="form-control" name="${id}Name" value="${label}" maxlength="100" required></label>
+          <label class="field-group"><span class="field-label">${label} opening balance (${escapeHtml(state.settings.currency)})</span><input class="form-control" name="${id}Balance" type="number" min="0" max="1000000000" step="0.01" value="0" required></label>`).join('')}
+        </div><p class="field-help">Opening balances and currency cannot be changed after setup. Check them before saving.</p>
+        <button class="button button-primary" type="submit">Start bookkeeping</button></form></div></section>`;
+  }
+  let data;
+  try {
+    data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+  } catch (error) {
+    return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
+  }
+  const tabs = [['accounts', 'Accounts'], ['collections', 'Collections'], ['expenses', 'Expenses'], ['vendors', 'Vendor bills'], ['owners', 'Owners']];
+  const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
+    `<button class="button ${bookkeepingTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="bookkeeping-tab" data-book-tab="${id}" aria-pressed="${bookkeepingTab === id}">${label}</button>`
+  ).join('')}</nav>`;
+  const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) need an account. Account balances are incomplete until allocated in Collections.</p>` : '';
+  const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
+  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
+    ${hasPermission('accounting.edit') ? `<td><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button></td>` : ''}</tr>`).join('');
+  const table = (items) => `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>${hasPermission('accounting.edit') ? '<th></th>' : ''}</tr></thead><tbody>${rows(items) || '<tr><td colspan="6">No entries yet.</td></tr>'}</tbody></table></div>`;
+  let content = '';
+  if (bookkeepingTab === 'accounts') {
+    content = `<div class="stat-grid">${book.accounts.map((account) => `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(data.balances.get(account.id) / 100, book.currency)}</div></div></article>`).join('')}</div>
+      <p class="field-help">Balances start on ${escapeHtml(book.openingDate)} and exclude unallocated payments. Transfers are not income or spending.</p>
+      ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
+      <section class="section-card"><div class="section-card-heading"><h2>Transfers</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => entry.type === 'transfer'))}</div></section>`;
+  } else if (bookkeepingTab === 'collections') {
+    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received</h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Amount</th><th>Account</th></tr></thead><tbody>
+      ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td>
+        ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
+      </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
+  } else if (bookkeepingTab === 'expenses') {
+    content = `${bookkeepingEntryForm(book, 'vendor-expense', 'Pay a vendor without a bill', { partyLabel: 'Vendor' })}
+      ${bookkeepingEntryForm(book, 'salary', 'Pay salary', { partyLabel: 'Employee' })}
+      <section class="section-card"><div class="section-card-heading"><h2>Expenses</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['vendor-expense', 'vendor-payment', 'salary'].includes(entry.type)))}</div></section>`;
+  } else if (bookkeepingTab === 'vendors') {
+    content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><h2>Add vendor bill</h2></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
+      <label class="field-group"><span class="field-label">Vendor</span><input class="form-control" name="party" maxlength="160" required></label>
+      <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
+      <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label></div><p class="field-help">For bills dated before the opening date, enter only the amount still owed at opening.</p><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save bill</button></div></form></div></section>` : ''}
+      ${data.billRows.map((bill) => `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(bill.party)}</h2><p>${escapeHtml(bill.date)} · ${escapeHtml(bill.description || 'Vendor bill')} · Due ${money(bill.dueCents / 100, book.currency)}</p></div></div><div class="section-card-body">
+        ${bill.dueCents && hasPermission('accounting.edit') ? `<form data-bookkeeping-form="vendor-payment"><input type="hidden" name="billId" value="${escapeHtml(bill.id)}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book)}</div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Record payment</button></div></form>` : ''}
+        ${hasPermission('accounting.edit') ? `<button class="button button-secondary" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button>` : ''}</div></section>`).join('') || '<p class="field-help">No vendor bills yet.</p>'}`;
+  } else if (bookkeepingTab === 'owners') {
+    content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
+      ${bookkeepingEntryForm(book, 'owner-out', 'Owner withdrawal', { partyLabel: 'Owner' })}
+      <section class="section-card"><div class="section-card-heading"><h2>Owner transactions</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}</div></section>`;
+  }
+  return `${heading}${tabBar}${warning}${content}`;
+}
+
+function renderBookkeepingReport(tab, period) {
+  if (!state.bookkeeping) return `<section class="section-card"><div class="section-card-body"><p>Set up bookkeeping before viewing this report.</p><button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></div></section>`;
+  const through = period.preset === 'all' ? localDateString() : period.end;
+  let data;
+  try {
+    data = bookkeepingData(state, period, through);
+  } catch (error) {
+    return `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'The report could not be calculated.')}</p>`;
+  }
+  const { book } = data;
+  const names = new Map(book.accounts.map((account) => [account.id, account.name]));
+  const sum = (items) => {
+    const total = items.reduce((result, item) => result + item.amountCents, 0);
+    if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
+    return total;
+  };
+  const format = (cents) => money(cents / 100, book.currency);
+  const itemRows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(names.get(item.accountId) || '—')}</td><td>${format(item.amountCents)}</td></tr>`).join('');
+  const table = (rows, headers = '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>') =>
+    `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || '<tr><td colspan="5">No entries for this period.</td></tr>'}</tbody></table></div>`;
+  const otherCurrencies = state.invoices.some((invoice) => invoice.snapshot.companyDetails.currency !== book.currency);
+  const warnings = [
+    ...(data.unallocated.length ? [`${data.unallocated.length} invoice payment(s) are unallocated; account balances are incomplete.`] : []),
+    ...(data.missingPaymentDates ? [`${data.missingPaymentDates} invoice payment(s) have no valid date and are excluded.`] : []),
+    ...(data.missingInvoiceDates ? [`${data.missingInvoiceDates} invoice(s) have no valid issue date and are excluded from customer dues.`] : []),
+    ...(otherCurrencies ? [`Invoices in other currencies are excluded; amounts are not converted.`] : []),
+    ...([...data.balances.values()].some((balance) => balance < 0) ? ['One or more accounts have a negative balance; check opening balances and entries.'] : [])
+  ];
+  let title = '';
+  let content = '';
+  try {
+    if (tab === 'collection') {
+      title = 'Collection';
+      content = `<p>Invoice payments received on or after the opening date. Independent project payments are not included.</p>${table(data.periodReceipts.map((item) =>
+        `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.party || '—' : '—')}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.number : 'Invoice payment')}</td><td>${escapeHtml(names.get(item.accountId) || 'Unallocated')}</td><td>${format(item.amountCents)}</td></tr>`).join(''))}
+        <p><strong>Total collected: ${format(data.collectionsCents)}</strong></p>`;
+    } else if (tab === 'deposits') {
+      title = 'Deposits and balances';
+      content = `<p>Account balances as of ${escapeHtml(through)}. Transfers between accounts are not income.</p>${table(book.accounts.map((account) =>
+        `<tr><td>${escapeHtml(account.name)}</td><td>${format(data.balances.get(account.id))}</td></tr>`).join(''), '<th>Account</th><th>Balance</th>')}`;
+    } else if (tab === 'spending') {
+      title = 'Spending';
+      content = `<p>Vendor payments and salary paid in the selected period.</p>${table(itemRows(data.spending))}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+    } else if (tab === 'profit-loss') {
+      title = 'Profit & loss (cash basis)';
+      content = `<p>Invoice payments received minus vendor and salary payments, including tax. Owner transactions and transfers are excluded. This is not a statutory or tax statement.</p>
+        <p>Collections: <strong>${format(data.collectionsCents)}</strong></p><p>Spending: <strong>${format(data.spendingCents)}</strong></p>
+        <p>Cash surplus / shortfall: <strong>${format(data.collectionsCents - data.spendingCents)}</strong></p>`;
+    } else if (tab === 'owners') {
+      title = 'Owners';
+      const contributions = data.periodEntries.filter((entry) => entry.type === 'owner-in');
+      const withdrawals = data.periodEntries.filter((entry) => entry.type === 'owner-out');
+      content = `<p>Contributions: <strong>${format(sum(contributions))}</strong> · Withdrawals: <strong>${format(sum(withdrawals))}</strong></p>${table(itemRows([...contributions, ...withdrawals]))}`;
+    } else if (tab === 'balance-sheet') {
+      title = 'Balance sheet (simplified)';
+      const cash = [...data.balances.values()].reduce((total, balance) => total + balance, 0);
+      const payable = data.billRows.reduce((total, bill) => total + bill.dueCents, 0);
+      const net = cash + data.receivables - payable - data.customerAdvances;
+      if (![cash, payable, net].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
+      content = `<p>Snapshot as of ${escapeHtml(through)} using current invoice details. It excludes unrecorded assets, liabilities, taxes and opening owner equity; it is not a formal balance sheet.</p>
+        <p>Cash and bank: <strong>${format(cash)}</strong></p><p>Customer dues: <strong>${format(data.receivables)}</strong></p>
+        <p>Vendor dues: <strong>${format(payable)}</strong></p><p>Customer advances: <strong>${format(data.customerAdvances)}</strong></p>
+        <p>Net of listed amounts: <strong>${format(net)}</strong></p>`;
+    }
+  } catch (error) {
+    return `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'The report could not be calculated.')}</p>`;
+  }
+  return `${warnings.map((warning) => `<p class="report-notice" role="status">${escapeHtml(warning)}</p>`).join('')}
+    <section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2><p>${escapeHtml(book.currency)} · bookkeeping starts ${escapeHtml(book.openingDate)} · corrections restate earlier reports</p></div></div><div class="section-card-body">${content}</div></section>`;
+}
+
 function renderReports() {
   const canInvoices = hasPermission('view.invoices');
   const canCustomers = hasPermission('view.customers');
   const canQuotes = hasPermission('view.quotes');
   const canProjects = hasPermission('view.projects');
+  const canBookkeeping = hasPermission('view.accounting');
+  const reportTabs = [
+    ...(canInvoices ? [['invoices', 'Invoices']] : []),
+    ...(canInvoices && canCustomers ? [['customers', 'Customers']] : []),
+    ...(canQuotes ? [['quotations', 'Quotations']] : []),
+    ...(canProjects ? [['projects', 'Projects']] : []),
+    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['spending', 'Spending'],
+      ['profit-loss', 'Profit & loss'], ['owners', 'Owners'], ['balance-sheet', 'Balance sheet']] : [])
+  ];
+  if (!reportTabs.some(([id]) => id === businessReportTab)) businessReportTab = reportTabs[0]?.[0] || '';
+  const financialReport = ['collection', 'deposits', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
   const invoices = canInvoices ? state.invoices.filter((invoice) => dateInReportPeriod(invoice.snapshot.issueDate, businessReportPeriod)) : [];
   const quotes = canQuotes ? state.quotes.filter((quote) => dateInReportPeriod(quote.issueDate, businessReportPeriod)) : [];
   const projects = canProjects ? state.projects.filter((project) => dateInReportPeriod(project.startDate, businessReportPeriod)) : [];
@@ -3259,20 +3732,24 @@ function renderReports() {
     `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.budget / 100, currency)}</td><td>${money(group.cost / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('') : '';
   return `<div class="page-heading"><div><p class="eyebrow">Business overview</p><h1>Reports</h1><p>Figures are based on current saved records and balances.</p></div></div>
     ${state.sampleData ? '<p class="report-notice"><strong>Sample data:</strong> These records are fictional and must not be sent as real business documents.</p>' : ''}
-    <section class="section-card"><div class="section-card-heading"><div><h2>Report period</h2><p>Filters invoices and quotations by issue date and projects by start date. Payment totals, balances, statuses and conversion reflect current records, not activity or balances as of the period end.</p></div></div><div class="section-card-body">
+    <nav class="accounting-tabs" aria-label="Report sections">${reportTabs.map(([id, label]) =>
+      `<button class="button ${businessReportTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="business-report-tab" data-report-tab="${id}" aria-pressed="${businessReportTab === id}">${label}</button>`
+    ).join('')}</nav>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Report period</h2><p>${financialReport ? 'Collections and spending use payment dates. Balances and dues are cumulative through the selected end date; All dates uses today.' : 'Filters invoices and quotations by issue date and projects by start date. Payment totals, balances, statuses and conversion reflect current records, not activity or balances as of the period end.'}</p></div></div><div class="section-card-body">
       <form id="businessReportPeriodForm" data-period-form class="form-grid form-grid-three">${reportPeriodFields(businessReportPeriod)}<button class="button button-secondary" type="submit">Show report</button></form>
-      ${missingDates.length ? `<p class="field-help">Excluded for missing or invalid dates: ${escapeHtml(missingDates.join(', '))}. Select All dates to include them.</p>` : ''}
+      ${!financialReport && missingDates.length ? `<p class="field-help">Excluded for missing or invalid dates: ${escapeHtml(missingDates.join(', '))}. Select All dates to include them.</p>` : ''}
     </div></section>
+    ${financialReport ? renderBookkeepingReport(businessReportTab, businessReportPeriod) : ''}
     <div class="settings-stack">
-      ${canInvoices ? `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice sales, payments and balances</h2><p>Current invoice versions only; currencies are not combined. Balances and credits are summed per invoice.</p></div></div>
+      ${canInvoices && businessReportTab === 'invoices' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice sales, payments and balances</h2><p>Current invoice versions only; currencies are not combined. Balances and credits are summed per invoice.</p></div></div>
         <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${currencyRows || '<tr><td colspan="6">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
-      ${canInvoices && canCustomers ? `<section class="section-card"><div class="section-card-heading"><div><h2>Customer-wise sales and balances</h2><p>Invoices without a linked customer or a unique phone match are shown separately.</p></div></div>
+      ${canInvoices && canCustomers && businessReportTab === 'customers' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Customer-wise sales and balances</h2><p>Invoices without a linked customer or a unique phone match are shown separately.</p></div></div>
         <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Customer</th><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${customerRows || '<tr><td colspan="7">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
-      ${canQuotes ? `<section class="section-card"><div class="section-card-heading"><div><h2>Quotation pipeline and conversion</h2><p>Conversion means a quotation has a linked invoice, including draft quotations.</p></div></div><div class="section-card-body">
+      ${canQuotes && businessReportTab === 'quotations' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Quotation pipeline and conversion</h2><p>Conversion means a quotation has a linked invoice, including draft quotations.</p></div></div><div class="section-card-body">
         <p>Total quotations: <strong>${quotes.length}</strong> · Saved: <strong>${quotes.filter((quote) => quote.status === 'saved').length}</strong> · Draft: <strong>${quotes.filter((quote) => quote.status !== 'saved').length}</strong></p>
         ${canInvoices ? `<p>Invoiced: <strong>${converted}</strong> · Conversion: <strong>${quotes.length ? Math.round(converted / quotes.length * 100) : 0}%</strong></p>` : ''}
       </div></section>` : ''}
-      ${canProjects ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project costs and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own ledger and may overlap invoice payments. Estimated costs are not actual expenses. Do not add project figures to invoice figures.</p></div></div>
+      ${canProjects && businessReportTab === 'projects' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project costs and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own ledger and may overlap invoice payments. Estimated costs are not actual expenses. Do not add project figures to invoice figures.</p></div></div>
         <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Budget</th><th>Estimated cost</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="7">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
     </div>`;
 }
@@ -3287,7 +3764,7 @@ function makeSampleHistory(base) {
   const data = {
     ...base, sampleData: true,
     currentQuoteId: '', currentInvoiceId: '', quotes: [], invoices: [], customers: [], leads: [], projects: [],
-    accountingEntries: [], deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
+    accountingEntries: [], bookkeeping: null, deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
     deletedQuoteIds: [], deletedInvoiceIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
   };
   const packages = base.settings.packages;
@@ -3358,7 +3835,7 @@ function makeSampleHistory(base) {
 
 function renderDashboard() {
   if (currentRole() === 'accountant') {
-    return `<div class="page-heading"><div><p class="eyebrow">Cashbook</p><h1>Welcome</h1><p>Review and manage the workspace income and expense ledger.</p></div></div><button class="button button-primary" type="button" data-nav="accounting">Open Accounting</button>`;
+    return `<div class="page-heading"><div><h1>Welcome</h1><p>The previous accounting interface is no longer available. Existing accounting records have been retained.</p></div></div><button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
   }
   const quotes = state.quotes;
   const itemCount = state.settings.items.length;
@@ -5500,7 +5977,6 @@ const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
   ['lead-pipeline', 'Lead pipeline'], ['watermarks', 'PDF watermarks'],
-  ['accounts', 'Chart of accounts'], ['vendors', 'Vendors'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -5526,7 +6002,6 @@ function renderSettings() {
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
-    ${settingsPage === 'accounts' || settingsPage === 'vendors' ? renderAccountingSettings(settingsPage) : ''}
     <div class="settings-layout">
       <div class="settings-column">
         <section class="section-card" data-settings-panel ${settingsPage === 'studio' ? '' : 'hidden'}>
@@ -7689,7 +8164,7 @@ async function clearWorkspaceHistory() {
       ...merged, workspaceResetId: makeId('reset'), sampleData: false,
       currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '',
       quotes: [], invoices: [], customers: [], leads: [], projects: [],
-      accountingEntries: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
+      accountingEntries: [], bookkeeping: null, ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
       hrEvents: [], activityLog: [], deletedQuoteIds: [], deletedInvoiceIds: [],
       deletedLeadIds: [], deletedProjectIds: [], deletedAccountingEntryIds: [], deletedActivityIds: []
     });
@@ -8156,6 +8631,7 @@ function handleAction(button) {
   const action = button.dataset.action;
 
   if (action === 'toggle-sidebar') return setSidebarCollapsed(!sidebarCollapsed);
+  if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
 
   const requiredPermission = ACTION_PERMISSIONS[action];
   if (requiredPermission && !hasPermission(requiredPermission)) {
@@ -8240,6 +8716,19 @@ function handleAction(button) {
     return;
   }
 
+  if (action === 'bookkeeping-tab') {
+    if (!['accounts', 'collections', 'expenses', 'vendors', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
+    bookkeepingTab = button.dataset.bookTab;
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'business-report-tab') {
+    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
+      return showToast('This report is unavailable.', true);
+    }
+    businessReportTab = button.dataset.reportTab;
+    return showView('reports', { syncDrive: false });
+  }
   if (action === 'ledger-open' || action === 'cashbook-open') {
     accountingTab = action === 'ledger-open' ? 'ledger' : 'cashbook';
     return showView('accounting', { syncDrive: false });
@@ -8486,7 +8975,11 @@ function handleAction(button) {
   if (action === 'delete-project') return removeProject(button.dataset.projectId);
   if (action === 'new-lead') {
     editingLeadId = 'new';
-    return showView('leads');
+    showView('leads');
+    if (button.id === 'newLeadAction') {
+      pageContent.querySelector('.lead-editor')?.scrollIntoView({ block: 'start' });
+    }
+    return;
   }
   if (action === 'edit-lead') {
     if (!state.leads.some((lead) => lead.id === leadId)) return;
@@ -8600,6 +9093,10 @@ document.addEventListener('click', (event) => {
   }
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
+    if (window.matchMedia('(max-width: 820px)').matches) {
+      document.body.classList.remove('mobile-sidebar-open');
+      document.getElementById('mobileMenuButton')?.setAttribute('aria-expanded', 'false');
+    }
     if (navigation.dataset.nav === currentView) return;
     if (currentView === 'builder') return leaveQuoteEditor(() => showView(navigation.dataset.nav));
     if (currentView === 'invoice' && editingInvoiceId) return leaveInvoiceEditor(() => showView(navigation.dataset.nav));
@@ -8629,7 +9126,7 @@ document.addEventListener('click', (event) => {
       quoteEdit = null;
       return handleAction(actionButton);
     }
-    const leaveActions = ['new-quote', 'show-dashboard', 'edit-quote', 'duplicate-quote',
+    const leaveActions = ['new-quote', 'new-lead', 'show-dashboard', 'edit-quote', 'duplicate-quote',
       'create-package-quote', 'create-invoice-from-quote', 'open-invoice'];
     if (currentView === 'builder' && leaveActions.includes(actionButton.dataset.action)) {
       return leaveQuoteEditor(() => handleAction(actionButton));
@@ -8780,6 +9277,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('projects.edit')) return showToast('Your assigned role cannot edit projects.', true);
     saveProjectFromForm();
+  }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.bookkeepingForm !== undefined) {
+    event.preventDefault();
+    return event.target.dataset.bookkeepingForm === 'bill' ? saveVendorBill(event.target) : submitBookkeeping(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'accountingForm') {
     event.preventDefault();

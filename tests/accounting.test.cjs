@@ -36,6 +36,126 @@ function entry(id, overrides = {}) {
   };
 }
 
+const bookkeepingFixture = `
+  state = makeSampleHistory(makeDefaultState());
+  state.invoices = [state.invoices[0]];
+  const invoice = state.invoices[0];
+  invoice.id = 'invoice';
+  invoice.number = 'INV-PRIVATE';
+  invoice.clientName = 'Private Customer';
+  invoice.snapshot.issueDate = '2025-01-05';
+  invoice.payments = [
+    {id:'old', date:'2024-12-01', amount:10},
+    {id:'paid', date:'2025-01-10', amount:20},
+    {id:'unallocated', date:'2025-01-11', amount:5},
+    {id:'later', date:'2025-02-01', amount:7}
+  ];
+  const makeEntry = (type, id, fields = {}) => ({...bookkeepingEntry(type, fields), id, date: fields.date || '2025-01-10', ...fields});
+  const book = {version:1, openingDate:'2025-01-01', currency:invoice.snapshot.companyDetails.currency,
+    accounts:[{id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],
+    entries:[
+      makeEntry('allocation','allocation',{invoiceId:'invoice',paymentId:'paid',accountId:'bank1'}),
+      makeEntry('bill','bill',{party:'Vendor',amountCents:5000}),
+      makeEntry('vendor-payment','payment',{billId:'bill',party:'Vendor',accountId:'bank1',amountCents:2000}),
+      makeEntry('salary','salary',{party:'Employee',accountId:'bank1',amountCents:1000}),
+      makeEntry('transfer','transfer',{accountId:'bank1',toAccountId:'cash',amountCents:500}),
+      makeEntry('owner-in','owner-in',{party:'Owner',accountId:'bank1',amountCents:300})
+    ]};
+  state.bookkeeping = normalizeBookkeeping(book);
+  const period = {preset:'custom', start:'2025-01-01', end:'2025-01-31'};
+`;
+
+test('bookkeeping calculates period activity, allocations, partial bills and historical balances', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    const data = bookkeepingData(state, period, period.end);
+    businessReportPeriod = period;
+    const reports = {};
+    for (const tab of ['collection','deposits','spending','profit-loss','owners','balance-sheet']) {
+      businessReportTab = tab;
+      reports[tab] = renderReports();
+    }
+    return JSON.stringify({balances:[...data.balances], collected:data.collectionsCents,
+      spending:data.spendingCents, due:data.billRows[0].dueCents, unallocated:data.unallocated.length, reports});
+  })()`, context));
+  assert.deepEqual(result.balances, [['bank1', 8800], ['bank2', 0], ['cash', 500]]);
+  assert.equal(result.collected, 2500);
+  assert.equal(result.spending, 3000);
+  assert.equal(result.due, 3000);
+  assert.equal(result.unallocated, 1);
+  assert.match(result.reports.collection, /INV-PRIVATE/);
+  assert.match(result.reports.collection, /Unallocated/);
+  assert.match(result.reports.deposits, /Account balances as of 2025-01-31/);
+  assert.match(result.reports.spending, /Vendor/);
+  assert.match(result.reports['profit-loss'], /cash basis/i);
+  assert.match(result.reports.owners, /Contributions/);
+  assert.match(result.reports['balance-sheet'], /not a formal balance sheet/i);
+});
+
+test('bookkeeping rejects conflicting allocations and invalid bill histories when merging', () => {
+  const context = appContext();
+  const result = vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    const first = {...book, entries:[...book.entries, makeEntry('allocation','a',{invoiceId:'invoice',paymentId:'unallocated',accountId:'cash'})]};
+    const second = {...book, entries:[...book.entries, makeEntry('allocation','b',{invoiceId:'invoice',paymentId:'unallocated',accountId:'bank1'})]};
+    let conflict, overpaid, reversed;
+    try { mergeBookkeeping(first, second); } catch (error) { conflict = error.message; }
+    try { normalizeBookkeeping({...book,entries:[...book.entries,makeEntry('vendor-payment','extra',{billId:'bill',accountId:'cash',amountCents:4000})]}); } catch (error) { overpaid = error.message; }
+    try { normalizeBookkeeping({...book,entries:[...book.entries,makeEntry('void','void-bill',{targetId:'bill'})]}); } catch (error) { reversed = error.message; }
+    return [conflict, overpaid, reversed];
+  })()`, context);
+  assert.match(result[0], /Conflicting account assignments/);
+  assert.match(result[1], /invalid/i);
+  assert.match(result[2], /invalid/i);
+});
+
+test('reassigning an invoice receipt reverses its prior allocation and failed saves roll back', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    driveHistoryReady = true;
+    saveState = () => true;
+    showView = () => {};
+    showToast = () => {};
+    submitBookkeeping({dataset:{bookkeepingForm:'allocation'},reportValidity:()=>true,
+      values:{invoiceId:'invoice',paymentId:'paid',accountId:'cash'}});
+    const data = bookkeepingData(state, period, period.end);
+    const afterReassignment = [...data.balances];
+    const before = JSON.stringify(state.bookkeeping);
+    saveState = () => { driveHistoryReady = false; return true; };
+    submitBookkeeping({dataset:{bookkeepingForm:'salary'},reportValidity:()=>true,
+      values:{date:'2025-01-20',accountId:'bank1',amount:'1',party:'Employee'}});
+    return JSON.stringify({afterReassignment, rolledBack:before === JSON.stringify(state.bookkeeping)});
+  })()`, context));
+  assert.deepEqual(result.afterReassignment, [['bank1', 6800], ['bank2', 0], ['cash', 2500]]);
+  assert.equal(result.rolledBack, true);
+});
+
+test('bookkeeping hides invoice details from accountants and financial reports from viewers', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    driveAccountEmail = 'books@example.test';
+    state.settings.roleAssignments = [{email:driveAccountEmail,role:'accountant'}];
+    bookkeepingTab = 'collections';
+    const collection = renderBookkeeping();
+    businessReportPeriod = period;
+    businessReportTab = 'collection';
+    const report = renderReports();
+    state.settings.roleAssignments[0].role = 'viewer';
+    const viewer = renderReports();
+    return JSON.stringify({collection,report,viewer});
+  })()`, context));
+  assert.match(result.collection, /Invoice payment/);
+  assert.doesNotMatch(result.collection + result.report, /INV-PRIVATE|Private Customer/);
+  assert.doesNotMatch(result.viewer, /data-report-tab="collection"|data-report-tab="balance-sheet"/);
+});
+
 test('older backups hydrate without cashbook records and Accountant access stays scoped', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -59,8 +179,33 @@ test('older backups hydrate without cashbook records and Accountant access stays
   assert.equal(result.canView, true);
   assert.equal(result.canEdit, true);
   assert.equal(result.cannotViewInvoices, false);
-  assert.match(result.dashboard, /Open Accounting/);
+  assert.match(result.dashboard, /previous accounting interface is no longer available/i);
+  assert.doesNotMatch(result.dashboard, /data-nav="accounting"/);
   assert.doesNotMatch(result.dashboard, /Quotations|Active leads|projects/i);
+});
+
+test('removed accounting interface preserves legacy history and redirects its saved view', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const backup = makeDefaultState();
+    backup.currentView = 'accounting';
+    backup.accountingEntries = [${JSON.stringify(entry('retained'))}];
+    backup.ledgerEnabled = true;
+    state = hydrateState(backup);
+    driveHistoryReady = true;
+    const merged = mergeDriveData(state, hydrateState(backup));
+    renderDashboard = () => '<h1>Dashboard</h1>';
+    applyRoleUi = () => {};
+    saveState = () => true;
+    showView('accounting', { syncDrive: false });
+  `, context);
+  assert.equal(vm.runInContext('currentView', context), 'dashboard');
+  assert.equal(vm.runInContext('state.accountingEntries[0].id', context), 'retained');
+  assert.equal(vm.runInContext('merged.accountingEntries[0].id', context), 'retained');
+  assert.equal(vm.runInContext('merged.ledgerEnabled', context), true);
+  assert.match(vm.runInContext('pageContent.innerHTML', context), /Dashboard/);
+  const shell = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.doesNotMatch(shell, /data-nav="accounting"/);
 });
 
 test('cashbook totals and ledger filtering use cents and the selected month', () => {

@@ -228,42 +228,6 @@ test('desktop export saves the rendered image PDF with the selected watermark', 
   await assert.rejects(vm.runInContext("exportDesktopPdf(paper, {}, watermark)", context), /PDF export component did not load/);
 });
 
-test('desktop PDF handler writes rendered bytes and rejects invalid input', async () => {
-  const handlers = {};
-  const writes = [];
-  let canceled = false;
-  const electron = {
-    app: { requestSingleInstanceLock: () => false, quit() {}, getPath: () => 'C:\\Temp' },
-    ipcMain: { handle: (name, handler) => { handlers[name] = handler; } },
-    dialog: { showSaveDialog: async () => ({ canceled, filePath: 'C:\\Temp\\quote.pdf' }) },
-    BrowserWindow: class {
-      constructor() { this.webContents = { setWindowOpenHandler() {} }; }
-      loadURL() { return Promise.resolve(); }
-    }
-  };
-  const context = vm.createContext({
-    require: (name) => name === 'electron' ? electron
-      : name === 'node:fs' ? { promises: { writeFile: async (...args) => { writes.push(args); } } }
-        : require(name),
-    Buffer, ArrayBuffer, URL, process, console
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'desktop', 'main.cjs'), 'utf8'), context);
-  const sender = {};
-  context.testWindow = { isDestroyed: () => false, webContents: sender };
-  vm.runInContext('mainWindow = testWindow', context);
-  const exportPdf = handlers['quote-studio:export-pdf'];
-  const data = Uint8Array.from(Buffer.from('%PDF-1.3\nsample')).buffer;
-  await assert.rejects(exportPdf({ sender }, {}, new ArrayBuffer(8)), /rendered PDF is invalid/);
-  assert.equal(writes.length, 0);
-  canceled = true;
-  assert.equal((await exportPdf({ sender }, {}, data)).canceled, true);
-  assert.equal(writes.length, 0);
-  canceled = false;
-  const result = await exportPdf({ sender }, { number: '1' }, data);
-  assert.equal(result.opened, true);
-  assert.deepEqual(writes[0][1], Buffer.from(data));
-});
-
 test('browser watermark rotates text and images inside the positioned overlay', async () => {
   const context = appContext();
   vm.runInContext(`

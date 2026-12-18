@@ -117,6 +117,32 @@ test('web sign-in opens an empty workspace and saves changes without Google requ
   assert.ok(remote.calls.every((url) => url.startsWith('https://project.example/')));
 });
 
+test('bookkeeping setup and entries persist through the web workspace and reload', async () => {
+  const { context, handlers, remote } = harness();
+  const submit = handlers.submit.find((entry) => entry.capture).handler;
+  submit({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  vm.runInContext(`
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
+      openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100.25',
+      bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
+    submitBookkeeping({dataset:{bookkeepingForm:'salary'},reportValidity:()=>true,values:{
+      date:'2025-01-10',accountId:'bank1',amount:'20.50',party:'Employee',description:'Salary'}});
+  `, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(remote.data.bookkeeping.accounts[0].openingCents, 10025);
+  assert.equal(remote.data.bookkeeping.entries[0].amountCents, 2050);
+  const result = vm.runInContext(`(() => {
+    const restored = hydrateState(${JSON.stringify(remote.data)});
+    const data = bookkeepingData(restored, {preset:'all',start:'',end:''}, '2025-01-31');
+    return data.balances.get('bank1');
+  })()`, context);
+  assert.equal(result, 7975);
+});
+
 test('a concurrent web update cannot be overwritten by an older snapshot', async () => {
   const { context, handlers, remote } = harness();
   const submit = handlers.submit.find((entry) => entry.capture).handler;

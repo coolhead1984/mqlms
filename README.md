@@ -1,6 +1,16 @@
 # La Casa Quote Studio
 
-A private quotation, invoice, lead, project and basic cashbook app for Windows and macOS. It recreates the Silver, Gold and Platinum material cards and floor-by-floor item table in the supplied La Casa quote, with separate sales, project and accounting workflows. Business history is stored in Google Drive; an internet connection and your Google OAuth client ID are required to use the app.
+A browser-based quotation, invoice, lead and project management app for La Casa Interiors.
+
+The previous accounting interface has been removed. Existing cashbook and ledger records are retained, and any protections associated with an active ledger still apply; those records do not automatically populate the new bookkeeping module.
+
+## Bookkeeping
+
+An administrator can set up two bank accounts and a cash account, with opening balances at the start of a chosen date. The accounts, currency and opening balances cannot be changed after setup. Back up the workspace and check these values before starting. Enter vendor bills and partial payments, direct vendor expenses, salaries, transfers and owner contributions or withdrawals. For bills dated before the opening date, enter only the amount still owed at opening. Reverse incorrect entries before adding replacements; reverse a bill's payments before reversing the bill.
+
+Invoice payments dated on or after the opening date appear automatically in Collections. Assign each payment to an account; until assigned, the collection is reported but account balances are incomplete. Earlier payments must already be included in opening balances. Independent project payments and invoices in other currencies are excluded. Bookkeeping uses one currency and does not convert amounts.
+
+Reports has separate Collection, Deposits, Spending, Profit & loss, Owners and Balance sheet tabs. Collection and Spending use payment dates; balances and dues are cumulative through the selected end date (today for All dates). Profit & loss is cash-basis and includes tax; transfers and owner transactions are excluded. The balance sheet is a simplified list of cash, customer dues, vendor dues and customer advances, not a statutory statement. It excludes unrecorded assets, liabilities, taxes and opening owner equity. Invoice edits and reversals restate historical reports. Correct missing dates and resolve unallocated payments before relying on balances; review all figures with an accountant.
 
 ## Web conversion preview
 
@@ -14,34 +24,15 @@ To try the preview in a new Supabase project:
 
 The preview stores the workspace in Supabase rather than on the Render filesystem. Overlapping saves are rejected instead of silently replacing a newer revision. If a save fails, a recovery copy is available in the current browser tab to the same authenticated account, with a download option before discarding it. It may contain sensitive data and is **not a backup**: closing the tab can permanently lose it. Keep the tab open until saving succeeds or the recovery is downloaded. Sign out after use. The Supabase free plan does not include automatic backups.
 
-## Open the app
+## Run and test locally
 
-### Install from a desktop package
+Install development dependencies with `npm ci`, configure the two Supabase environment variables described above, and run `npm run build:web`. Serve `dist/web-preview` with a static HTTP server, for example `python -m http.server 49583 --bind 127.0.0.1 --directory dist/web-preview`, then open `http://127.0.0.1:49583/`.
 
-- **Windows:** run the `La Casa Quote Studio` `.exe` installer and follow the setup prompts. Open it from the Start menu or desktop shortcut.
-- **macOS:** open the `.dmg` and drag Quote Studio into Applications. The package supports both Apple silicon and Intel Macs.
+Run `npm run check` for syntax checks and `node --test` for the tests. Desktop installers and launchers are no longer part of this project; existing Google Drive data is not migrated or deleted by the web preview.
 
-The installed app includes its own runtime; a separate browser or app installation is not needed. Business history is loaded from and saved to the signed-in Google Drive account. After its first authorization, the installed app reconnects automatically at launch and renews access when needed for saving, using a refresh token encrypted by the operating system. If authorization is revoked or renewal fails, reconnect as prompted and keep the app open to retain unsaved changes. History is not available offline; connected history is cleared from local app state after saving, but local recovery copies or disconnected changes can remain on the computer. App settings, including the public Google OAuth client ID, are stored in that computer's app profile.
+## Legacy feature reference
 
-On the welcome screen, choose **First-time setup or connection help** to enter or change the Google OAuth client ID, then choose **Continue with Google Drive**. The dashboard's workflow guide links to quotations, invoices and projects. Invoices are created from quotations and automatically create linked Planning projects; projects can also be created independently or from a lead.
-
-For a source checkout, run `npm install` once, then double-click **Launch Quote Studio.bat**. It starts the Electron desktop app so Google Drive credentials can be securely saved and reused at launch.
-
-If Google Drive sign-in or connection fails, Quote Studio displays the error on the connection screen and in Google Drive settings. Check the message, correct the issue, and try connecting again.
-If Google rejects the OAuth client secret, enter the current secret for the same Desktop Client ID in the connection screen's first-time setup and reconnect. Obtain it from your Google Cloud administrator; do not enter your Google account password.
-If Projects reports an invoice project ID conflict, the existing project is left unchanged and automatic project creation is skipped for that invoice. Review the existing project and invoice before creating another project from the invoice.
-
-### Download installers from GitHub
-
-GitHub Actions builds Windows and macOS installer packages when code is pushed to `main`. Open the repository's **Actions** tab, choose the latest successful **Build desktop installers** run, and download the Windows or macOS artifact. To publish permanent download links in a GitHub Release, create and push a version tag such as `v2.0.0`.
-
-The packages are currently unsigned. Windows may show a SmartScreen warning, and macOS may require approval in Privacy & Security before opening. Avoid downloading packages from untrusted sources. Platform signing/notarization can be added when organization-owned signing certificates are available; store signing credentials only as GitHub Actions secrets, never in the repository.
-
-## Multiple computers and activity history
-
-Install and configure Quote Studio on each computer with the same Google OAuth Desktop Client ID. Each computer is authorized separately once; its refresh credential is encrypted by that computer's operating system and is reused automatically at later launches. The shared Google Drive file keeps the quotation history, while Settings > Activity log records quotation creation and deletion actions by the signed-in Google account name and email address.
-
-When a quotation is created or copied, Quote Studio stores the creator identity. When it is removed, the deletion is also stored in the shared activity log even though the quotation itself is removed from the workspace. The activity log is synchronized through Google Drive and is available on every installed computer.
+The following feature notes describe the previous Google Drive application and shared code. They are retained for reference and may not apply to the Supabase web preview, especially instructions about Drive, desktop installations, access roles, backups and synchronization.
 
 Earlier versions may have stored employee, attendance and payroll history in the shared Google Drive workspace. This version no longer provides those features and preserves existing HR records during sync and sample-data replacement. **Clear business history** removes those legacy records; back up the shared file first. Older installations that still include HRMS may continue to access or edit them, so update every installation and manage Drive sharing carefully.
 
@@ -58,12 +49,6 @@ Invoice totals post to accounts receivable, sales income and sales tax payable; 
 Financial statements, the cashbook, the Reports page and customer sales statements offer period presets and custom dates. Presets cover complete periods, including future dates within the current period; quarters and half-years follow the April–March financial year. Select a preset or enter dates, then update the report. The balance sheet remains cumulative through the selected end date. Opening cash journals cannot fall inside the cash-flow period. Customer statements filter each row by its own date but show current invoice balances; undated rows are included only under All dates.
 
 The **Separate cashbook** combines manual entries with automatically calculated invoice receipts in the current Settings currency, whether or not the financial ledger is active. It filters receipts by payment date; payments without a valid date appear only under All dates and are counted in a notice. Correct dates or delete those receipts on the invoice, not in the cashbook. Remove any manual cashbook copies of invoice payments to avoid double-counting; the app does not guess which entries are duplicates. Manual entries have no stored currency and are treated as the current Settings currency, so changing it reinterprets them. Other invoice currencies are excluded, not converted. Manual cashbook entries do not feed financial statements; do not duplicate invoice postings in manual journals. Project estimates are not posted automatically. The reports are not a GST return, tax filing or substitute for accountant review. App roles restrict the interface, not the shared backup file: anyone with Drive access can read or change the data. Avoid concurrent edits across installations: Drive is not a transactional accounting database, and older app versions can remove ledger data or omit invoice receipts from the cashbook. Wait for Drive saves and keep independent backups.
-
-## Move to another computer
-
-Install or unzip Quote Studio on the new computer, configure a Google OAuth Desktop app Client ID in the app, and connect to the same Google account once. Quote, invoice, accounting, lead and project history loads from Drive; no manual history transfer is needed. Authorize the new computer once to create its own OS-encrypted refresh token.
-
-If this is the first cloud connection and the previous browser-based Windows profile has existing local history, Quote Studio merges it into Drive and removes the local history only after the Drive save succeeds. The browser profile and desktop app have separate local settings, but use the same Drive history when connected to the same Google account.
 
 ## Create and print a quotation
 
@@ -129,7 +114,7 @@ Track the project stage, dates, sales executive, tasks, estimated cost and notes
 
 ## Manage your workspace
 
-- **Reports:** filter invoices and quotations by issue date and projects by start date, or choose All dates. Date-filtered records with missing or invalid dates are excluded and counted. Sales, payments, balances, project amounts, quotation statuses and conversion reflect the selected records' current saved state, including payments outside the period; they are not historical balances or period payment activity. Only the current invoice version is counted. Conversion is the percentage of selected quotations (including drafts) with a linked invoice, regardless of invoice date. Unlinked invoices are listed separately unless their phone uniquely matches a customer. Linked project payments are the invoice payments; independent project payments are a separate ledger that may overlap invoice payments, so do not add project figures to invoice figures. Independent projects use the current workspace currency; linked projects use the invoice currency. Estimated costs are not actual expenses. Sections follow the signed-in role's access.
+- **Reports:** use the individual report tabs to view invoices, customers, quotations or projects. Filter invoices and quotations by issue date and projects by start date, or choose All dates. Date-filtered records with missing or invalid dates are excluded and counted. Sales, payments, balances, project amounts, quotation statuses and conversion reflect the selected records' current saved state, including payments outside the period; they are not historical balances or period payment activity. Only the current invoice version is counted. Conversion is the percentage of selected quotations (including drafts) with a linked invoice, regardless of invoice date. Unlinked invoices are listed separately unless their phone uniquely matches a customer. Linked project payments are the invoice payments; independent project payments are a separate ledger that may overlap invoice payments, so do not add project figures to invoice figures. Independent projects use the current workspace currency; linked projects use the invoice currency. Estimated costs are not actual expenses. Sections follow the signed-in role's access.
 - **Line item library:** view item names, descriptions and package rates; an Admin adds or edits library items under Settings.
 - **Lead management:** track prospects, contact details, project needs and Google Maps locations, the sales executive who generated each lead, follow-up dates, notes and pipeline stages independently from quotations.
 - **Project management:** create projects independently, from leads or from invoices; track stages, schedules, site details, task checklists, amounts and current due; export a payment-history PDF.
@@ -157,18 +142,3 @@ Back up the shared Drive workspace, close all other installations, and update th
 Keep the app open until the reset is verified. If verification fails, reconnect and inspect the workspace before retrying: Drive may already have changed. The reset marker blocks updated installations with stale business records from merging them back. Back up their local data and connect to the intended workspace from a clean app profile; simply reconnecting with the same stale local data will remain blocked. Older versions do not recognize this marker and can restore removed records, and concurrent Drive uploads are not transactional. Existing exported files and older Drive file versions are not deleted.
 
 Legacy `historyGeneration` markers are ignored; the workspace reset marker described above is enforced. When connecting, local records and deletions are otherwise merged into the selected Drive workspace, so verify the account and back up both copies first. Previously removed records can return from stale installations. Update every installation.
-
-### Configure Google Drive
-
-Google Drive is required for quotation, invoice, lead and project history. Configure it on each computer:
-
-1. In Google Cloud Console, create or select a project and enable the **Google Drive API**.
-2. Configure the OAuth consent screen. While the app is in Testing, add the Google account you will use as a test user.
-3. For the **installed desktop app**, create an OAuth client ID with application type **Desktop app**.
-4. Copy that client ID (ending in `.apps.googleusercontent.com`) into the installed app's Google Drive settings. Click **Connect Google Drive** once and approve access in the system browser. If Google requires the OAuth client secret, enter it when prompted; Quote Studio encrypts it with the refresh token using the operating system and reconnects automatically at later launches. Never enter your Google account password. Use **Change Google account** to authorize a different account.
-5. If you run Quote Studio in a regular browser instead of the desktop app, use a separate OAuth client ID with application type **Web application** and add `http://127.0.0.1:49583` as an authorized JavaScript origin. Browser-only mode cannot safely store the long-lived refresh token and therefore requires a manual connection after each launch.
-6. Connect while online. Existing history is merged into the Drive JSON file the first time; later changes are saved automatically. PDFs are uploaded when you choose them.
-
-The client ID is public configuration, not a password. Never enter a Google password or client secret in Quote Studio. Google Drive files are private to the signed-in account until you share the Drive folder with others. Keep the Drive file in the account you use for Quote Studio; deleting it removes the cloud history.
-
-Quotation and invoice edits in progress are backed up on the device until saved to Drive or discarded; other history is not cached on the device. If the internet or Google Drive is unavailable, you cannot open or save quotations, invoices, leads and projects until access is restored. Google Drive is convenient for using the same workspace across multiple computers, but it is not a real-time collaboration database; avoid editing the same records at the same time from different accounts. For reliable simultaneous multi-user work and server-enforced roles, move the workspace to a backend database with authenticated APIs. A separately configured browser-only deployment uses its own local settings and Web OAuth client ID, but can access the same Drive history.

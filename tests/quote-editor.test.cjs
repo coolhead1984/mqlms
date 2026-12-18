@@ -16,10 +16,11 @@ function appContext() {
     querySelector: () => null,
     querySelectorAll: () => []
   };
+  const topbarActions = { newQuoteAction: {}, newLeadAction: {} };
   class Element {}
   class Input extends Element {}
   const document = {
-    getElementById: () => page,
+    getElementById: (id) => topbarActions[id] || page,
     querySelectorAll: () => [],
     addEventListener: (name, callback) => {
       if (name === 'click' && !handlers.actionClick) handlers.actionClick = callback;
@@ -38,7 +39,7 @@ function appContext() {
   };
   const context = vm.createContext({
     document, HTMLElement: Element, HTMLInputElement: Input,
-    window: { addEventListener() {}, setTimeout() {}, clearTimeout() {}, confirm: () => true },
+    window: { addEventListener() {}, setTimeout() {}, clearTimeout() {}, confirm: () => true, matchMedia: () => ({ matches: false }) },
     navigator: { onLine: true },
     localStorage: {
       getItem: (key) => storage.get(key) || null,
@@ -547,6 +548,46 @@ test('failed quotation backup keeps the editor open instead of creating an invoi
   assert.match(vm.runInContext('lastMessage', context), /could not be backed up/);
 });
 
+test('top-bar lead action follows lead permission and connection state', () => {
+  const context = appContext();
+  vm.runInContext(`
+    driveHistoryReady = true;
+    hasPermission = (permission) => permission === 'leads.edit';
+    updateNavigation();
+  `, context);
+  assert.equal(vm.runInContext('newLeadAction.hidden', context), false);
+  assert.equal(vm.runInContext('newQuoteAction.hidden', context), true);
+  vm.runInContext('navigator.onLine = false; updateNavigation();', context);
+  assert.equal(vm.runInContext('newLeadAction.hidden', context), true);
+  vm.runInContext("navigator.onLine = true; hasPermission = () => false; updateNavigation();", context);
+  assert.equal(vm.runInContext('newLeadAction.hidden', context), true);
+});
+
+test('top-bar lead action respects unsaved editor changes before opening the lead form', () => {
+  for (const view of ['builder', 'invoice']) {
+    const context = appContext();
+    vm.runInContext(`
+      currentView = '${view}';
+      driveHistoryReady = true;
+      editingInvoiceId = 'invoice-1';
+      let destination = '';
+      let scrolls = 0;
+      let pendingLeave;
+      showView = (view) => { destination = view; };
+      pageContent.querySelector = (selector) => selector === '.lead-editor' ? { scrollIntoView() { scrolls++; } } : null;
+      leaveQuoteEditor = leaveInvoiceEditor = (callback) => { pendingLeave = callback; };
+      const button = { id: 'newLeadAction', dataset: { action: 'new-lead' } };
+      handlers.actionClick({ target: { closest: (selector) => selector === '[data-action]' ? button : null } });
+    `, context);
+    assert.equal(vm.runInContext('destination', context), '');
+    assert.equal(vm.runInContext('typeof pendingLeave', context), 'function');
+    vm.runInContext('pendingLeave()', context);
+    assert.equal(vm.runInContext('destination', context), 'leads');
+    assert.equal(vm.runInContext('editingLeadId', context), 'new');
+    assert.equal(vm.runInContext('scrolls', context), 1);
+  }
+});
+
 test('invoice conversion uses the selected approved snapshot customer, not later quotation data', () => {
   const context = appContext();
   vm.runInContext(`
@@ -640,7 +681,7 @@ test('sidebar can be expanded offline and remembers its state locally', () => {
   vm.runInContext(`
     const attributes = {};
     const button = { setAttribute(name, value) { attributes[name] = value; } };
-    const sidebarClass = { collapsed: true, toggle(name, value) { this.collapsed = value; } };
+    const sidebarClass = { collapsed: true, toggle(name, value) { if (name === 'sidebar-collapsed') this.collapsed = value; } };
     document.body.classList = sidebarClass;
     document.getElementById = () => button;
     navigator.onLine = false;

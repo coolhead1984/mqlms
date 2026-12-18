@@ -40,8 +40,6 @@ test('Settings navigation shows one section and preserves master-data editing in
     showView = (view) => { shown = view; };
   `, context);
   for (const [page, content] of [
-    ['accounts', /id="ledgerAccountForm"/],
-    ['vendors', /data-ledger-vendor-form/],
     ['library', /data-action="add-catalog-item"/]
   ]) {
     vm.runInContext(`handleAction({dataset:{action:'settings-section',settingsPage:${JSON.stringify(page)}}})`, context);
@@ -51,6 +49,11 @@ test('Settings navigation shows one section and preserves master-data editing in
     assert.match(html, new RegExp(`data-settings-page="${page}" aria-current="page"`));
     assert.match(html, /data-settings-panel hidden/);
   }
+  for (const page of ['accounts', 'vendors']) {
+    vm.runInContext(`handleAction({dataset:{action:'settings-section',settingsPage:${JSON.stringify(page)}}})`, context);
+    assert.match(vm.runInContext('lastMessage', context), /Settings section is not available/);
+  }
+  assert.doesNotMatch(vm.runInContext('renderSettings()', context), /data-settings-page="(?:accounts|vendors)"/);
   vm.runInContext("currentView = 'catalog'", context);
   assert.match(vm.runInContext('renderCatalog()', context), /<fieldset class="catalog-fields" disabled>/);
   assert.doesNotMatch(vm.runInContext('renderCatalog()', context), /data-action="add-catalog-item"/);
@@ -365,14 +368,41 @@ test('reports separate currencies, use current versions, and hide restricted dat
     invoice.versions[0].snapshot.items[0].rates.silver = 9999999;
     const groups = reportInvoiceGroups(state.invoices);
     hasPermission = (permission) => !['view.invoices', 'view.customers'].includes(permission);
-    return JSON.stringify({ usd: groups.get('USD'), inrCount: groups.get('INR').count, html: renderReports() });
+    const html = renderReports();
+    businessReportTab = 'projects';
+    return JSON.stringify({ usd: groups.get('USD'), inrCount: groups.get('INR').count, html, projects: renderReports() });
   })()`, context));
   assert.equal(result.usd.count, 1);
   assert.equal(result.usd.invoiceTotal, 1300000);
   assert.equal(result.inrCount, 9);
   assert.doesNotMatch(result.html, /Invoice sales, payments and balances|Customer-wise sales|Invoiced:|Sample Customer 01/);
   assert.match(result.html, /Quotation pipeline and conversion/);
-  assert.match(result.html, /Project costs and balances/);
+  assert.doesNotMatch(result.html, /Project costs and balances/);
+  assert.match(result.projects, /Project costs and balances/);
+});
+
+test('report tabs switch sections and reject inaccessible sections', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    driveHistoryReady = true;
+    hasPermission = (permission) => permission !== 'view.customers';
+    handleAction({ dataset: { action: 'business-report-tab', reportTab: 'projects' } });
+  `, context);
+  let html = vm.runInContext('renderReports()', context);
+  assert.match(html, /data-report-tab="projects" aria-pressed="true"/);
+  assert.match(html, /Project costs and balances/);
+  assert.doesNotMatch(html, /data-report-tab="customers"|Customer-wise sales and balances/);
+  vm.runInContext("handleAction({ dataset: { action: 'business-report-tab', reportTab: 'customers' } })", context);
+  html = vm.runInContext('renderReports()', context);
+  assert.match(html, /data-report-tab="invoices" aria-pressed="true"/);
+  assert.doesNotMatch(html, /Customer-wise sales and balances/);
+});
+
+test('Leads follows Customers in the main navigation', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const navigation = html.match(/<nav class="navigation"[\s\S]*?<\/nav>/)[0];
+  assert.match(navigation, /data-nav="customers"[\s\S]*?<\/button>\s*<button[^>]*data-nav="leads"/);
 });
 
 test('period presets use inclusive financial-year boundaries and leap days', () => {
@@ -414,17 +444,22 @@ test('business reports filter cohorts by their own dates but retain current paym
     state.projects[0].startDate = '2026-03-15';
     state.projects[1].startDate = '';
     businessReportPeriod = {preset:'custom', start:'2026-03-01', end:'2026-03-31'};
-    return JSON.stringify({html:renderReports(), received:money(invoicePaymentTotals(invoice).received, invoice.snapshot.companyDetails.currency),
+    businessReportTab = 'invoices';
+    const invoicesHtml = renderReports();
+    businessReportTab = 'quotations';
+    const quotesHtml = renderReports();
+    businessReportTab = 'projects';
+    return JSON.stringify({invoicesHtml, quotesHtml, projectsHtml:renderReports(), received:money(invoicePaymentTotals(invoice).received, invoice.snapshot.companyDetails.currency),
       inRange:dateInReportPeriod('2026-03-01', businessReportPeriod),
       outOfRange:dateInReportPeriod('2026-04-01', businessReportPeriod)});
   })()`, context));
   assert.equal(result.inRange, true);
   assert.equal(result.outOfRange, false);
-  assert.match(result.html, /Total quotations: <strong>1<\/strong>/);
-  assert.match(result.html, /Invoiced: <strong>1<\/strong> · Conversion: <strong>100%<\/strong>/);
-  assert.match(result.html, /1 projects/);
-  assert.ok(result.html.includes(result.received));
-  assert.match(result.html, /including|not activity or balances as of the period end/);
+  assert.match(result.quotesHtml, /Total quotations: <strong>1<\/strong>/);
+  assert.match(result.quotesHtml, /Invoiced: <strong>1<\/strong> · Conversion: <strong>100%<\/strong>/);
+  assert.match(result.projectsHtml, /1 projects/);
+  assert.ok(result.invoicesHtml.includes(result.received));
+  assert.match(result.invoicesHtml, /including|not activity or balances as of the period end/);
 });
 
 test('custom report periods reject invalid dates and preserve explicit all-dates selection', () => {
