@@ -34,7 +34,7 @@ for (const name of ['app.js', 'styles.css']) {
 for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
-for (const name of ['client.js', 'bridge.js', 'demo.js']) {
+for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
 
@@ -47,7 +47,9 @@ const html = original
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
     '  <script src="web/config.js"></script>',
+    '  <script src="web/access.js"></script>',
     '  <script src="web/client.js"></script>',
+    '  <script src="web/users.js"></script>',
     '  <script src="web/bridge.js"></script>',
     '  <script src="web/demo.js"></script>',
     appScript

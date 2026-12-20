@@ -15,6 +15,8 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     : null;
   let observedRevision = null;
   let webRole = '';
+  let webPermissions = [];
+  let webReadOnly = false;
   let webWorkspace = '';
   let verifiedUserId = '';
   let recoveryAuthorized = false;
@@ -23,10 +25,21 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let startupInitialized = false;
   let saveGeneration = 0;
   let savedGeneration = 0;
+  let savedWorkspace = null;
+  const writeSnapshot = (value) => {
+    const normalized = hydrateState(value);
+    const {currentView,currentQuoteId,currentInvoiceId,...businessData} = normalized;
+    return JSON.stringify(webRole === 'admin' ? businessData : QuoteStudioAccess.writeData(normalized,client.modules));
+  };
   const originalSchedule = scheduleDriveSave;
   const originalPersist = persistDriveHistory;
+  const originalSaveMatches = workspaceSaveMatches;
+  workspaceSaveMatches = (verified,expected) => webRole === 'admin' ? originalSaveMatches(verified,expected)
+    : !!verified && originalSaveMatches(QuoteStudioAccess.writeData(verified,client.modules),QuoteStudioAccess.writeData(expected,client.modules));
   scheduleDriveSave = () => {
-    if (webRole === 'viewer') return;
+    if (webReadOnly) return;
+    if (driveHistoryReady && savedWorkspace === writeSnapshot(state) && !quoteEditIsDirty() && !editingInvoiceId
+      && !Object.keys(storedQuoteEdits).length && !Object.keys(invoiceEditRecovery).length) return;
     if (driveHistoryReady) {
       saveGeneration += 1;
       try {
@@ -65,6 +78,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   if (!SETTINGS_PAGES.some(([page]) => page === settingsPage)) settingsPage = 'studio';
 
   roleForSettings = () => webRole;
+  hasPermissionForSettings = (_settings,permission) => webPermissions.includes('*') || webPermissions.includes(permission);
   renderCloudAccess = () => `
     <div class="cloud-gate"><div class="cloud-gate-card">
       <p class="eyebrow">La Casa · Quote Studio</p>
@@ -77,8 +91,8 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
         <button class="button button-secondary" type="button" data-web-discard>Discard local recovery</button>
       </div>` : ''}
       <form id="webSignInForm">
-        <label class="field-group"><span class="field-label">Email</span>
-          <input class="form-control" type="email" name="email" autocomplete="username" required></label>
+        <label class="field-group"><span class="field-label">Username</span>
+          <input class="form-control" type="text" name="username" autocomplete="username" required maxlength="254" autocapitalize="none" spellcheck="false"></label>
         <label class="field-group"><span class="field-label">Password</span>
           <input class="form-control" type="password" name="password" autocomplete="current-password" required></label>
         <button class="button button-primary cloud-connect-button" type="submit" ${navigator.onLine ? '' : 'disabled'}>Sign in</button>
@@ -91,7 +105,15 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   const signOutButton = document.getElementById('webSignOutAction');
   if (!signOutButton) throw new Error('The web sign-out control is missing.');
   showView = (view, options) => {
-    const result = originalShowView(driveHistoryReady ? view : 'dashboard', options);
+    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings']
+      .find((page) => hasPermission(permissionForView(page)));
+    if (driveHistoryReady && !home) {
+      updateNavigation();
+      pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>No module access</h1><p>Ask an Admin to configure your role.</p></div></div>';
+      signOutButton.hidden = false;
+      return;
+    }
+    const result = originalShowView(driveHistoryReady ? (hasPermission(permissionForView(view)) ? view : home) : 'dashboard', options);
     signOutButton.hidden = !driveHistoryReady;
     return result;
   };
@@ -106,8 +128,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   driveApiRequest = async (path) => {
     if (path !== '/oauth2/v3/userinfo') throw new Error('This web operation is not supported.');
     const user = await client.verifyAccess();
-    if (user.role !== webRole || user.id !== verifiedUserId || user.workspace !== webWorkspace) throw new Error('Your workspace account or role changed. Sign in again.');
-    return { email: user.email, name: user.email };
+    if (user.role !== webRole || user.id !== verifiedUserId || user.workspace !== webWorkspace
+      || JSON.stringify(user.permissions) !== JSON.stringify(webPermissions)) throw new Error('Your workspace account or role changed. Sign in again.');
+    return { email: user.email, name: user.username };
   };
   findOrCreateDriveFolder = async () => ({ id: 'web-workspace', webViewLink: '' });
   findDriveFile = async (_token, _folder, name) => {
@@ -138,6 +161,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     if (webWorkspace === 'demo' && replacingHistory) await client.resetDemo(revision, data);
     else await client.saveWorkspace(revision, data);
     observedRevision = revision + 1;
+    savedWorkspace = writeSnapshot(data);
     return { id: String(revision + 1) };
   };
 
@@ -196,6 +220,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
     appStorage.setItem(draftOwnerKey, `${user.workspace}:${user.id}`);
     webRole = user.role;
+    webPermissions = user.permissions;
+    webReadOnly = webRole === 'viewer' || (webRole !== 'admin' && !Object.entries(user.modules)
+      .some(([module,level]) => level === 'edit' && (QuoteStudioAccess.fields[module] || module === 'settings')));
     webWorkspace = user.workspace;
     window.quoteStudioCloudDemo = webWorkspace === 'demo';
     if (footer) footer.innerHTML = webWorkspace === 'demo'
@@ -213,25 +240,36 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
         }
       }
     }
-    if (webRole === 'viewer') {
-      const workspace = await client.readWorkspace();
+    if (webReadOnly || !hasDrafts) {
+      let workspace = await client.readWorkspace();
+      if (!workspace.data && webRole === 'admin' && !webReadOnly) {
+        try {
+          await client.saveWorkspace(0,makeDefaultState());
+        } catch (error) {
+          if (error?.code !== '40001') throw error;
+        }
+        workspace = await client.readWorkspace();
+      }
       if (!workspace.data) throw new Error('An administrator must initialize the workspace first.');
       observedRevision = workspace.revision;
       state = hydrateState(workspace.data);
       driveAccountEmail = user.email;
-      driveAccountName = user.email;
+      driveAccountName = user.username;
+      savedWorkspace = writeSnapshot(state);
       driveHistoryReady = true;
       if (!saveState({ syncDrive: false })) {
         driveHistoryReady = false;
         throw new Error('The browser could not store session settings.');
       }
+      driveConnectionError = '';
       currentView = 'dashboard';
       showView(currentView, { syncDrive: false });
-      setDriveStatus('Connected · read only');
+      setDriveStatus(webReadOnly ? 'Connected · read only' : 'Connected to cloud workspace');
       return;
     }
     // Recovery was checked above; reconnect must not replay stale workspace history.
     observedRevision = null;
+    savedWorkspace = null;
     initialConnect = true;
     try {
       await syncDrive();
@@ -249,7 +287,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     button.disabled = true;
     void (async () => {
       try {
-        await client.signIn(String(values.get('email') || '').trim(), String(values.get('password') || ''));
+        await client.signIn(String(values.get('username') || values.get('email') || '').trim(), String(values.get('password') || ''));
         await connect();
       } catch (error) {
         driveHistoryReady = false;
@@ -305,7 +343,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       try {
         window.clearTimeout(driveSaveTimer);
         await driveSaveQueue;
-        if (webRole !== 'viewer') {
+        if (!webReadOnly) {
           if (!driveHistoryReady) throw new Error('A save failed. Reconnect and resolve it before signing out.');
           await persistDriveHistory();
           if (!driveHistoryReady || saveGeneration > savedGeneration) {
@@ -327,6 +365,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
           driveAccessTokenExpiresAt = 0;
           observedRevision = null;
           webRole = '';
+          savedWorkspace = null;
+          webPermissions = [];
+          webReadOnly = false;
           webWorkspace = '';
           window.quoteStudioCloudDemo = false;
           if (footer) footer.innerHTML = '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span><p>Web preview</p>';
@@ -367,4 +408,5 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       showView(currentView, { syncDrive: false });
     }
   };
+  window.installQuoteStudioUsers({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
 };

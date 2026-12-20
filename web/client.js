@@ -1,5 +1,7 @@
 'use strict';
 
+const webAccess = typeof module !== 'undefined' && module.exports ? require('./access.js') : globalThis.QuoteStudioAccess;
+
 function validatePublishableKey(key) {
   if (typeof key !== 'string' || !key) throw new Error('The Supabase publishable key is required.');
   if (/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) return;
@@ -81,7 +83,7 @@ class QuoteStudioWebClient {
       } catch {
         detail = null;
       }
-      if (path === '/rest/v1/rpc/quote_studio_context' && detail?.code === 'PGRST202') {
+      if (path.startsWith('/rest/v1/rpc/quote_studio_') && detail?.code === 'PGRST202') {
         throw new Error('The workspace database needs the latest web/workspace.sql migration before sign-in.');
       }
       if (detail?.code === '40001') {
@@ -90,17 +92,25 @@ class QuoteStudioWebClient {
         throw error;
       }
       if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
+      if (path === '/functions/v1/manage-users' && typeof detail?.error === 'string') throw new Error(detail.error);
+      if (path.startsWith('/auth/v1/token') && [400,401].includes(response.status)) throw new Error('Invalid username or password.');
       throw new Error(`The workspace service rejected the request (${response.status}).`);
     }
     if (response.status === 204) return null;
     return response.json();
   }
 
-  async signIn(email, password) {
+  async signIn(identifier, password) {
+    const login = String(identifier || '').trim().toLowerCase();
+    const email = login.includes('@') ? login : `${webAccess.normalizeUsername(login)}@${webAccess.usernameDomain}`;
+    if (typeof password !== 'string' || !password) throw new Error('Enter your password.');
     const session = await this.request('/auth/v1/token?grant_type=password', {
       method: 'POST', body: { email, password }
     });
     this.setSession(session);
+    this.role = null;
+    this.modules = null;
+    this.lastRead = null;
     return session.user;
   }
 
@@ -121,26 +131,32 @@ class QuoteStudioWebClient {
   async verifyAccess() {
     const token = await this.accessToken();
     const role = await this.request('/rest/v1/rpc/quote_studio_current_role', { method: 'POST', body: {}, token });
-    if (!['admin', 'viewer'].includes(role)) throw new Error('This account is not authorized to access the workspace.');
+    if (typeof role !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(role)) throw new Error('This account is not authorized to access the workspace.');
     const workspace = await this.request('/rest/v1/rpc/quote_studio_context', { method: 'POST', body: {}, token });
     if (!['real', 'demo'].includes(workspace)) throw new Error('This account is not assigned to a workspace.');
+    const modules = webAccess.normalizeModules(await this.request('/rest/v1/rpc/quote_studio_role_modules', { method: 'POST', body: {}, token }));
     const user = await this.request('/auth/v1/user', { token });
     if (!user || typeof user.id !== 'string' || !user.id || typeof user.email !== 'string' || !user.email) {
       throw new Error('The authentication service returned an invalid user.');
     }
-    return { ...user, role, workspace };
+    this.role = role;
+    this.modules = modules;
+    const suffix = `@${webAccess.usernameDomain}`;
+    const username = user.email.endsWith(suffix) ? user.email.slice(0,-suffix.length) : user.email;
+    return { ...user, username, role, workspace, modules, permissions: webAccess.permissions(role, modules) };
   }
 
   async readWorkspace() {
     const token = await this.accessToken();
     const rows = await this.request('/rest/v1/rpc/quote_studio_read_workspace', { method: 'POST', body: {}, token });
     if (!Array.isArray(rows) || rows.length > 1) throw new Error('The workspace service returned invalid data.');
-    if (!rows.length) return { revision: 0, data: null };
+    if (!rows.length) { this.lastRead = null; return { revision: 0, data: null }; }
     const revision = Number(rows[0].revision);
     if (!Number.isSafeInteger(revision) || revision < 1
       || !rows[0].data || typeof rows[0].data !== 'object' || Array.isArray(rows[0].data)) {
       throw new Error('The saved workspace is invalid.');
     }
+    this.lastRead = rows[0].data;
     return { revision, data: rows[0].data };
   }
 
@@ -157,6 +173,12 @@ class QuoteStudioWebClient {
       throw new Error('The workspace or revision is invalid.');
     }
     const token = await this.accessToken();
+    if (this.role && this.role !== 'admin') {
+      if (rpc !== 'quote_studio_save_workspace' || ['workspaceResetId','bookkeepingResetId'].some((key) =>
+        (data[key] || '') !== (this.lastRead?.[key] || ''))) throw new Error('Only Admin can reset workspace data.');
+      data = webAccess.writeData(data, this.modules);
+      if (!Object.keys(data).length) throw new Error('Your role has no permission to change workspace data.');
+    }
     const saved = await this.request(`/rest/v1/rpc/${rpc}`, {
       method: 'POST', token, body: { expected_revision: revision, workspace_data: data }
     });
@@ -175,6 +197,24 @@ class QuoteStudioWebClient {
       this.session = null;
       this.storage.removeItem(this.sessionKey);
     }
+  }
+
+  async listRoles() {
+    return this.request('/rest/v1/rpc/quote_studio_list_roles', { method:'POST', body:{}, token:await this.accessToken() });
+  }
+
+  async saveRole(id, name, modules) {
+    return this.request('/rest/v1/rpc/quote_studio_configure_role', {
+      method:'POST', token:await this.accessToken(), body:{role_id:id,role_name:name,role_modules:webAccess.normalizeModules(modules)}
+    });
+  }
+
+  async listUsers() {
+    return this.request('/rest/v1/rpc/quote_studio_list_users', { method:'POST', body:{}, token:await this.accessToken() });
+  }
+
+  async configureUser(data) {
+    return this.request('/functions/v1/manage-users', { method:'POST', token:await this.accessToken(), body:data });
   }
 }
 

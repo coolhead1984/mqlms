@@ -15,7 +15,7 @@ function storage() {
   };
 }
 
-function harness(sessionStorage = storage(), authorized = true, url = 'https://project.example', workspace = 'real') {
+function harness(sessionStorage = storage(), authorized = true, url = 'https://project.example', workspace = 'real', sharedRemote = null) {
   const handlers = {};
   const elements = new Map();
   const makeElement = () => ({
@@ -23,7 +23,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     lastChild: {}, innerHTML: '', hidden: false,
     querySelector: () => null, querySelectorAll: () => [], setAttribute() {}
   });
-  const remote = { revision: 0, data: null, calls: [], user: { id: 'admin-id', email: 'admin@example.test' } };
+  const remote = sharedRemote || { revision: 0, data: null, calls: [], user: { id: 'admin-id', email: 'admin@example.test' } };
   const document = {
     body: makeElement(),
     getElementById(id) {
@@ -58,24 +58,28 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
         body = null;
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_current_role')) {
         body = authorized === true ? 'admin' : authorized === false ? null : authorized;
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_role_modules')) {
+        body = remote.modules || (authorized === 'sales' ? {leads:'edit'} : authorized === 'designer' ? {quotes:'edit',invoices:'edit'}
+          : {dashboard:'view',quotes:'view',invoices:'view',customers:'view',leads:'view',projects:'view',catalog:'view',reports:'view'});
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_context')) {
         body = workspace;
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
         body = remote.data === null ? [] : [{ revision: remote.revision, data: structuredClone(remote.data) }];
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace') || url.endsWith('/rest/v1/rpc/quote_studio_reset_demo')) {
         const request = JSON.parse(options.body);
+        remote.lastWrite = structuredClone(request.workspace_data);
         if (url.endsWith('/quote_studio_reset_demo') && remote.seedOnReset && remote.revision === 0) {
           remote.data = structuredClone(remote.seedOnReset);
           remote.revision = 1;
         }
-        if ((authorized !== true && authorized !== 'admin') || (url.endsWith('/quote_studio_reset_demo') && workspace !== 'demo')) {
+        if (![true,'admin','designer','sales'].includes(authorized) || (url.endsWith('/quote_studio_reset_demo') && workspace !== 'demo')) {
           status = 403;
           body = { code: '42501' };
         } else if (request.expected_revision !== remote.revision) {
           status = 409;
           body = { code: '40001' };
         } else {
-          remote.data = structuredClone(request.workspace_data);
+          remote.data = [true,'admin'].includes(authorized) ? structuredClone(request.workspace_data) : {...remote.data,...structuredClone(request.workspace_data)};
           body = ++remote.revision;
         }
       } else {
@@ -85,7 +89,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/client.js', 'web/bridge.js', 'web/demo.js', 'app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/bridge.js','web/demo.js','app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -490,7 +494,7 @@ test('local recovery and drafts do not cross workspaces when an account is reass
   await waitFor(() => vm.runInContext('driveConnectionError || driveHistoryReady', movedDraft.context));
   assert.match(vm.runInContext('driveConnectionError', movedDraft.context), /another account or workspace/);
   assert.equal(movedDraft.remote.data, null);
-  vm.runInContext('appStorage.removeItem(QUOTE_DRAFTS_KEY); scheduleDriveSave()', first.context);
+  vm.runInContext("appStorage.removeItem(QUOTE_DRAFTS_KEY); state.settings.companyName='Private unsaved change'; scheduleDriveSave()", first.context);
   const movedRecovery = harness(first.sessionStorage, true, 'https://project.example', 'demo');
   await waitFor(() => vm.runInContext('driveConnectionError || driveHistoryReady', movedRecovery.context));
   assert.match(vm.runInContext('driveConnectionError', movedRecovery.context), /another account or workspace/);
@@ -533,4 +537,125 @@ test('signing out clears web session data before another user can sign in', asyn
   await waitFor(() => !vm.runInContext('driveHistoryReady', context));
   assert.equal(sessionStorage.getItem(stateKey), null);
   assert.notEqual(vm.runInContext('state.settings.companyName', context), 'Private company');
+});
+
+test('Design and Sales land only in their modules and restricted saves send no other workspace data',async () => {
+    for (const [role,home,allowed,denied] of [
+      ['designer','quotes',['quotes.edit','invoices.edit'],['leads.edit','settings.edit','view.dashboard','view.accounting']],
+      ['sales','leads',['leads.edit'],['quotes.edit','invoices.edit','settings.edit','view.dashboard','view.accounting']]
+    ]) {
+      const {context,handlers,remote} = harness(storage(),role);
+      remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+      remote.revision = 1;
+      handlers.submit.find((entry) => entry.capture).handler({
+        target:{id:'webSignInForm',values:{username:'test.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+      });
+
+      await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError',context));
+      assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('driveConnectionError',context));
+      assert.equal(vm.runInContext('currentView',context),home);
+      for (const permission of allowed) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),true);
+      for (const permission of denied) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),false);
+      assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
+      vm.runInContext(role === 'sales' ? 'state.leads = makeDemoData().leads.slice(0,1)' : 'state.nextSequence += 1',context);
+      await vm.runInContext('persistDriveHistory()',context);
+      const saved = remote.lastWrite;
+      assert.equal(saved.bookkeeping,undefined);
+      assert.equal(saved.settings,undefined);
+      assert.equal(saved.ledgerJournals,undefined);
+      assert.equal(saved.projects,undefined);
+      assert.equal(role === 'sales' ? saved.quotes : saved.leads,undefined);
+    }
+});
+
+test('custom read-only and unassigned roles can connect and sign out without writing',async () => {
+      for (const modules of [{quotes:'view'},{settings:'view'},{}]) {
+        const {context,handlers,remote} = harness(storage(),'reviewer');
+        remote.modules = modules;
+        remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+        remote.revision = 1;
+        handlers.submit.find((entry)=>entry.capture).handler({
+          target:{id:'webSignInForm',values:{username:'review.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+        });
+        await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+        if (modules.quotes) assert.equal(vm.runInContext('currentView',context),'quotes');
+        else if (modules.settings) {
+          assert.equal(vm.runInContext('currentView',context),'settings');
+          assert.doesNotMatch(vm.runInContext('renderSettings()',context),/data-settings-page="(?:users|roles)"/);
+        }
+        else assert.match(vm.runInContext('pageContent.innerHTML',context),/No module access/);
+        assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
+        handlers.click.find((entry)=>entry.capture).handler({
+          target:{closest:(selector)=>selector==='[data-web-sign-out]'},preventDefault(){}
+        });
+        await waitFor(()=>!vm.runInContext('driveHistoryReady',context));
+      }
+});
+
+test('Design payment deletion verifies its writable scope without replacing unrelated history',async () => {
+      const {context,handlers,remote} = harness(storage(),'designer');
+      context.confirm = ()=>true;
+      remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDemoData())',context));
+      remote.revision = 1;
+      const bookkeeping = structuredClone(remote.data.bookkeeping);
+      handlers.submit.find((entry)=>entry.capture).handler({
+        target:{id:'webSignInForm',values:{username:'design.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+      });
+      await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+      const invoice = remote.data.invoices.find((entry)=>entry.payments.length);
+      const payment = invoice.payments[0];
+      await vm.runInContext(`deleteInvoicePayment(${JSON.stringify(invoice.id)},${JSON.stringify(payment.id)})`,context);
+      assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('toast.textContent',context));
+      assert.equal(remote.data.invoices.find((entry)=>entry.id===invoice.id).payments.some((entry)=>entry.id===payment.id),false);
+      assert.deepEqual(remote.data.bookkeeping,bookkeeping);
+});
+
+test('two devices can log in without saving stale bookkeeping or disturbing another device recovery',async () => {
+  const desktop = harness();
+  desktop.remote.data = JSON.parse(vm.runInContext(`JSON.stringify(hydrateState({
+    ...makeDefaultState(),bookkeepingResetId:'previous-reset',bookkeeping:{
+      version:1,openingDate:'2025-01-01',currency:'INR',entries:[],accounts:[
+        {id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}
+      ]}}))`,desktop.context));
+  desktop.remote.revision = 7;
+  const signIn = ({handlers})=>handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  signIn(desktop);
+  await waitFor(()=>vm.runInContext('driveHistoryReady',desktop.context));
+  vm.runInContext("state.settings.companyName='Desktop draft'; state.settings.updatedAt='2026-12-20T00:00:00.000Z'; scheduleDriveSave()",desktop.context);
+  const recoveryKey = vm.runInContext("'la-casa-web-recovery-v1'+WEB_STORAGE_SUFFIX",desktop.context);
+  const recovery = desktop.sessionStorage.getItem(recoveryKey);
+  assert.ok(recovery);
+  const mobile = harness(storage(),true,'https://project.example','real',desktop.remote);
+  mobile.context.staleState = structuredClone(desktop.remote.data);
+  vm.runInContext("state=hydrateState({...staleState,bookkeepingResetId:'stale-device-reset'})",mobile.context);
+  signIn(mobile);
+  await waitFor(()=>vm.runInContext('driveHistoryReady || driveConnectionError',mobile.context));
+  assert.equal(vm.runInContext('driveHistoryReady',mobile.context),true,vm.runInContext('driveConnectionError',mobile.context));
+  assert.equal(vm.runInContext('state.bookkeepingResetId',mobile.context),'previous-reset');
+  vm.runInContext("showView('leads'); showView('dashboard'); scheduleDriveSave()",mobile.context);
+  assert.equal(desktop.remote.revision,7);
+  assert.equal(desktop.remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
+  assert.equal(desktop.sessionStorage.getItem(recoveryKey),recovery);
+  assert.equal(mobile.sessionStorage.getItem(recoveryKey),null);
+  await vm.runInContext('persistDriveHistory()',desktop.context);
+  assert.equal(desktop.remote.revision,8);
+  assert.equal(desktop.remote.data.settings.companyName,'Desktop draft');
+  vm.runInContext("state.settings.companyName='Mobile draft'; state.settings.updatedAt='2026-12-21T00:00:00.000Z'; scheduleDriveSave()",mobile.context);
+  await assert.rejects(vm.runInContext('persistDriveHistory()',mobile.context),/workspace changed elsewhere/i);
+  assert.equal(desktop.remote.data.settings.companyName,'Desktop draft');
+  assert.match(mobile.sessionStorage.getItem(recoveryKey),/Mobile draft/);
+});
+
+test('simultaneous first logins initialize an empty workspace once and both connect',async () => {
+  const first = harness();
+  const second = harness(storage(),true,'https://project.example','real',first.remote);
+  for (const device of [first,second]) device.handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(()=>[first,second].every(({context})=>vm.runInContext('driveHistoryReady || driveConnectionError',context)));
+  for (const {context} of [first,second]) assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('driveConnectionError',context));
+  assert.equal(first.remote.revision,1);
+  assert.equal(first.remote.calls.filter((url)=>url.endsWith('/quote_studio_save_workspace')).length,2);
 });

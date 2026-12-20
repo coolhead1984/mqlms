@@ -378,11 +378,11 @@ function permissionForView(view) {
     customers: 'view.customers',
     leads: 'view.leads',
     projects: 'view.projects',
-    reports: 'view.dashboard',
+    reports: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.reports' : 'view.dashboard',
     bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
     catalog: 'view.catalog',
-    settings: 'settings.edit'
+    settings: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.settings' : 'settings.edit'
   })[view] || 'view.dashboard';
 }
 
@@ -416,7 +416,7 @@ const ACTION_PERMISSIONS = {
   'export-invoice-statement': 'invoices.export',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
-  'delete-customer': 'customers.edit',
+  'delete-customer': window.quoteStudioWebEnabled ? 'customers.delete' : 'customers.edit',
   'save-inline-customer': 'customers.edit',
   'open-customer': 'view.customers',
   'create-customer-quote': 'quotes.edit',
@@ -457,9 +457,9 @@ const ACTION_PERMISSIONS = {
   'remove-lead-stage': 'settings.edit',
   'remove-role-assignment': 'settings.edit',
   'sync-drive': 'view.dashboard',
-  'replace-with-sample-data': 'settings.edit',
-  'clear-workspace-history': 'settings.edit',
-  'reset-bookkeeping': 'settings.edit',
+  'replace-with-sample-data': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
+  'clear-workspace-history': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
+  'reset-bookkeeping': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
   'change-drive-account': 'settings.edit',
   'upload-drive-pdf': 'settings.edit',
   'settings-section': 'settings.edit',
@@ -3379,7 +3379,7 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
+    if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
     state = verified;
     if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was updated, but local history could not be cleared.', 'The workspace was updated, but local history could not be cleared.', 'The demo was updated, but local settings could not be saved.'));
@@ -4385,7 +4385,7 @@ function makeSampleHistory(base) {
 }
 
 function renderDashboard() {
-  if (currentRole() === 'accountant') {
+  if (currentRole() === 'accountant' && hasPermission('view.accounting')) {
     return `<div class="page-heading"><div><p class="eyebrow">Money overview</p><h1>Dashboard</h1><p>Cash, bank balances, collections and expenses through today.</p></div></div>
       <section class="dashboard-financial-grid" aria-label="Financial overview">${renderDashboardBalances()}</section>
       <section class="dashboard-chart-grid" aria-label="Bookkeeping overview">${renderDashboardBookkeeping()}</section>
@@ -5118,7 +5118,7 @@ function renderCustomers() {
     ${customer ? `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(customer.name || 'Customer')}</h2><p>${escapeHtml(customer.phone)}</p></div><div class="print-actions">
       ${!editingCustomerId && hasPermission('quotes.edit') ? `<button class="button button-primary" type="button" data-action="create-customer-quote" data-customer-id="${escapeHtml(customer.id)}">Create quotation</button>` : ''}
       ${hasPermission('customers.edit') ? `<button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button>
-      <button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}</div></div>
+      ${hasPermission(ACTION_PERMISSIONS['delete-customer']) ? `<button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}` : ''}</div></div>
       <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Address not provided')}</p>
         ${location ? `<p><a href="${escapeHtml(location)}" target="_blank" rel="noopener noreferrer">Open Google Maps location</a></p>` : ''}
         <h3>Sales statement</h3><p class="field-help">Quotations are proposals, not charges. Historical invoice versions are snapshots, not additional charges; payments and balances belong to the current invoice. Older documents without a customer link are matched only when their phone number uniquely matches a customer.</p>
@@ -5223,6 +5223,7 @@ function saveCustomer(container, inline = false) {
 }
 
 function removeCustomer(customerId) {
+  if (window.quoteStudioWebEnabled && !hasPermission('customers.delete')) return showToast('Only Admin can delete customers and their linked history.',true);
   const customer = state.customers.find((entry) => entry.id === customerId);
   if (!customer) return showToast('This customer could not be found.', true);
   const phone = customerPhoneKey(customer.phone);
@@ -6944,7 +6945,7 @@ function renderSettings() {
       <div><p class="eyebrow">Workspace configuration</p><h1>Settings</h1><p>Choose a section to manage its settings.</p></div>
     </div>
     <nav class="settings-nav" aria-label="Settings sections">
-      ${SETTINGS_PAGES.filter(([id]) => !window.quoteStudioWebEnabled || !['roles', 'drive'].includes(id)).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
+      ${SETTINGS_PAGES.filter(([id]) => !window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin')))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
@@ -8215,7 +8216,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
+    if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
     state = verified;
     state.currentInvoiceId = invoiceId;
@@ -8935,6 +8936,10 @@ async function uploadDriveFile(token, folderId, fileName, content, mimeType, exi
   });
 }
 
+function workspaceSaveMatches(verified, expected) {
+  return !!verified && JSON.stringify(verified) === JSON.stringify(expected);
+}
+
 async function loadDriveBackup(token, backupFile) {
   if (!backupFile) return null;
   let response;
@@ -9036,8 +9041,8 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     showView(currentView);
     setDriveStatus(projectConflicts.length ? 'Connected: review invoice projects' : 'Saved in Google Drive', projectConflicts.length > 0);
     showToast(projectConflicts.length
-      ? `Connected to Google Drive. ${projectConflicts.length} invoice project${projectConflicts.length === 1 ? '' : 's'} need review in Projects.`
-      : `Connected to Google Drive for ${driveAccountEmail}. ${state.quotes.length} quotation${state.quotes.length === 1 ? '' : 's'} and ${state.leads.length} lead${state.leads.length === 1 ? '' : 's'} available.${createdProjects ? ` Created ${createdProjects} Planning project${createdProjects === 1 ? '' : 's'} for existing invoices.` : ''}`, projectConflicts.length > 0);
+      ? `Connected to ${storageCopy('Google Drive','the cloud workspace','the demo')}. ${projectConflicts.length} invoice project${projectConflicts.length === 1 ? '' : 's'} need review in Projects.`
+      : `Connected to ${storageCopy('Google Drive','the cloud workspace','the demo')} for ${window.quoteStudioWebEnabled ? driveAccountName : driveAccountEmail}. ${state.quotes.length} quotation${state.quotes.length === 1 ? '' : 's'} and ${state.leads.length} lead${state.leads.length === 1 ? '' : 's'} available.${createdProjects ? ` Created ${createdProjects} P0 bidding project${createdProjects === 1 ? '' : 's'} for existing invoices.` : ''}`, projectConflicts.length > 0);
   } catch (error) {
     const detail = error instanceof Error
       ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
@@ -9098,7 +9103,7 @@ async function replaceWithSampleData() {
     const contents = JSON.stringify(replacement, null, 2);
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', contents, 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) {
+    if (!workspaceSaveMatches(verified,replacement)) {
       throw new Error(storageCopy('The uploaded history could not be verified. Reconnect and inspect Drive before retrying.', 'The uploaded history could not be verified. Reconnect and inspect the cloud workspace before retrying.', 'The replacement could not be verified. Inspect the demo before retrying.'));
     }
     if (window.quoteStudioCloudDemo) {
@@ -9174,7 +9179,7 @@ async function clearWorkspaceHistory() {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The cloud workspace update could not be verified.', 'The demo update could not be verified.'));
+    if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The cloud workspace update could not be verified.', 'The demo update could not be verified.'));
     const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
     const remainingInvoiceEdits = Object.fromEntries(Object.entries(invoiceEditRecovery).filter(([, edit]) => edit.account !== driveAccountEmail));
     appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(remainingQuoteEdits));
@@ -9239,7 +9244,7 @@ async function resetBookkeeping() {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', file.id);
     const verified = await loadDriveBackup(token, file);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The reset could not be verified.');
+    if (!workspaceSaveMatches(verified,replacement)) throw new Error('The reset could not be verified.');
     state = verified;
     if (!saveState({ syncDrive: false })) throw new Error('Bookkeeping was reset, but local settings could not be saved.');
   } catch (error) {
@@ -9345,7 +9350,7 @@ async function bulkDeleteDocuments(type, ids) {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The uploaded history could not be verified.');
+    if (!workspaceSaveMatches(verified,replacement)) throw new Error('The uploaded history could not be verified.');
     clearSyncedInvoiceRecovery(verified);
     state = verified;
     if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was updated, but local history could not be cleared.', 'The workspace was updated, but local history could not be cleared.', 'The demo was updated, but local settings could not be saved.'));

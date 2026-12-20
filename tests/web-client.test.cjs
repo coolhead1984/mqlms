@@ -34,6 +34,7 @@ test('signs in, verifies authorization and saves a revision using the signed-in 
     { status: 200, body: session() },
     { status: 200, body: 'admin' },
     { status: 200, body: 'real' },
+    { status: 200, body: {} },
     { status: 200, body: { id: 'admin-id', email: 'admin@example.test' } },
     { status: 200, body: [{ revision: 1, data: { quotes: [] } }] },
     { status: 200, body: 2 }
@@ -42,8 +43,8 @@ test('signs in, verifies authorization and saves a revision using the signed-in 
   await client.verifyAccess();
   assert.deepEqual(await client.readWorkspace(), { revision: 1, data: { quotes: [] } });
   assert.equal(await client.saveWorkspace(1, { quotes: ['new'] }), 2);
-  assert.equal(calls[5].options.headers.Authorization, 'Bearer access');
-  assert.deepEqual(JSON.parse(calls[5].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
+  assert.equal(calls[6].options.headers.Authorization, 'Bearer access');
+  assert.deepEqual(JSON.parse(calls[6].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
 });
 
 test('uses the verified server identity rather than locally stored session metadata', async () => {
@@ -51,6 +52,7 @@ test('uses the verified server identity rather than locally stored session metad
     { status: 200, body: session() },
     { status: 200, body: 'admin' },
     { status: 200, body: 'real' },
+    { status: 200, body: {} },
     { status: 200, body: { id: 'actual-id', email: 'actual@example.test' } }
   ]);
   await client.signIn('admin@example.test', 'password');
@@ -112,4 +114,13 @@ test('reports an authentication timeout without creating a session', async () =>
   client.fetch = async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); };
   await assert.rejects(client.signIn('admin@example.test', 'password'), /timed out/);
   assert.equal(client.session, null);
+});
+
+test('username login resolves to an internal authentication alias while legacy Admin email login stays supported',async () => {
+  const {client,calls} = createClient([{status:200,body:session()},{status:200,body:session()}]);
+  await client.signIn(' Design.One ','password');
+  assert.deepEqual(JSON.parse(calls[0].options.body),{email:'design.one@users.quote-studio.invalid',password:'password'});
+  await client.signIn('admin@example.test','password');
+  assert.equal(JSON.parse(calls[1].options.body).email,'admin@example.test');
+  await assert.rejects(client.signIn('invalid user','password'),/Username must/);
 });

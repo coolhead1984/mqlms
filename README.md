@@ -42,7 +42,26 @@ Profit & loss is cash-basis and includes tax; transfers and owner transactions a
 
 ## Web conversion preview
 
-The web build is an **Admin and read-only Viewer preview, not production-ready**. It starts with an empty real Supabase workspace, an empty item library and quotation number 001; it does not access or delete existing Google Drive records. Google Drive connection settings are not available in the web preview or isolated demo. Sales, Designer and Accountant access and configurable per-module permissions are not implemented. The legacy Viewer projection excludes top-level accounting and HR fields but does not sanitize nested records, so do not rely on it to protect sensitive information. Do not use real business data or connect the production domain until granular permissions, browser workflows, backups and deployment have been validated.
+The web build starts with an empty real Supabase workspace, an empty item library and quotation number 001; it does not access or delete existing Google Drive records. Connection settings for that legacy storage are not available in the web preview or isolated demo. Cloud roles have server-enforced module access, described below. The legacy Viewer projection remains unchanged: it excludes top-level accounting and HR fields but does not sanitize nested records, so do not rely on that legacy role to protect sensitive information. Validate deployment, backups and business workflows before using real business data.
+
+### Users, roles and username login
+
+The default cloud roles are **Admin** (full access), **Design** (quotations and invoices only), and **Sales** (lead management only). Admins manage **Settings > Users** and **Settings > Roles & permissions**. Add custom roles, rename Design/Sales roles, and select No access, View, or View & edit for each module. Admin always retains full access. Legacy Viewer remains read-only; create a custom read-only role to configure a different scope.
+
+Permissions are enforced by Supabase read projections and scoped writes, not just navigation. A restricted save cannot erase another module's records. Customer contacts are available read-only when needed for quotation/invoice selection. Dashboard and Reports use the source modules the role can view; Bookkeeping requires Invoices View for collection balances and Projects View to choose projects for linked expenses. User/role administration, workspace/bookkeeping resets, and customer deletion with linked history remain Admin-only. Bookkeeping editors append entries and reversals without rewriting opening balances or existing entries. Restricted users cannot replace the shared Admin activity log. Protected approved quotations, active-ledger invoices and project-linked invoices retain their deletion protections. Role changes and deactivation affect subsequent server requests; users should sign in again to refresh menus.
+
+Create accounts with a username, password and role; update an account to reset its password or deactivate access. Usernames use 3–40 lowercase letters/numbers/dots/underscores/hyphens and start with a letter. Passwords require at least 12 characters and at most 72 UTF-8 bytes. Passwords are sent only to authentication and are never saved in workspace history. Disabling prevents workspace access, including for an already authenticated session. You cannot disable or demote your own Admin account.
+
+Login normally uses **Username + Password**. Supabase stores a confirmed internal address such as `design.one@users.quote-studio.invalid`; no real email address or confirmation email is needed for new users. Existing Admin email login remains accepted during migration: sign in once with the current email, open Users, expand your account marked **(you)**, and assign a username. That account then uses its username; its previous email login no longer applies after the internal address is updated.
+
+Deploy in this order:
+
+1. Run the updated [workspace migration](web/workspace.sql) in Supabase SQL Editor. Existing workspace data, configured roles, and user memberships are preserved on reruns.
+2. Disable public signups in Supabase Authentication; Admin-created accounts do not use public signup.
+3. Deploy the [user-management Edge Function](supabase/functions/manage-users/index.ts) with `supabase functions deploy manage-users --no-verify-jwt`. The function independently verifies the caller through Supabase Auth and checks Admin access before using privileged APIs. Set `APP_ORIGIN` to the exact web application's origin with `supabase secrets set APP_ORIGIN=https://your-app.example`. Supabase supplies its URL, anon key and service-role key to the function. **Never place the service-role key in browser configuration or source control.**
+4. Build/deploy the web app with the existing public Supabase configuration. Then assign usernames to existing accounts and create Design/Sales users in Settings.
+
+The Edge Function is required for account creation, username changes and password resets. If authentication changes succeed but a subsequent role update fails, the UI reports the partial result explicitly. New account creation is rolled back when role setup fails. Real and demo Admins manage only their own workspace's members. Sample-history replacement preserves users/roles; use Settings to create separate demo test accounts rather than installing shared default passwords.
 
 To try the preview in a new Supabase project:
 
@@ -53,7 +72,7 @@ To try the preview in a new Supabase project:
    values ('replace-with-demo-auth-user-uuid', 'demo', 'admin');
    ```
 
-   Replace the placeholder with the UUID shown in Supabase Authentication; the statement does not create an Auth user. Do not add a demo user to either real-user table. All demo administrators share the same demo workspace. Only administrators can write. Other roles cannot access the workspace. Do not grant users direct access to the tables or expose service-role keys.
+   Replace the placeholder with the UUID shown in Supabase Authentication; the statement does not create an Auth user. Do not add a demo user to either real-user table. All demo administrators share the same demo workspace. Initialize it as Admin, then configure other users and module access in Settings. Do not grant users direct access to the tables or expose service-role keys.
 2. Set `SUPABASE_URL` to the project's HTTPS URL and `SUPABASE_PUBLISHABLE_KEY` to its publishable key (or legacy anon key), then run `npm run build:web`. **Never use a secret or service-role key.** The output is `dist/web-preview`.
 3. `render.yaml` describes an optional separate Render static-site preview. It does not configure `books.lacasa-decors.com`. Set the same two public values in Render; configuring DNS and deploying requires access to the respective accounts.
 
@@ -62,6 +81,8 @@ The preview stores the workspace in Supabase rather than on the Render filesyste
 Cloud and demo screens describe their actual workspace storage, without rewriting user-entered names. Template sync treats hidden-field order as equivalent and preserves an unversioned custom template over an untouched local placeholder. Two genuinely different custom templates with the same revision still stop syncing rather than silently discard either copy. Download recovery before discarding unsaved edits. A confirmed whole-demo sample replacement uses the latest remote workspace and revision, so old local template conflicts do not block the explicitly requested reset.
 
 If bookkeeping was reset in another session, an old tab is blocked from restoring the deleted records. Sign in again to load the current cloud data after verifying your account. If local recovery is offered, download it and review unsaved changes first; only discard it when those changes have been preserved or are no longer needed. Reconnecting does not replay the stale bookkeeping. Normal saves still reject changed remote revisions.
+
+The same account can open the workspace on multiple devices. Clean login reads the current workspace without merging old device history or writing a new revision; navigation without business edits also does not save. Only initial creation of an empty workspace writes during clean login, with concurrent initialization handled safely. Existing-invoice project backfill is not performed during clean cloud login; use the invoice's Create project action when needed. Actual overlapping edits still use revision checks, and genuine unsaved recovery is never discarded automatically. Keep the original device open and download recovery before discarding anything.
 
 ## Run and test locally
 

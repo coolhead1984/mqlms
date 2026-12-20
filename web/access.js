@@ -1,0 +1,65 @@
+'use strict';
+
+const QuoteStudioAccess = (() => {
+  const modules = [
+    ['dashboard', 'Dashboard', ['view.dashboard'], []],
+    ['quotes', 'Quotations', ['view.quotes', 'view.quoteDetails'], ['quotes.edit']],
+    ['invoices', 'Invoices', ['view.invoices', 'view.invoiceDetails'], ['invoices.edit', 'invoices.export']],
+    ['customers', 'Customers', ['view.customers'], ['customers.edit']],
+    ['leads', 'Lead management', ['view.leads'], ['leads.edit', 'leads.export']],
+    ['projects', 'Projects', ['view.projects'], ['projects.edit']],
+    ['bookkeeping', 'Bookkeeping', ['view.accounting'], ['accounting.edit']],
+    ['reports', 'Reports', ['view.reports'], []],
+    ['catalog', 'Line item library', ['view.catalog'], ['catalog.edit']],
+    ['settings', 'Settings', ['view.settings'], ['settings.edit']]
+  ];
+  const fields = {
+    quotes: ['quotes', 'deletedQuoteIds', 'nextSequence'],
+    invoices: ['invoices', 'deletedInvoiceIds', 'nextInvoiceSequence'],
+    customers: ['customers', 'deletedCustomerIds'],
+    leads: ['leads', 'deletedLeadIds'],
+    projects: ['projects', 'deletedProjectIds'],
+    bookkeeping: ['bookkeeping'],
+    settings: ['ledgerVendors', 'deletedCatalogItemIds'],
+    catalog: ['deletedCatalogItemIds']
+  };
+  const settingFields = ['companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency', 'defaultValidity',
+    'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'instagramQrImage', 'instagramQrUpdatedAt',
+    'googleMapsQrImage', 'googleMapsQrUpdatedAt', 'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt',
+    'terms', 'termsHtml', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',
+    'expenseCategories', 'packages', 'items'];
+  const usernameDomain = 'users.quote-studio.invalid';
+  function normalizeUsername(value) {
+    const username = String(value || '').trim().toLowerCase();
+    if (!/^[a-z][a-z0-9._-]{2,39}$/.test(username)) throw new Error('Username must be 3-40 characters, starting with a letter; use letters, numbers, dots, underscores or hyphens.');
+    return username;
+  }
+  function normalizeModules(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.entries(value).some(([key, access]) => !modules.some(([id]) => id === key) || !['view', 'edit'].includes(access))) {
+      throw new Error('The role module configuration is invalid.');
+    }
+    if (value.bookkeeping && !value.invoices) throw new Error('Bookkeeping requires at least View access to Invoices for collection balances.');
+    return { ...value };
+  }
+  function permissions(role, value) {
+    const access = normalizeModules(value);
+    if (role === 'admin') return ['*'];
+    return modules.flatMap(([id, , view, edit]) => access[id] ? [...view, ...(access[id] === 'edit' ? edit : [])] : []);
+  }
+  function writeData(value, access) {
+    const normalized = normalizeModules(access);
+    const result = {};
+    for (const [module, keys] of Object.entries(fields)) {
+      if (normalized[module] === 'edit') for (const key of keys) if (Object.hasOwn(value, key)) result[key] = value[key];
+    }
+    if (normalized.settings === 'edit') {
+      result.settings = Object.fromEntries(settingFields.filter((key) => Object.hasOwn(value.settings || {}, key))
+        .map((key) => [key, value.settings[key]]));
+    } else if (normalized.catalog === 'edit') result.settings = { items: value.settings.items };
+    return result;
+  }
+  return { modules, fields, settingFields, usernameDomain, normalizeUsername, normalizeModules, permissions, writeData };
+})();
+globalThis.QuoteStudioAccess = QuoteStudioAccess;
+if (typeof module !== 'undefined' && module.exports) module.exports = QuoteStudioAccess;

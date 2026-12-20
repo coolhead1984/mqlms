@@ -16,6 +16,7 @@ async function database() {
   await db.exec(`
     create role anon;
     create role authenticated;
+    create role service_role;
     create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable as $$
@@ -120,7 +121,7 @@ test('legacy viewer projection and read-only behavior remain unchanged', async (
 test('unsupported roles and conflicting real/demo memberships fail closed', async (t) => {
   const db = await database();
   t.after(() => db.close());
-  for (const role of ['designer', 'sales', 'accountant', 'viewer']) {
+  for (const role of ['accountant', 'unknown_role']) {
     await db.query("update public.quote_studio_members set role = $1 where user_id = $2", [role, demoAdmin]);
     await asUser(db, demoAdmin);
     assert.equal((await db.query('select public.quote_studio_current_role() as role')).rows[0].role, null);
@@ -128,7 +129,7 @@ test('unsupported roles and conflicting real/demo memberships fail closed', asyn
     await assert.rejects(db.query("select public.quote_studio_reset_demo(0, '{}'::jsonb)"), /Workspace access denied/);
     await db.exec('reset role');
   }
-  for (const role of ['designer', 'sales', 'accountant']) {
+  for (const role of ['accountant', 'unknown_role']) {
     await db.query("update public.quote_studio_members set workspace = 'real', role = $1 where user_id = $2", [role, demoAdmin]);
     await asUser(db, demoAdmin);
     assert.equal((await db.query('select public.quote_studio_current_role() as role')).rows[0].role, null);
@@ -140,6 +141,129 @@ test('unsupported roles and conflicting real/demo memberships fail closed', asyn
   await asUser(db, demoAdmin);
   assert.equal((await db.query('select public.quote_studio_context() as context')).rows[0].context, null);
   await assert.rejects(db.query("select public.quote_studio_reset_demo(0, '{}'::jsonb)"), /Workspace access denied/);
+});
+
+test('Design and Sales reads and writes are scoped on the server without erasing other modules', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const design = '55555555-5555-4555-8555-555555555555';
+  const sales = '66666666-6666-4666-8666-666666666666';
+  await db.query('insert into auth.users values ($1),($2)',[design,sales]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer'),($2,'real','sales')",[design,sales]);
+  const original = {version:1,quotes:[{id:'q'}],invoices:[{id:'i'}],leads:[{id:'l'}],projects:[{id:'p'}],
+    customers:[{id:'c',name:'Customer'}],bookkeeping:{private:'balances'},ledgerJournals:[{private:'journal'}],
+    settings:{companyName:'Studio',items:[],roleAssignments:[{private:'roles'}],expenseCategories:[{private:'category'}]}};
+  await asUser(db,admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(original)]);
+  await asUser(db,design);
+  const projected = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(projected.quotes,original.quotes);
+  assert.deepEqual(projected.invoices,original.invoices);
+  for (const key of ['leads','projects','bookkeeping','ledgerJournals']) assert.equal(projected[key],undefined);
+  assert.equal(projected.settings.roleAssignments,undefined);
+  assert.equal(projected.settings.expenseCategories,undefined);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"leads\":[]}'::jsonb)"),/cannot change/);
+  await db.query("select public.quote_studio_save_workspace(1,'{\"quotes\":[{\"id\":\"new-quote\"}]}'::jsonb)");
+  await asUser(db,sales);
+  const leadData = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(leadData.leads,original.leads);
+  for (const key of ['quotes','invoices','customers','bookkeeping','projects']) assert.equal(leadData[key],undefined);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"invoices\":[]}'::jsonb)"),/cannot change/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"settings\":{\"roleAssignments\":[]}}'::jsonb)"),/cannot change/);
+  await db.query("select public.quote_studio_save_workspace(2,'{\"leads\":[{\"id\":\"new-lead\"}]}'::jsonb)");
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"leads\":[]}'::jsonb)"),/Workspace changed/);
+  await assert.rejects(db.query('select * from public.quote_studio_list_users()'),/Admin access required/);
+  await assert.rejects(db.query("select public.quote_studio_configure_role('sales','Sales','{}')"),/Admin access required/);
+  await assert.rejects(db.query('select * from public.quote_studio_roles'),/permission denied/);
+  await asUser(db,admin);
+  const final = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(final.quotes,[{id:'new-quote'}]);
+  assert.deepEqual(final.leads,[{id:'new-lead'}]);
+  for (const key of ['invoices','customers','projects','bookkeeping','ledgerJournals','settings']) assert.deepEqual(final[key],original[key]);
+});
+
+test('custom roles, user activation and workspace boundaries are enforced independently of browser state', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const target = '77777777-7777-4777-8777-777777777777';
+  await db.query('insert into auth.users values ($1)',[target]);
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_save_workspace(0,'{\"quotes\":[{\"id\":\"q\"}],\"leads\":[{\"id\":\"l\"}]}'::jsonb)");
+  await db.query("select public.quote_studio_configure_role('reviewer','Quote reviewer','{\"quotes\":\"view\"}')");
+  await assert.rejects(db.query("select public.quote_studio_configure_role('admin','Limited','{}')"),/full access/);
+  await assert.rejects(db.query("select public.quote_studio_configure_role('finance','Finance','{\"bookkeeping\":\"edit\"}')"),/requires invoice access/);
+  await assert.rejects(db.query("select public.quote_studio_configure_role('broken','Broken','{\"quotes\":null}')"),/Invalid modules/);
+  await assert.rejects(db.query("select public.quote_studio_configure_user($1,$2,'reviewuser','reviewer',true)",[admin,target]),/permission denied/);
+  await db.exec('reset role');
+  await db.query("select public.quote_studio_configure_user($1,$2,'reviewuser','reviewer',true)",[admin,target]);
+  await assert.rejects(db.query("select public.quote_studio_configure_user($1,$1,'myadmin','sales',true)",[admin]),/cannot disable or demote/);
+  await assert.rejects(db.query("select public.quote_studio_validate_user($1,$2,'reviewuser','designer',true)",[demoAdmin,target]),/another workspace/);
+  await asUser(db,target);
+  assert.deepEqual((await db.query('select public.quote_studio_role_modules() as modules')).rows[0].modules,{quotes:'view'});
+  assert.equal((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.leads,undefined);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"quotes\":[]}'::jsonb)"),/read-only/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{}'::jsonb)"),/read-only/);
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_configure_role('reviewer','Lead reviewer','{\"leads\":\"view\"}')");
+  await asUser(db,target);
+  const changed = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.equal(changed.quotes,undefined);
+  assert.deepEqual(changed.leads,[{id:'l'}]);
+  await db.exec('reset role');
+  await db.query("select public.quote_studio_configure_user($1,$2,'reviewuser','reviewer',false)",[admin,target]);
+  await asUser(db,target);
+  assert.equal((await db.query('select public.quote_studio_current_role() as role')).rows[0].role,null);
+  await assert.rejects(db.query('select * from public.quote_studio_read_workspace()'),/access denied/);
+});
+
+test('restricted document writes enforce protected tombstones and valid identifiers/counters',async (t) => {
+  const db = await database();
+  t.after(()=>db.close());
+  const design = '88888888-8888-4888-8888-888888888888';
+  await db.query('insert into auth.users values ($1)',[design]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')",[design]);
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_save_workspace(0,$1::jsonb)",[JSON.stringify({
+    quotes:[{id:'q',approvals:[{id:'approval'}]}],invoices:[{id:'i'}],customers:[{id:'c'}],projects:[{id:'p',sourceInvoiceId:'i'}],nextSequence:5
+  })]);
+  await asUser(db,design);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"deletedInvoiceIds\":[\"i\"]}'::jsonb)"),/linked project/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"deletedQuoteIds\":[\"q\"]}'::jsonb)"),/Approved quotation/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"quotes\":[{\"id\":\"\"}]}'::jsonb)"),/valid IDs/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1,'{\"nextSequence\":0}'::jsonb)"),/document sequence/);
+  await db.query("select public.quote_studio_save_workspace(1,'{\"nextSequence\":2}'::jsonb)");
+  assert.equal((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.nextSequence,5);
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_configure_role('customer-editor','Customer editor','{\"customers\":\"edit\"}')");
+  await db.exec('reset role');
+  await db.query("update public.quote_studio_members set role='customer-editor' where user_id=$1",[design]);
+  await asUser(db,design);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"deletedCustomerIds\":[\"c\"]}'::jsonb)"),/Only Admin can delete customers/);
+});
+
+test('bookkeeping editors append entries but cannot reset or rewrite financial history',async (t) => {
+  const db = await database();
+  t.after(()=>db.close());
+  const editor = '99999999-9999-4999-8999-999999999999';
+  await db.query('insert into auth.users values ($1)',[editor]);
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_configure_role('finance','Finance','{\"bookkeeping\":\"edit\",\"invoices\":\"view\"}')");
+  await db.exec('reset role');
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','finance')",[editor]);
+  const book = {version:1,openingDate:'2026-01-01',currency:'INR',
+    accounts:['bank1','bank2','cash'].map((id)=>({id,name:id,openingCents:0})),
+    entries:[{id:'expense',type:'office-expense',date:'2026-01-02',createdAt:'2026-01-02T12:00:00.000Z',
+      accountId:'cash',toAccountId:'',billId:'',invoiceId:'',paymentId:'',targetId:'',party:'Office',description:'Rent',amountCents:100}]};
+  await asUser(db,admin);
+  await db.query("select public.quote_studio_save_workspace(0,$1::jsonb)",[JSON.stringify({bookkeeping:book,invoices:[]})]);
+  await asUser(db,editor);
+  for (const changed of [{},null,{...book,entries:[]},{...book,currency:'USD'},
+    {...book,entries:[{...book.entries[0],amountCents:1}]}]) {
+    await assert.rejects(db.query("select public.quote_studio_save_workspace(1,$1::jsonb)",[JSON.stringify({bookkeeping:changed})]),/Only Admin can reset/);
+  }
+  const next = {...book,entries:[...book.entries,{...book.entries[0],id:'next-expense'}]};
+  await db.query("select public.quote_studio_save_workspace(1,$1::jsonb)",[JSON.stringify({bookkeeping:next})]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.bookkeeping,next);
 });
 
 test('upgrade retains legacy users, data and unrelated database objects', async (t) => {
@@ -174,6 +298,7 @@ test('upgrading original schema retains existing real data, roles and viewer pro
   await db.exec(`
     create role anon;
     create role authenticated;
+    create role service_role;
     create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable as $$
