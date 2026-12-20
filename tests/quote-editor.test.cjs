@@ -531,7 +531,8 @@ test('non-final invoice creation requires confirmation and leaves the quotation 
     const source = state.quotes[0];
     currentView = 'invoice-conversion';
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     let confirmedMessage = '';
     window.confirm = (message) => { confirmedMessage = message; return false; };
     createInvoiceFromQuote(source.id);
@@ -555,7 +556,8 @@ test('invoice conversion uses quotation customer and contact details without pro
     source.clientAddress = 'Quotation address';
     state.customers = [{ id: 'customer-original', name: 'Updated customer record', phone: '0987654321', email: 'new@example.test', address: 'New address' }];
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     startInvoiceConversion(source.id);
     const html = renderInvoiceConversion(source);
     createInvoiceFromQuote(source.id);
@@ -580,7 +582,8 @@ test('invoice conversion retains an unlinked quotation customer without guessing
     source.clientPhone = '1234567890';
     state.customers = [{ id: 'other', name: 'Other customer', phone: '1234567890' }];
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     startInvoiceConversion(source.id);
     createInvoiceFromQuote(source.id);
   `, context);
@@ -597,7 +600,8 @@ test('invoice creation reports missing quotation contact details without changin
     source.clientName = '';
     driveHistoryReady = true;
     currentView = 'invoice-conversion';
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     createInvoiceFromQuote(source.id);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 0);
@@ -704,7 +708,8 @@ test('invoice conversion uses the selected approved snapshot customer, not later
     approveQuote(source.id);
     source.customerId = 'later-customer';
     source.clientName = 'Later customer';
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     startInvoiceConversion(source.id);
     const html = renderInvoiceConversion(source);
     createInvoiceFromQuote(source.id);
@@ -727,13 +732,15 @@ test('an approved single-package quotation cannot invoice a different package wi
     beginQuoteEdit(source.id);
     approveQuote(source.id);
     currentView = 'invoice-conversion';
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'gold' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'gold' }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     createInvoiceFromQuote(source.id);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 0);
   assert.match(vm.runInContext('lastMessage', context), /valid package/);
   vm.runInContext(`
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     createInvoiceFromQuote(source.id);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 1);

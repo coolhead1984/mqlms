@@ -632,7 +632,11 @@ test('invoice project creation prefills customer details and keeps payments on t
 
   context.HTMLFormElement = class {
     reportValidity() { return true; }
-    querySelectorAll() { return []; }
+    querySelectorAll(selector) {
+      return selector === '[data-project-milestone]' ? [1, 2, 3, 4].map(() => ({
+        querySelector: (field) => ({ value: field === '[name="workWeight"]' ? '25' : '0', checked: false })
+      })) : [];
+    }
   };
   context.FormData = class {
     constructor() { this.values = { name: 'New linked project', clientName: 'Customer', phone: '1234567890', status: 'planning', budget: '999999', estimatedCost: '500' }; }
@@ -670,7 +674,8 @@ test('creating an invoice also creates one linked Planning project with copied d
     state.projects = [];
     const source = state.quotes[0];
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     createInvoiceFromQuote(source.id);
     const invoice = state.invoices[0];
     const project = state.projects[0];
@@ -681,9 +686,148 @@ test('creating an invoice also creates one linked Planning project with copied d
   assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName', context), true);
   assert.equal(vm.runInContext('project.clientName === invoice.snapshot.clientName', context), true);
   assert.equal(vm.runInContext('project.status', context), 'planning');
+  assert.equal(vm.runInContext('project.estimatedCost', context), 500);
+  assert.equal(vm.runInContext('project.delivery.remainingCost', context), 500);
   assert.equal(vm.runInContext('projectFinancials(project).invoice.id === invoice.id', context), true);
   vm.runInContext('createInvoiceFromQuote(source.id)', context);
   assert.equal(vm.runInContext('state.projects.length', context), 1);
+});
+
+test('invoice creation requires a positive project estimate before creating either record', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    let estimateValue = '';
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: estimateValue, focus() {} } : null;
+  `, context);
+  for (const value of ['', '0', '-100', 'Infinity', 'invalid']) {
+    context.invalidEstimate = value;
+    vm.runInContext('estimateValue = invalidEstimate; createInvoiceFromQuote(source.id)', context);
+    assert.equal(vm.runInContext('state.invoices.length + state.projects.length', context), 0);
+    assert.match(vm.runInContext('lastMessage', context), /Estimated project cost.*positive/);
+  }
+  vm.runInContext("estimateValue = '1234.56'; createInvoiceFromQuote(source.id)", context);
+  assert.equal(vm.runInContext('state.projects[0].estimatedCost', context), 1234.56);
+});
+
+test('weighted project work and funding use actual costs plus remaining forecast, not customer receivables', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    const project = { estimatedCost: 70000, delivery: newProjectDelivery(state.settings, 70000) };
+    project.delivery.phase = 'P2';
+    project.delivery.milestones.forEach((entry, index) => {
+      entry.workWeight = [10,20,30,40][index];
+      entry.completion = [100,50,0,0][index];
+    });
+    project.delivery.costs = [{ id:'cost-1', date:'2026-01-01', description:'Materials', amount:25000 }];
+    project.delivery.remainingCost = 50000;
+    const finance = { budget:100000, received:60000, currency:'INR' };
+    totals = projectDeliveryTotals(project, finance);
+    state.settings.projectMilestones[0].name = 'Changed template';
+    persisted = hydrateState({...state, projects:[{...project,id:'p1'}]}).projects[0];
+    surplus = projectDeliveryTotals(project, {...finance, received:80000});
+    html = renderProjectDeliverySummary(project, finance);
+  `, context);
+  const totals = JSON.parse(vm.runInContext('JSON.stringify(totals)', context));
+  assert.deepEqual(totals, {
+    progress: 20, workValue: 20000, actualCost: 25000, remainingCost: 50000, forecastCost: 75000,
+    costVariance: -5000, funding: -15000, paymentTarget: 60000, stageDue: 0
+  });
+  assert.equal(vm.runInContext('surplus.funding', context), 5000);
+  assert.equal(vm.runInContext('persisted.delivery.milestones[0].name', context), '3D design');
+  assert.equal(vm.runInContext('persisted.delivery.costs[0].amount', context), 25000);
+  assert.match(vm.runInContext('html', context), /Funding shortfall to finish/);
+  assert.doesNotMatch(vm.runInContext('html', context), /NaN|Infinity/);
+});
+
+test('delivery advancement requires each prior exit confirmation and final sign-off with completed work', () => {
+  const context = appContext();
+  vm.runInContext('const delivery = newProjectDelivery(makeDefaultState().settings, 1000)', context);
+  assert.equal(vm.runInContext("delivery.phase='P1'; projectDeliveryGate(delivery)", context), '');
+  assert.match(vm.runInContext("delivery.phase='P2'; projectDeliveryGate(delivery)", context), /P1.*frozen 3D/);
+  assert.match(vm.runInContext("delivery.phase='P3'; delivery.milestones[0].criterionMet=true; projectDeliveryGate(delivery)", context),
+    /P2.*Materials delivered.*work started/);
+  assert.match(vm.runInContext("delivery.phase='P4'; delivery.milestones[1].criterionMet=true; projectDeliveryGate(delivery)", context),
+    /P3.*Handles installed/);
+  assert.match(vm.runInContext("delivery.phase='completed'; delivery.milestones[2].criterionMet=true; projectDeliveryGate(delivery)", context),
+    /P4.*site engineer/);
+  assert.match(vm.runInContext("delivery.milestones[3].criterionMet=true; projectDeliveryGate(delivery)", context), /100% completion/);
+  assert.equal(vm.runInContext("delivery.milestones.forEach((entry)=>entry.completion=100); projectDeliveryGate(delivery)", context), '');
+});
+
+test('project milestone settings reject invalid totals and preserve existing projects and legacy setup', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    const template = defaultProjectMilestones();
+    template[0].paymentPercent = 20;
+  `, context);
+  assert.throws(() => vm.runInContext('normalizeProjectMilestones(template)', context), /Payment percentages.*100%/);
+  vm.runInContext('template[0].paymentPercent=10; template[0].workWeight=50', context);
+  assert.throws(() => vm.runInContext('normalizeProjectMilestones(template)', context), /Work weights.*100%/);
+  vm.runInContext(`
+    state.projects = [{id:'old',status:'production',estimatedCost:0,tasks:[]}];
+    state = hydrateState(state);
+    legacyHtml = renderProjectDeliverySummary(state.projects[0], {budget:1000,received:100});
+    settingsPage='project-milestones';
+    settingsHtml = renderSettings();
+  `, context);
+  assert.equal(vm.runInContext('state.projects[0].status', context), 'production');
+  assert.equal(vm.runInContext('state.projects[0].delivery', context), null);
+  assert.match(vm.runInContext('legacyHtml', context), /setup required/);
+  assert.match(vm.runInContext('settingsHtml', context), /id="projectMilestoneSettingsForm"/);
+});
+
+test('saving milestone defaults validates the form, respects permissions and rolls back storage failures', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    hasPermission = () => true;
+    const savedProject = {id:'p',delivery:newProjectDelivery(state.settings,1000)};
+    state.projects = [savedProject];
+    const definitions = defaultProjectMilestones();
+    const form = {
+      reportValidity:()=>true,
+      querySelectorAll:()=>definitions.map((entry)=>({
+        dataset:{milestoneSetting:entry.id}, querySelector:(selector)=>({value:entry[selector.match(/name="([^"]+)"/)[1]]})
+      }))
+    };
+    definitions[0].name='Design freeze';
+    saveProjectMilestoneSettings(form);
+    afterSave = state.settings;
+  `, context);
+  assert.equal(vm.runInContext('state.settings.projectMilestones[0].name', context), 'Design freeze');
+  assert.equal(vm.runInContext('state.projects[0].delivery.milestones[0].name', context), '3D design');
+  vm.runInContext("definitions[0].name='Unsaved'; saveState=()=>false; saveProjectMilestoneSettings(form)", context);
+  assert.equal(vm.runInContext('state.settings === afterSave', context), true);
+  vm.runInContext('hasPermission=()=>false; saveProjectMilestoneSettings(form)', context);
+  assert.match(vm.runInContext('lastMessage', context), /Only an Admin/);
+});
+
+test('project cost merges preserve independent entries, deletions and explicitly reject conflicting amounts', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    const original = {...createInvoiceProject({id:'i',number:'INV-1',snapshot:{projectName:'Work',clientName:'Client'}}, state, 1000)};
+    original.delivery.costs = [{id:'c1',date:'2026-01-01',description:'Material',amount:100}];
+    const first = JSON.parse(JSON.stringify(original));
+    const second = JSON.parse(JSON.stringify(original));
+    first.delivery.deletedCostIds = ['c1'];
+    first.delivery.costs = [];
+    second.delivery.costs.push({id:'c2',date:'2026-01-02',description:'Labour',amount:200});
+    merged = mergeProjectDelivery(first.delivery,second.delivery,first.delivery);
+    reverse = mergeProjectDelivery(second.delivery,first.delivery,first.delivery);
+  `, context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(merged.costs.map((entry)=>entry.id))', context)), ['c2']);
+  assert.equal(vm.runInContext('JSON.stringify(merged) === JSON.stringify(reverse)', context), true);
+  vm.runInContext('first.delivery.costs = [{...second.delivery.costs[1], amount:999}]', context);
+  assert.throws(() => vm.runInContext('mergeProjectDelivery(first.delivery,second.delivery,first.delivery)', context), /actual costs conflict/);
 });
 
 test('failed local saving rolls back both the new invoice and its project', () => {
@@ -697,7 +841,8 @@ test('failed local saving rolls back both the new invoice and its project', () =
     const sequence = state.nextInvoiceSequence;
     const activity = JSON.stringify(state.activityLog);
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
     saveState = () => false;
     createInvoiceFromQuote(source.id);
   `, context);

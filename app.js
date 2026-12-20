@@ -426,6 +426,8 @@ const ACTION_PERMISSIONS = {
   'view-invoice-project': 'view.projects',
   'edit-project': 'projects.edit',
   'delete-project': 'projects.edit',
+  'add-project-cost': 'projects.edit',
+  'remove-project-cost': 'projects.edit',
   'add-project-task': 'projects.edit',
   'remove-project-task': 'projects.edit',
   'add-project-payment': 'projects.edit',
@@ -479,6 +481,7 @@ function permissionForInput(target) {
   if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
   if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
   if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
+  if (target.closest('#projectMilestoneSettingsForm')) return 'settings.edit';
   if (target.closest('[data-invoice-payment-date-form]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
@@ -579,6 +582,155 @@ function invoicePaymentTotals(invoice) {
     due: Math.max(0, invoiceTotal - receivedCents) / 100,
     credit: Math.max(0, receivedCents - invoiceTotal) / 100
   };
+}
+
+function defaultProjectMilestones() {
+  return [
+    { id: 'P1', name: '3D design', paymentPercent: 10, workWeight: 25, criterion: 'Customer approved the frozen 3D design' },
+    { id: 'P2', name: 'Material procurement', paymentPercent: 50, workWeight: 25, criterion: 'Materials delivered to the customer site and work started' },
+    { id: 'P3', name: 'Final hardware installation', paymentPercent: 30, workWeight: 25, criterion: 'Handles installed' },
+    { id: 'P4', name: 'Work completion', paymentPercent: 10, workWeight: 25, criterion: 'Work completed and signed off by the site engineer' }
+  ];
+}
+
+function normalizeProjectMilestones(value = defaultProjectMilestones()) {
+  if (!Array.isArray(value) || value.length !== 4) throw new Error('Define four project milestones, P1 to P4.');
+  const milestones = value.map((entry, index) => {
+    if (!entry || entry.id !== `P${index + 1}` || typeof entry.name !== 'string' || !entry.name.trim()
+      || entry.name.length > 160 || typeof entry.criterion !== 'string' || !entry.criterion.trim() || entry.criterion.length > 500
+      || !Number.isFinite(entry.paymentPercent) || entry.paymentPercent < 0 || entry.paymentPercent > 100
+      || !Number.isFinite(entry.workWeight) || entry.workWeight <= 0 || entry.workWeight > 100) {
+      throw new Error('Each milestone needs a name, exit criterion, payment percentage (0-100), and positive work weight.');
+    }
+    return { id: entry.id, name: entry.name.trim(), criterion: entry.criterion.trim(),
+      paymentPercent: entry.paymentPercent, workWeight: entry.workWeight };
+  });
+  for (const field of ['paymentPercent', 'workWeight']) {
+    if (Math.abs(milestones.reduce((total, entry) => total + entry[field], 0) - 100) > 0.000001) {
+      throw new Error(`${field === 'paymentPercent' ? 'Payment percentages' : 'Work weights'} must total 100%.`);
+    }
+  }
+  return milestones;
+}
+
+function projectCostAmount(value, label, positive = false) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (positive && value <= 0)
+    || (positive && Math.round(value * 100) <= 0)
+    || !Number.isSafeInteger(Math.round(value * 100))) throw new Error(`${label} must be a valid ${positive ? 'positive' : 'non-negative'} amount.`);
+  return Math.round(value * 100) / 100;
+}
+
+function newProjectDelivery(settings, estimatedCost) {
+  return {
+    phase: 'P0',
+    milestones: normalizeProjectMilestones(settings.projectMilestones).map((entry) => ({ ...entry, completion: 0, criterionMet: false })),
+    costs: [], deletedCostIds: [],
+    remainingCost: projectCostAmount(estimatedCost, 'Estimated project cost', true)
+  };
+}
+
+function normalizeProjectDelivery(value) {
+  if (value == null) return null;
+  if (!value || !['P0', 'P1', 'P2', 'P3', 'P4', 'completed'].includes(value.phase)
+    || !Array.isArray(value.costs) || !Array.isArray(value.deletedCostIds)
+    || value.deletedCostIds.some((id) => typeof id !== 'string' || !id)) throw new Error('Project delivery history is invalid.');
+  const definitions = normalizeProjectMilestones(value.milestones);
+  const milestones = definitions.map((entry, index) => {
+    const saved = value.milestones[index];
+    if (!Number.isFinite(saved.completion) || saved.completion < 0 || saved.completion > 100
+      || typeof saved.criterionMet !== 'boolean') throw new Error('Milestone completion must be between 0 and 100%.');
+    return { ...entry, completion: saved.completion, criterionMet: saved.criterionMet };
+  });
+  const costs = value.costs.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.description !== 'string'
+      || !entry.description.trim() || entry.description.length > 260 || !validAccountingDate(entry.date)) {
+      throw new Error('Each project cost needs a description and a valid date.');
+    }
+    return { id: entry.id, description: entry.description.trim(), date: entry.date,
+      amount: projectCostAmount(entry.amount, 'Actual project cost', true) };
+  });
+  if (new Set(costs.map((entry) => entry.id)).size !== costs.length) throw new Error('Project cost IDs must be unique.');
+  const activeCosts = costs.filter((entry) => !value.deletedCostIds.includes(entry.id));
+  const remainingCost = projectCostAmount(value.remainingCost, 'Remaining forecast cost');
+  const forecastCents = activeCosts.reduce((total, entry) => total + Math.round(entry.amount * 100), 0) + Math.round(remainingCost * 100);
+  if (!Number.isSafeInteger(forecastCents)) throw new Error('Project cost forecast exceeds supported precision.');
+  return { phase: value.phase, milestones, costs: activeCosts,
+    deletedCostIds: [...new Set(value.deletedCostIds)], remainingCost };
+}
+
+function mergeProjectDelivery(first, second, winner) {
+  if (!first || !second) return winner || first || second || null;
+  const deletedCostIds = [...new Set([...first.deletedCostIds, ...second.deletedCostIds])];
+  const costs = new Map();
+  for (const entry of [...first.costs, ...second.costs]) {
+    const saved = costs.get(entry.id);
+    if (saved && JSON.stringify(saved) !== JSON.stringify(entry)) throw new Error('Project actual costs conflict. Preserve both copies and review before syncing.');
+    costs.set(entry.id, entry);
+  }
+  return normalizeProjectDelivery({ ...winner, deletedCostIds, costs: [...costs.values()] });
+}
+
+function projectDeliveryTotals(project, finance) {
+  if (!project.delivery || !finance || !(project.estimatedCost > 0)) return null;
+  const delivery = normalizeProjectDelivery(project.delivery);
+  const actualCents = delivery.costs.reduce((total, entry) => total + Math.round(entry.amount * 100), 0);
+  const remainingCents = Math.round(delivery.remainingCost * 100);
+  const forecastCents = actualCents + remainingCents;
+  const fundingCents = Math.round(finance.received * 100) - forecastCents;
+  const progress = delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0);
+  const phaseIndex = delivery.phase === 'completed' ? 4 : Number(delivery.phase.slice(1));
+  const targetPercent = delivery.milestones.slice(0, phaseIndex).reduce((total, entry) => total + entry.paymentPercent, 0);
+  const targetCents = Math.round(finance.budget * targetPercent);
+  if (![actualCents, remainingCents, forecastCents, fundingCents, targetCents].every(Number.isSafeInteger)) {
+    throw new Error('Project totals exceed supported precision.');
+  }
+  return { progress, workValue: Math.round(finance.budget * progress) / 100, actualCost: actualCents / 100,
+    remainingCost: remainingCents / 100, forecastCost: forecastCents / 100,
+    costVariance: (Math.round(project.estimatedCost * 100) - forecastCents) / 100,
+    funding: fundingCents / 100, paymentTarget: targetCents / 100,
+    stageDue: Math.max(0, targetCents - Math.round(finance.received * 100)) / 100 };
+}
+
+function projectDeliveryGate(delivery) {
+  const phaseIndex = delivery.phase === 'completed' ? 5 : Number(delivery.phase.slice(1));
+  const missing = delivery.milestones.slice(0, Math.max(0, phaseIndex - 1)).find((entry) => !entry.criterionMet);
+  if (missing) return `Before entering ${delivery.phase}, confirm ${missing.id}: ${missing.criterion}.`;
+  if (delivery.phase === 'completed' && delivery.milestones.some((entry) => entry.completion !== 100)) {
+    return 'Before completing the project, record 100% completion for every work milestone.';
+  }
+  return '';
+}
+
+function projectPhaseOptions(delivery) {
+  return [['P0', 'P0 - Bidding'], ...delivery.milestones.map((entry) => [entry.id, `${entry.id} - ${entry.name}`]), ['completed', 'Completed']];
+}
+
+function projectStageGroups(projects) {
+  return [
+    ...[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} - ${entry.name}`])]
+      .map(([id, label]) => [label, projects.filter((project) => project.delivery?.phase === id && project.status !== 'on_hold').length]),
+    ...PROJECT_STAGES.map(([id, label]) => [label, projects.filter((project) => project.status === id
+      && (!project.delivery || ['completed', 'on_hold'].includes(id))).length])
+  ];
+}
+
+function renderProjectDeliverySummary(project, finance) {
+  if (!project.delivery || !(project.estimatedCost > 0)) return '<p class="report-notice">Project setup required: enter a positive estimated cost and configure milestones in Edit project.</p>';
+  if (!finance) return '<p class="field-help">Delivery financials unavailable because the linked invoice is unavailable.</p>';
+  const totals = projectDeliveryTotals(project, finance);
+  const format = (amount) => money(amount, finance.currency);
+  return `<div class="project-payment-summary">
+    <div><span>Weighted work complete</span><strong>${totals.progress.toFixed(1)}%</strong></div>
+    <div><span>Completed work value (contract basis)</span><strong>${format(totals.workValue)}</strong></div>
+    <div><span>Actual costs recorded</span><strong>${format(totals.actualCost)}</strong></div>
+    <div><span>Forecast cost to complete</span><strong>${format(totals.remainingCost)}</strong></div>
+    <div><span>Forecast total cost</span><strong>${format(totals.forecastCost)}</strong></div>
+    <div><span>Estimate surplus / overrun</span><strong>${format(totals.costVariance)}</strong></div>
+    <div><span>${totals.funding < 0 ? 'Funding shortfall to finish' : 'Funding surplus to finish'}</span><strong>${format(Math.abs(totals.funding))}</strong></div>
+    <div><span>Cumulative payment target</span><strong>${format(totals.paymentTarget)}</strong></div>
+    <div><span>Due for current phase</span><strong>${format(totals.stageDue)}</strong></div>
+  </div>${totals.stageDue > 0 ? '<p class="report-notice">Payment target not yet met. Work may advance after the exit criteria are confirmed.</p>' : ''}
+  <p class="field-help">Funding = receipts minus recorded actual costs minus forecast remaining costs. It is not your bank balance. Work value uses the contract total including any tax; it is not an accounting revenue posting. Costs are tracking only and do not post to bookkeeping.</p>`;
 }
 
 function projectFinancials(project) {
@@ -1419,9 +1571,9 @@ function mergeDriveData(local, remote) {
   for (const project of [...(remote.projects || []), ...(local.projects || [])]) {
     if (deletedProjectIds.includes(project.id)) continue;
     const previous = projectsById.get(project.id);
-    if (!previous || String(project.updatedAt || '') > String(previous.updatedAt || '')) {
-      projectsById.set(project.id, project);
-    }
+    const winner = !previous || String(project.updatedAt || '') > String(previous.updatedAt || '') ? project : previous;
+    projectsById.set(project.id, { ...winner,
+      delivery: mergeProjectDelivery(previous?.delivery, project.delivery, winner.delivery) });
   }
   const projects = [...projectsById.values()].sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
   const deletedCustomerIds = [...new Set([
@@ -1614,6 +1766,7 @@ function makeDefaultState() {
       termsHtml: null,
       salesExecutives: [],
       leadPipelineStages: [],
+      projectMilestones: defaultProjectMilestones(),
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
@@ -2032,6 +2185,7 @@ function hydrateState(value) {
         targetDate: /^\d{4}-\d{2}-\d{2}$/.test(String(project.targetDate || '')) ? project.targetDate : '',
         budget: Math.max(0, Number(project.budget) || 0),
         estimatedCost: Math.max(0, Number(project.estimatedCost) || 0),
+        delivery: normalizeProjectDelivery(project.delivery),
         amountPaid: projectPaymentTotals({ payments }).received,
         payments,
         notes: String(project.notes || ''),
@@ -2218,6 +2372,7 @@ function hydrateState(value) {
       termsHtml: value.settings.termsHtml ?? null,
       salesExecutives,
       leadPipelineStages,
+      projectMilestones: normalizeProjectMilestones(value.settings.projectMilestones),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
         .filter((entry) => entry && typeof entry.email === 'string' && typeof entry.role === 'string')
@@ -3943,10 +4098,7 @@ function renderDashboard() {
     label,
     state.leads.filter((lead) => lead.status === value).length
   ]);
-  const projectStages = PROJECT_STAGES.map(([value, label]) => [
-    label,
-    state.projects.filter((project) => project.status === value).length
-  ]);
+  const projectStages = projectStageGroups(state.projects);
   const invoiceStages = [['No payment', 0], ['Part paid', 0], ['Paid', 0]];
   if (canInvoices) state.invoices.forEach((invoice) => {
     const totals = invoicePaymentTotals(invoice);
@@ -4346,6 +4498,7 @@ function renderInvoiceConversion(quote) {
             `<option value="${escapeHtml(entry.id)}" ${entry.id === packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
           ).join('')}</select></label>
           <label class="package-share-tax"><input type="checkbox" data-invoice-tax ${withTax ? 'checked' : ''}><span>Include tax (${escapeHtml(invoicePreview.taxRate)}%)</span></label>
+          <label class="field-group"><span class="field-label">Estimated project cost * (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="number" min="0.01" step="0.01" required data-invoice-project-estimate value="${escapeHtml(pageContent.querySelector('[data-invoice-project-estimate]')?.value || '')}" placeholder="Cost to deliver this project"></label>
           <div class="invoice-preview-total"><span>Invoice total</span><strong>${money(total)}</strong></div>
         </div>
         <p class="field-help">A client phone number, at least one valid line item, and a rate for the chosen package are required. ${withTax ? 'Tax is included.' : 'Tax is excluded.'}</p>
@@ -5223,7 +5376,7 @@ function invoiceProjectId(invoiceId) {
   return `invoice-project-${invoiceId}`;
 }
 
-function createInvoiceProject(invoice, workspace) {
+function createInvoiceProject(invoice, workspace, estimatedCost = 0) {
   const snapshot = invoice.snapshot;
   const customer = customerForDocument(snapshot, workspace.customers);
   const now = new Date().toISOString();
@@ -5242,7 +5395,8 @@ function createInvoiceProject(invoice, workspace) {
     startDate: '',
     targetDate: '',
     budget: 0,
-    estimatedCost: 0,
+    estimatedCost,
+    delivery: estimatedCost > 0 ? newProjectDelivery(workspace.settings, estimatedCost) : null,
     amountPaid: 0,
     payments: [],
     notes: '',
@@ -5277,6 +5431,77 @@ function createMissingInvoiceProjects(workspace) {
   return projects.length;
 }
 
+function renderProjectCostRow(cost = {}) {
+  return `<div data-project-cost-row data-cost-id="${escapeHtml(cost.id || '')}" class="form-grid">
+    <label class="field-group"><span class="field-label">Cost date (DD/MM/YYYY)</span><input class="form-control" name="costDate" data-date-input value="${escapeHtml(dateInputValue(cost.date || localDateString()))}" required ${cost.id ? 'readonly' : ''}></label>
+    <label class="field-group"><span class="field-label">Description</span><input class="form-control" name="costDescription" maxlength="260" value="${escapeHtml(cost.description || '')}" required ${cost.id ? 'readonly' : ''}></label>
+    <label class="field-group"><span class="field-label">Actual amount</span><input class="form-control" name="costAmount" type="number" min="0.01" step="0.01" value="${escapeHtml(cost.amount ?? '')}" required ${cost.id ? 'readonly' : ''}></label>
+    <button class="button button-secondary" type="button" data-action="remove-project-cost">Remove cost</button>
+  </div>`;
+}
+
+function renderProjectMilestoneSettings() {
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Project milestones</h2><p>Configure P1-P4 payment targets, default work weights and exit criteria. P0 is bidding. Both percentage columns must total 100%. Changes apply only to newly configured projects.</p></div></div>
+    <form id="projectMilestoneSettingsForm" class="section-card-body">
+      ${normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => `<div class="form-grid" data-milestone-setting="${entry.id}">
+        <label class="field-group"><span class="field-label">${entry.id} name</span><input class="form-control" name="name" maxlength="160" required value="${escapeHtml(entry.name)}"></label>
+        <label class="field-group"><span class="field-label">Payment installment (%)</span><input class="form-control" name="paymentPercent" type="number" min="0" max="100" step="0.01" required value="${entry.paymentPercent}"></label>
+        <label class="field-group"><span class="field-label">Default work weight (%)</span><input class="form-control" name="workWeight" type="number" min="0.01" max="100" step="0.01" required value="${entry.workWeight}"></label>
+        <label class="field-group form-span-2"><span class="field-label">Exit criterion (confirmation required to advance)</span><input class="form-control" name="criterion" maxlength="500" required value="${escapeHtml(entry.criterion)}"></label>
+      </div>`).join('')}
+      <p class="field-help">Payment shortages warn rather than block advancement. Work weights default to 25% each; adjust them to reflect real work, not the payment schedule.</p>
+      <button class="button button-primary" type="submit">Save project milestones</button>
+    </form></section>`;
+}
+
+function saveProjectMilestoneSettings(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure project milestones.', true);
+  if (!form.reportValidity()) return;
+  let milestones;
+  try {
+    milestones = normalizeProjectMilestones(Array.from(form.querySelectorAll('[data-milestone-setting]')).map((row) => ({
+      id: row.dataset.milestoneSetting,
+      name: row.querySelector('[name="name"]').value,
+      criterion: row.querySelector('[name="criterion"]').value,
+      paymentPercent: Number(row.querySelector('[name="paymentPercent"]').value),
+      workWeight: Number(row.querySelector('[name="workWeight"]').value)
+    })));
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Project milestone settings could not be validated.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, projectMilestones: milestones, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    return;
+  }
+  showToast('Project milestone defaults saved. Existing project milestones are unchanged.');
+}
+
+function renderProjectDeliveryEditor(project) {
+  const delivery = project?.delivery || { phase: 'P0',
+    milestones: normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => ({ ...entry, completion: 0, criterionMet: false })),
+    costs: [], remainingCost: project?.estimatedCost > 0 ? project.estimatedCost : '' };
+  return `<section class="project-payment-section">
+    <div class="section-card-heading"><div><h3>Delivery milestones and cost forecast</h3><p>Payment targets and work weights are separate. Settings defaults are copied at setup; later Settings changes do not alter this project.</p></div></div>
+    <label class="field-group"><span class="field-label">Delivery phase</span><select class="form-control" name="deliveryPhase">${projectPhaseOptions(delivery).map(([id, label]) =>
+      `<option value="${id}" ${delivery.phase === id ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select></label>
+    ${delivery.milestones.map((entry) => `<div data-project-milestone="${entry.id}" class="section-card-body">
+      <h4>${escapeHtml(entry.id)} - ${escapeHtml(entry.name)} (payment ${entry.paymentPercent}%)</h4>
+      <div class="form-grid">
+        <label class="field-group"><span class="field-label">Work weight (%)</span><input class="form-control" type="number" name="workWeight" min="0.01" max="100" step="0.01" required value="${entry.workWeight}"></label>
+        <label class="field-group"><span class="field-label">Work completed (%)</span><input class="form-control" type="number" name="completion" min="0" max="100" step="0.01" required value="${entry.completion}"></label>
+      </div>
+      <label><input type="checkbox" name="criterionMet" ${entry.criterionMet ? 'checked' : ''}> ${escapeHtml(entry.criterion)}</label>
+    </div>`).join('')}
+    <label class="field-group"><span class="field-label">Forecast remaining cost to complete</span><input class="form-control" type="number" name="remainingCost" min="0" step="0.01" ${project?.delivery ? 'required' : ''} value="${escapeHtml(delivery.remainingCost)}"></label>
+    <p class="field-help">At setup, leave blank to use the estimated cost. Update this forecast whenever costs or scope change. Zero is valid when no further costs are expected.</p>
+    <div class="section-card-heading"><div><h3>Actual project costs</h3><p>Record costs incurred, including unpaid costs. These do not post to bookkeeping. Remove and replace a saved entry to correct it.</p></div>
+      <button class="button button-secondary" type="button" data-action="add-project-cost">+ Add cost</button></div>
+    <div id="projectCostList">${delivery.costs.map(renderProjectCostRow).join('')}</div>
+  </section>`;
+}
+
 function renderProjects() {
   const editingProject = state.projects.find((project) => project.id === editingProjectId);
   const sourceLead = state.leads.find((lead) => lead.id === projectDraftLeadId);
@@ -5293,10 +5518,7 @@ function renderProjects() {
     googleLocation: invoiceCustomer?.googleLocation || ''
   } : {};
   const matches = filterProjects();
-  const projectStages = PROJECT_STAGES.map(([value, label]) => [
-    label,
-    state.projects.filter((project) => project.status === value).length
-  ]);
+  const projectStages = projectStageGroups(state.projects);
   const projectField = (projectKey, leadKey = projectKey) =>
     editingProject ? editingProject[projectKey] ?? '' : sourceInvoice ? invoiceFields[projectKey] || '' : sourceLead?.[leadKey] || '';
   const assignedSalesperson = projectField('salesperson');
@@ -5309,10 +5531,8 @@ function renderProjects() {
       `<option value="${escapeHtml(name)}" ${assignedSalesperson === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
     )
   ].join('');
-  const stageOptions = PROJECT_STAGES.map(([value, label]) =>
-    `<option value="${value}" ${editingProject?.status === value ? 'selected' : ''}>${label}</option>`
-  ).join('');
-  const filterOptions = `<option value="">All stages</option>${PROJECT_STAGES.map(([value, label]) =>
+  const filterOptions = `<option value="">All stages</option>${[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} phase`])].map(([value, label]) =>
+    `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}${PROJECT_STAGES.map(([value, label]) =>
     `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${label}</option>`
   ).join('')}`;
   const tasks = projectDraftTasks;
@@ -5335,7 +5555,7 @@ function renderProjects() {
             <label class="field-group"><span class="field-label">Client name (from invoice)</span><input class="form-control" value="${escapeHtml(projectField('clientName', 'name'))}" readonly></label>`
               : `<label class="field-group"><span class="field-label">Project name *</span><input class="form-control" name="name" required maxlength="160" value="${escapeHtml(projectField('name', 'project'))}" placeholder="e.g. Oakwood apartment interiors"></label>
             ${personNameField('Client name', projectField('clientName', 'name'), 'name="clientName" maxlength="120"')}`}
-            <label class="field-group"><span class="field-label">Project stage</span><select class="form-control" name="status">${stageOptions}</select></label>
+            <label class="field-group"><span class="field-label">Project hold</span><span><input type="checkbox" name="onHold" ${editingProject?.status === 'on_hold' ? 'checked' : ''}> Put project on hold</span><span class="field-help">Overall stage follows the delivery phase when saved.</span></label>
             <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(projectField('phone'))}"></label>
             <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(projectField('email'))}"></label>
             <label class="field-group"><span class="field-label">Assigned sales executive</span><select class="form-control" name="salesperson">${salespersonOptions}</select></label>
@@ -5344,7 +5564,8 @@ function renderProjects() {
             <label class="field-group"><span class="field-label">Start date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="startDate" value="${escapeHtml(dateInputValue(projectField('startDate')))}"></label>
             <label class="field-group"><span class="field-label">Target completion (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"></label>
             ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project cost (invoice amount)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
-            <label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="estimatedCost" min="0" step="0.01" value="${escapeHtml(projectField('estimatedCost'))}" inputmode="decimal"></label>` : ''}
+            ` : ''}
+            <label class="field-group"><span class="field-label">Estimated project cost * (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="estimatedCost" min="0.01" step="0.01" required value="${escapeHtml(projectField('estimatedCost') || '')}" inputmode="decimal"></label>
             <label class="field-group project-form-span-3"><span class="field-label">Project notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Design decisions, site constraints, next steps">${escapeHtml(projectField('notes'))}</textarea></label>
           </div>
           ${invoiceId ? (linkedFinance ? `<div class="project-payment-section">
@@ -5360,7 +5581,7 @@ function renderProjects() {
             <div class="project-payment-entry">
               <label class="field-group"><span class="field-label">Received amount (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="text" name="paymentAmount" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
               <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="paymentDate" value="${dateInputValue(localDateString())}"></label>
-              <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="paymentMode" required>
+              <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="paymentMode">
                 <option value="">Select mode</option>
                 <option value="UPI">UPI</option>
                 <option value="Cash">Cash</option>
@@ -5373,6 +5594,8 @@ function renderProjects() {
             </div>`}
             <div id="projectPaymentList">${renderProjectPaymentRows(projectDraftPayments)}</div>
           </div>
+          ${renderProjectDeliveryEditor(editingProject)}
+          ${editingProject ? renderProjectDeliverySummary(editingProject, invoiceId ? linkedFinance : projectFinancials(editingProject)) : ''}
           <div class="project-task-section">
             <div class="section-card-heading"><div><h3>Tasks &amp; milestones</h3><p>Track work with optional due dates.</p></div><button class="button button-secondary button-small" type="button" data-action="add-project-task">+ Add task</button></div>
             <div id="projectTaskList" class="project-task-list">${tasks.map((task, index) => renderProjectTaskRow(task, index)).join('') || '<p class="field-help">No tasks yet. Add a task or milestone to get started.</p>'}</div>
@@ -5403,7 +5626,8 @@ function renderProjectTaskProgress(projects) {
       const remaining = total - completed;
       const progress = total ? completed / total * 100 : 0;
       const percent = Math.floor(progress);
-      const stage = PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning';
+      const stage = project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1]
+        : PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning';
       return `<article class="dashboard-chart-card project-task-progress-card">
         <div class="dashboard-chart-heading"><div><h3>${escapeHtml(project.name)}</h3><p>Stage: ${escapeHtml(stage)}</p></div><strong>${total ? `${percent}%` : '—'}</strong></div>
         <div class="project-task-progress-bar${total ? '' : ' is-empty'}" role="img" aria-label="${escapeHtml(project.name)}: ${total} tasks, ${completed} completed, ${remaining} remaining${total ? `, ${percent}% complete` : ''}">
@@ -5417,7 +5641,7 @@ function renderProjectTaskProgress(projects) {
 
 function filterProjects() {
   return state.projects
-    .filter((project) => !projectStatusFilter || project.status === projectStatusFilter)
+    .filter((project) => !projectStatusFilter || project.status === projectStatusFilter || project.delivery?.phase === projectStatusFilter)
     .filter((project) => {
       const invoice = project.sourceInvoiceId && hasPermission('view.invoices')
         ? state.invoices.find((entry) => entry.id === project.sourceInvoiceId)
@@ -5430,17 +5654,18 @@ function filterProjects() {
 
 function renderProjectList(matches = filterProjects()) {
   return `<div class="quote-table-wrap" id="projectListTable">
-    ${matches.length ? `<table class="list-table project-table"><thead><tr><th>Project / Client</th><th>Stage</th><th>Target</th><th>Tasks</th><th>Cost / Received / Due</th><th>Sales executive</th><th>Site</th><th></th></tr></thead><tbody>${matches.map((project) => {
+    ${matches.length ? `<table class="list-table project-table"><thead><tr><th>Project / Client</th><th>Stage</th><th>Target</th><th>Tasks / Work</th><th>Cost / Received / Due</th><th>Sales executive / Forecast</th><th>Site</th><th></th></tr></thead><tbody>${matches.map((project) => {
       const completedTasks = project.tasks.filter((task) => task.done).length;
       const finance = projectFinancials(project);
+      const deliveryTotals = projectDeliveryTotals(project, finance);
       const mapUrl = googleMapsUrl(project.googleLocation);
       return `<tr>
         <td>${escapeHtml(project.name)}<span class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` · ${escapeHtml(project.phone)}` : ''}${project.address ? `<br>${escapeHtml(project.address)}` : ''}</span></td>
-        <td><span class="status-pill project-status-${escapeHtml(project.status)}">${PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning'}</span></td>
+        <td><span class="status-pill project-status-${escapeHtml(project.status)}">${escapeHtml(project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1] : PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning')}</span>${project.delivery && project.status === 'on_hold' ? '<span class="field-help">On hold</span>' : ''}</td>
         <td>${formatDate(project.targetDate)}</td>
-        <td>${completedTasks} / ${project.tasks.length}</td>
+        <td>${completedTasks} / ${project.tasks.length}${project.delivery ? `<span class="field-help">${escapeHtml(project.delivery.phase)} - weighted ${project.delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0).toFixed(1)}%</span>` : '<span class="field-help">Milestones need setup</span>'}</td>
         <td>${finance ? `<span class="project-money-line">${finance.invoice ? `Invoice ${escapeHtml(finance.invoice.number)}` : 'Project amount'} ${money(finance.budget, finance.currency)}</span><span class="field-help">${project.estimatedCost ? `Estimate ${money(project.estimatedCost, finance.currency)} · ` : ''}Received ${money(finance.received, finance.currency)} · Due ${money(finance.due, finance.currency)}${finance.credit ? ` · Credit ${money(finance.credit, finance.currency)}` : ''}</span>` : `<span class="field-help">Linked invoice financials unavailable. ${escapeHtml(projectFinancialIssue(project))}</span>`}</td>
-        <td>${escapeHtml(project.salesperson || '—')}</td>
+        <td>${escapeHtml(project.salesperson || '—')}${deliveryTotals ? `<span class="field-help">Funding ${deliveryTotals.funding < 0 ? 'shortfall' : 'surplus'}: ${money(Math.abs(deliveryTotals.funding), finance.currency)}<br>Actual costs ${money(deliveryTotals.actualCost, finance.currency)}<br>Remaining cost ${money(deliveryTotals.remainingCost, finance.currency)}<br>Phase payment due ${money(deliveryTotals.stageDue, finance.currency)}</span>` : '<span class="field-help">Cost forecast needs setup</span>'}</td>
         <td>${mapUrl ? `<a href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : '—'}</td>
         <td><div class="table-actions">
           ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
@@ -6213,7 +6438,7 @@ function renderPackageFinishOptionSettings(entry) {
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
-  ['lead-pipeline', 'Lead pipeline'], ['watermarks', 'PDF watermarks'],
+  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Project milestones'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -6239,6 +6464,7 @@ function renderSettings() {
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
+    ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
     <div class="settings-layout">
       <div class="settings-column">
         <section class="section-card" data-settings-panel ${settingsPage === 'studio' ? '' : 'hidden'}>
@@ -6933,6 +7159,14 @@ function createInvoiceFromQuote(quoteId) {
     return;
   }
   const includeTax = pageContent.querySelector('[data-invoice-tax]')?.checked === true;
+  let estimatedCost;
+  try {
+    estimatedCost = projectCostAmount(Number(pageContent.querySelector('[data-invoice-project-estimate]')?.value), 'Estimated project cost', true);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'Enter a valid estimated project cost.', true);
+    pageContent.querySelector('[data-invoice-project-estimate]')?.focus();
+    return;
+  }
   const taxRate = includeTax ? Number(source.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
   if (includeTax && taxRate <= 0) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
@@ -6997,7 +7231,7 @@ function createInvoiceFromQuote(quoteId) {
     createdAt: now,
     updatedAt: now
   };
-  const project = createInvoiceProject(invoice, state);
+  const project = createInvoiceProject(invoice, state, estimatedCost);
   if (state.projects.some((entry) => entry.id === project.id) || state.deletedProjectIds.includes(project.id)) {
     showToast(`Could not create the project for ${invoice.number}: its project ID is already in use.`, true);
     return;
@@ -8874,8 +9108,39 @@ function saveProjectFromForm() {
       return;
     }
   }
-  const statusValue = String(values.get('status') || '');
-  const status = PROJECT_STAGES.some(([value]) => value === statusValue) ? statusValue : 'planning';
+  let estimatedCost;
+  let delivery;
+  try {
+    estimatedCost = projectCostAmount(Number(values.get('estimatedCost')), 'Estimated project cost', true);
+    const baseline = existing?.delivery || newProjectDelivery(state.settings, estimatedCost);
+    const milestones = Array.from(form.querySelectorAll('[data-project-milestone]')).map((row, index) => ({
+      ...baseline.milestones[index],
+      workWeight: Number(row.querySelector('[name="workWeight"]').value),
+      completion: Number(row.querySelector('[name="completion"]').value),
+      criterionMet: row.querySelector('[name="criterionMet"]').checked
+    }));
+    const costs = Array.from(form.querySelectorAll('[data-project-cost-row]')).map((row) => ({
+      id: row.dataset.costId || makeId('project-cost'),
+      date: parseDisplayDate(row.querySelector('[name="costDate"]').value) || '',
+      description: row.querySelector('[name="costDescription"]').value.trim(),
+      amount: Number(row.querySelector('[name="costAmount"]').value)
+    }));
+    delivery = normalizeProjectDelivery({
+      phase: String(values.get('deliveryPhase') || 'P0'),
+      milestones,
+      costs,
+      deletedCostIds: [...new Set([...baseline.deletedCostIds,
+        ...baseline.costs.filter((entry) => !costs.some((cost) => cost.id === entry.id)).map((entry) => entry.id)])],
+      remainingCost: values.get('remainingCost') === '' && !existing?.delivery ? estimatedCost : Number(values.get('remainingCost'))
+    });
+    const gate = projectDeliveryGate(delivery);
+    if (gate) throw new Error(gate);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'Project delivery could not be validated.', true);
+    return;
+  }
+  const status = values.get('onHold') ? 'on_hold'
+    : { P0: 'planning', P1: 'design', P2: 'materials', P3: 'installation', P4: 'installation', completed: 'completed' }[delivery.phase];
   const salespersonValue = String(values.get('salesperson') || '');
   const salesperson = !salespersonValue
     || state.settings.salesExecutives.includes(salespersonValue)
@@ -8908,7 +9173,8 @@ function saveProjectFromForm() {
     startDate,
     targetDate,
     budget: sourceInvoiceId ? existing?.budget || 0 : Math.round(Math.max(0, Number(values.get('budget')) || 0) * 100) / 100,
-    estimatedCost: values.has('estimatedCost') ? Math.round(Math.max(0, Number(values.get('estimatedCost')) || 0) * 100) / 100 : existing?.estimatedCost || 0,
+    estimatedCost,
+    delivery,
     amountPaid: sourceInvoiceId ? existing?.amountPaid || 0 : projectPaymentTotals({ payments: projectDraftPayments }).received,
     payments: sourceInvoiceId ? existing?.payments || [] : projectDraftPayments.map((payment) => ({ ...payment })),
     notes: String(values.get('notes') || '').trim(),
@@ -9310,6 +9576,19 @@ function handleAction(button) {
   if (action === 'add-project-payment') return addProjectPayment();
   if (action === 'remove-project-payment') return removeProjectPayment(button);
   if (action === 'delete-project') return removeProject(button.dataset.projectId);
+  if (action === 'add-project-cost') {
+    const list = document.getElementById('projectCostList');
+    if (!list) return showToast('Open the project editor before adding costs.', true);
+    list.insertAdjacentHTML('beforeend', renderProjectCostRow());
+    return;
+  }
+  if (action === 'remove-project-cost') {
+    const row = button.closest('[data-project-cost-row]');
+    if (!row) return showToast('This project cost could not be found.', true);
+    if (row.dataset.costId && !window.confirm('Remove this recorded project cost? Save the project to apply this correction.')) return;
+    row.remove();
+    return;
+  }
   if (action === 'new-lead') {
     editingLeadId = 'new';
     showView('leads');
@@ -9544,6 +9823,10 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'projectMilestoneSettingsForm') {
+    event.preventDefault();
+    return saveProjectMilestoneSettings(event.target);
+  }
   if (replacingHistory) {
     event.preventDefault();
     return;
