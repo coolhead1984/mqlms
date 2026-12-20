@@ -81,7 +81,14 @@ class QuoteStudioWebClient {
       } catch {
         detail = null;
       }
-      if (detail?.code === '40001') throw new Error('The workspace changed elsewhere. Reconnect and review your changes before saving.');
+      if (path === '/rest/v1/rpc/quote_studio_context' && detail?.code === 'PGRST202') {
+        throw new Error('The workspace database needs the latest web/workspace.sql migration before sign-in.');
+      }
+      if (detail?.code === '40001') {
+        const error = new Error('The workspace changed elsewhere. Reconnect and review your changes before saving.');
+        error.code = '40001';
+        throw error;
+      }
       if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
       throw new Error(`The workspace service rejected the request (${response.status}).`);
     }
@@ -115,11 +122,13 @@ class QuoteStudioWebClient {
     const token = await this.accessToken();
     const role = await this.request('/rest/v1/rpc/quote_studio_current_role', { method: 'POST', body: {}, token });
     if (!['admin', 'viewer'].includes(role)) throw new Error('This account is not authorized to access the workspace.');
+    const workspace = await this.request('/rest/v1/rpc/quote_studio_context', { method: 'POST', body: {}, token });
+    if (!['real', 'demo'].includes(workspace)) throw new Error('This account is not assigned to a workspace.');
     const user = await this.request('/auth/v1/user', { token });
     if (!user || typeof user.id !== 'string' || !user.id || typeof user.email !== 'string' || !user.email) {
       throw new Error('The authentication service returned an invalid user.');
     }
-    return { ...user, role };
+    return { ...user, role, workspace };
   }
 
   async readWorkspace() {
@@ -136,11 +145,19 @@ class QuoteStudioWebClient {
   }
 
   async saveWorkspace(revision, data) {
+    return this.writeWorkspace('quote_studio_save_workspace', revision, data);
+  }
+
+  async resetDemo(revision, data) {
+    return this.writeWorkspace('quote_studio_reset_demo', revision, data);
+  }
+
+  async writeWorkspace(rpc, revision, data) {
     if (!Number.isSafeInteger(revision) || revision < 0 || !data || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error('The workspace or revision is invalid.');
     }
     const token = await this.accessToken();
-    const saved = await this.request('/rest/v1/rpc/quote_studio_save_workspace', {
+    const saved = await this.request(`/rest/v1/rpc/${rpc}`, {
       method: 'POST', token, body: { expected_revision: revision, workspace_data: data }
     });
     const next = Number(saved);

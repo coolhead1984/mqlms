@@ -15,7 +15,7 @@ function storage() {
   };
 }
 
-function harness(sessionStorage = storage(), authorized = true, url = 'https://project.example') {
+function harness(sessionStorage = storage(), authorized = true, url = 'https://project.example', workspace = 'real') {
   const handlers = {};
   const elements = new Map();
   const makeElement = () => ({
@@ -58,11 +58,17 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
         body = null;
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_current_role')) {
         body = authorized === true ? 'admin' : authorized === false ? null : authorized;
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_context')) {
+        body = workspace;
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
         body = remote.data === null ? [] : [{ revision: remote.revision, data: structuredClone(remote.data) }];
-      } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace')) {
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace') || url.endsWith('/rest/v1/rpc/quote_studio_reset_demo')) {
         const request = JSON.parse(options.body);
-        if (authorized !== true && authorized !== 'admin') {
+        if (url.endsWith('/quote_studio_reset_demo') && remote.seedOnReset && remote.revision === 0) {
+          remote.data = structuredClone(remote.seedOnReset);
+          remote.revision = 1;
+        }
+        if ((authorized !== true && authorized !== 'admin') || (url.endsWith('/quote_studio_reset_demo') && workspace !== 'demo')) {
           status = 403;
           body = { code: '42501' };
         } else if (request.expected_revision !== remote.revision) {
@@ -79,7 +85,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/client.js', 'web/bridge.js', 'app.js']) {
+  for (const file of ['web/client.js', 'web/bridge.js', 'web/demo.js', 'app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -117,6 +123,61 @@ test('web sign-in opens an empty workspace and saves changes without Google requ
   assert.ok(remote.calls.every((url) => url.startsWith('https://project.example/')));
 });
 
+test('demo login seeds and reloads a persistent sample workspace without affecting real workspace', async () => {
+  const demo = harness(storage(), true, 'https://project.example', 'demo');
+  const real = harness();
+  const signIn = ({ handlers }) => handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  signIn(demo);
+  signIn(real);
+  await waitFor(() => vm.runInContext('driveHistoryReady', demo.context) && vm.runInContext('driveHistoryReady', real.context));
+  assert.equal(demo.remote.data.settings.items.length, 16);
+  assert.equal(real.remote.data.settings.items.length, 0);
+  assert.ok(demo.remote.calls.some((url) => url.endsWith('/quote_studio_reset_demo')));
+  assert.ok(!real.remote.calls.some((url) => url.endsWith('/quote_studio_reset_demo')));
+  assert.equal(demo.context.quoteStudioCloudDemo, true);
+  assert.equal(real.context.quoteStudioCloudDemo, false);
+  await vm.runInContext('persistDriveHistory()', demo.context);
+  const initialIds = demo.remote.data.quotes.map((quote) => quote.id).sort();
+  vm.runInContext('driveHistoryReady = false', demo.context);
+  await vm.runInContext('window.startQuoteStudioWeb()', demo.context);
+  assert.equal(vm.runInContext('driveHistoryReady', demo.context), true, vm.runInContext('driveConnectionError', demo.context));
+  assert.deepEqual(demo.remote.data.quotes.map((quote) => quote.id).sort(), initialIds);
+  assert.equal(vm.runInContext('state.settings.items.length', demo.context), 16);
+  vm.runInContext("state.settings.companyName = 'Edited demo studio'; state.settings.updatedAt = new Date(Date.now() + 1000).toISOString()", demo.context);
+  await vm.runInContext('persistDriveHistory()', demo.context);
+  assert.equal(demo.remote.data.settings.companyName, 'Edited demo studio');
+  demo.context.oldDemoState = structuredClone(demo.remote.data);
+  demo.context.confirm = () => true;
+  await vm.runInContext('replaceWithSampleData()', demo.context);
+  assert.equal(demo.remote.data.settings.items.length, 16);
+  assert.notEqual(demo.remote.data.settings.companyName, 'Edited demo studio');
+  assert.ok(demo.remote.data.workspaceResetId);
+  demo.context.newDemoState = structuredClone(demo.remote.data);
+  assert.throws(() => vm.runInContext('mergeDriveData(hydrateState(oldDemoState), hydrateState(newDemoState))', demo.context), /workspace was reset/);
+  assert.equal(real.remote.data.settings.items.length, 0);
+});
+
+test('a concurrent demo initialization opens the existing sample workspace instead of replacing it', async () => {
+  const demo = harness(storage(), true, 'https://project.example', 'demo');
+  demo.remote.seedOnReset = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const data = makeDemoData();
+    data.settings.companyName = 'Other demo administrator';
+    data.settings.updatedAt = '9999-12-31T23:59:59.999Z';
+    return data;
+  })())`, demo.context));
+  demo.handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError', demo.context));
+  assert.equal(vm.runInContext('driveHistoryReady', demo.context), true);
+  assert.equal(demo.remote.data.settings.companyName, 'Other demo administrator');
+  assert.equal(demo.remote.calls.filter((url) => url.endsWith('/quote_studio_reset_demo')).length, 1);
+});
+
 test('bookkeeping setup and entries persist through the web workspace and reload', async () => {
   const { context, handlers, remote } = harness();
   const submit = handlers.submit.find((entry) => entry.capture).handler;
@@ -141,6 +202,53 @@ test('bookkeeping setup and entries persist through the web workspace and reload
     return data.balances.get('bank1');
   })()`, context);
   assert.equal(result, 7975);
+});
+
+test('bookkeeping reset preserves invoices and rejects stale bookkeeping after verification', async () => {
+  const { context, handlers, remote } = harness();
+  context.confirm = () => true;
+  const submit = handlers.submit.find((entry) => entry.capture).handler;
+  submit({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  vm.runInContext(`
+    state = makeSampleHistory(state);
+    state.invoices = [state.invoices[0]];
+    state.bookkeeping = normalizeBookkeeping({version:1,openingDate:'2025-01-01',currency:'INR',accounts:[
+      {id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],entries:[]});
+  `, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  const old = structuredClone(remote.data);
+  await vm.runInContext('resetBookkeeping()', context);
+  assert.equal(remote.data.bookkeeping, null);
+  assert.ok(remote.data.bookkeepingResetId);
+  assert.deepEqual(remote.data.invoices, old.invoices);
+  context.staleWorkspace = old;
+  assert.throws(() => vm.runInContext('mergeDriveData(hydrateState(staleWorkspace), state)', context), /Bookkeeping was reset/);
+});
+
+test('cancelled or stale bookkeeping resets do not overwrite the workspace', async () => {
+  const { context, handlers, remote } = harness();
+  const submit = handlers.submit.find((entry) => entry.capture).handler;
+  submit({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  vm.runInContext(`state.bookkeeping = normalizeBookkeeping({version:1,openingDate:'2025-01-01',currency:'INR',accounts:[
+    {id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],entries:[]})`, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  const before = structuredClone(remote.data);
+  context.confirm = () => false;
+  await vm.runInContext('resetBookkeeping()', context);
+  assert.deepEqual(remote.data, before);
+  context.confirm = () => true;
+  remote.revision += 1;
+  await vm.runInContext('resetBookkeeping()', context);
+  assert.deepEqual(remote.data, before);
+  assert.equal(vm.runInContext('driveHistoryReady', context), false);
 });
 
 test('a concurrent web update cannot be overwritten by an older snapshot', async () => {
@@ -264,6 +372,26 @@ test('local drafts survive a reload only for their verified administrator', asyn
   reopened.remote.revision = first.remote.revision;
   await waitFor(() => vm.runInContext('driveHistoryReady', reopened.context));
   assert.equal(vm.runInContext('storedQuoteEdits.draft.note', reopened.context), 'Private draft');
+});
+
+test('local recovery and drafts do not cross workspaces when an account is reassigned', async () => {
+  const first = harness();
+  first.handlers.submit.find((entry) => entry.capture).handler({
+    target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', first.context));
+  await vm.runInContext('persistDriveHistory()', first.context);
+  vm.runInContext("appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify({ draft: { note: 'Private draft' } }))", first.context);
+  const movedDraft = harness(first.sessionStorage, true, 'https://project.example', 'demo');
+  await waitFor(() => vm.runInContext('driveConnectionError || driveHistoryReady', movedDraft.context));
+  assert.match(vm.runInContext('driveConnectionError', movedDraft.context), /another account or workspace/);
+  assert.equal(movedDraft.remote.data, null);
+  vm.runInContext('appStorage.removeItem(QUOTE_DRAFTS_KEY); scheduleDriveSave()', first.context);
+  const movedRecovery = harness(first.sessionStorage, true, 'https://project.example', 'demo');
+  await waitFor(() => vm.runInContext('driveConnectionError || driveHistoryReady', movedRecovery.context));
+  assert.match(vm.runInContext('driveConnectionError', movedRecovery.context), /another account or workspace/);
+  assert.equal(movedRecovery.remote.data, null);
 });
 
 test('a viewer opens an existing workspace without writing or gaining edit permissions', async () => {

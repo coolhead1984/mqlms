@@ -15,6 +15,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     : null;
   let observedRevision = null;
   let webRole = '';
+  let webWorkspace = '';
   let verifiedUserId = '';
   let recoveryAuthorized = false;
   let storageCleanupError = '';
@@ -30,7 +31,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       saveGeneration += 1;
       try {
         appStorage.setItem(recoveryKey, JSON.stringify({
-          userId: verifiedUserId, state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
+          userId: verifiedUserId, workspace: webWorkspace, state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
         }));
         recoveryAuthorized = true;
       } catch (error) {
@@ -68,7 +69,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     <div class="cloud-gate"><div class="cloud-gate-card">
       <p class="eyebrow">La Casa · Quote Studio</p>
       <h1>Sign in to your workspace</h1>
-      <p class="cloud-intro">This preview is available to provisioned administrators and viewers.</p>
+      <p class="cloud-intro">Sign in with your assigned real or demo workspace account.</p>
       ${driveConnectionError ? `<div class="drive-connection-error" role="alert">${escapeHtml(driveConnectionError)}</div>` : ''}
       ${appStorage.getItem(recoveryKey) && recoveryAuthorized ? `<div class="drive-connection-error" role="alert">
         <p>Unsaved local changes need review. Download a recovery copy before discarding them and reconnecting.</p>
@@ -115,7 +116,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   driveApiRequest = async (path) => {
     if (path !== '/oauth2/v3/userinfo') throw new Error('This web operation is not supported.');
     const user = await client.verifyAccess();
-    if (user.role !== webRole || user.id !== verifiedUserId) throw new Error('Your workspace account or role changed. Sign in again.');
+    if (user.role !== webRole || user.id !== verifiedUserId || user.workspace !== webWorkspace) throw new Error('Your workspace account or role changed. Sign in again.');
     return { email: user.email, name: user.email };
   };
   findOrCreateDriveFolder = async () => ({ id: 'web-workspace', webViewLink: '' });
@@ -143,7 +144,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       throw new Error('File uploads are not available in this preview.');
     }
     const revision = fileId === '' ? 0 : Number(fileId);
-    await client.saveWorkspace(revision, JSON.parse(content));
+    const data = JSON.parse(content);
+    if (webWorkspace === 'demo' && replacingHistory) await client.resetDemo(revision, data);
+    else await client.saveWorkspace(revision, data);
     observedRevision = revision + 1;
     return { id: String(revision + 1) };
   };
@@ -166,11 +169,11 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       } catch {
         throw new Error('Local recovery is invalid. Keep this tab open and contact your administrator.');
       }
-      if (!saved || saved.userId !== user.id) {
+      if (!saved || saved.userId !== user.id || (saved.workspace || 'real') !== user.workspace) {
         state = makeDefaultState();
         storedQuoteEdits = {};
         invoiceEditRecovery = {};
-        throw new Error('Local recovery belongs to another account. Sign in as that account to review it.');
+        throw new Error('Local recovery belongs to another account or workspace. Sign in to the original workspace to review it.');
       }
       recoveryAuthorized = true;
       try {
@@ -188,21 +191,38 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       throw new Error('Unsaved local changes need review before reconnecting.');
     }
     const hasDrafts = localDrafts || Object.keys(storedQuoteEdits).length || Object.keys(invoiceEditRecovery).length;
-    if (hasDrafts && (appStorage.getItem(draftOwnerKey) !== user.id || user.role !== 'admin')) {
+    const draftOwner = appStorage.getItem(draftOwnerKey);
+    const ownerMatches = draftOwner === `${user.workspace}:${user.id}` || (user.workspace === 'real' && draftOwner === user.id);
+    if (hasDrafts && (!ownerMatches || user.role !== 'admin')) {
       localDrafts = localDrafts || { quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery };
       storedQuoteEdits = {};
       invoiceEditRecovery = {};
-      throw new Error('Local drafts belong to another account or require administrator access. Sign in as their administrator to review them.');
+      throw new Error('Local drafts belong to another account or workspace or require administrator access. Sign in to their original workspace to review them.');
     }
     if (localDrafts) {
       storedQuoteEdits = localDrafts.quotationDrafts;
       invoiceEditRecovery = localDrafts.invoiceDrafts;
       localDrafts = null;
     }
-    appStorage.setItem(draftOwnerKey, user.id);
+    appStorage.setItem(draftOwnerKey, `${user.workspace}:${user.id}`);
     webRole = user.role;
+    webWorkspace = user.workspace;
+    window.quoteStudioCloudDemo = webWorkspace === 'demo';
+    if (footer) footer.innerHTML = webWorkspace === 'demo'
+      ? '<span class="privacy-indicator"><span></span>DEMO WORKSPACE</span><p>Fictional data, separate from your real workspace.</p>'
+      : '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span><p>Web preview</p>';
     verifiedUserId = user.id;
     recoveryAuthorized = false;
+    if (webWorkspace === 'demo' && webRole === 'admin') {
+      const workspace = await client.readWorkspace();
+      if (!workspace.data) {
+        try {
+          await client.resetDemo(0, makeDemoData());
+        } catch (error) {
+          if (error?.code !== '40001' || !(await client.readWorkspace()).data) throw error;
+        }
+      }
+    }
     if (webRole === 'viewer') {
       const workspace = await client.readWorkspace();
       if (!workspace.data) throw new Error('An administrator must initialize the workspace first.');
@@ -315,6 +335,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
           driveAccessTokenExpiresAt = 0;
           observedRevision = null;
           webRole = '';
+          webWorkspace = '';
+          window.quoteStudioCloudDemo = false;
+          if (footer) footer.innerHTML = '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span><p>Web preview</p>';
           verifiedUserId = '';
           recoveryAuthorized = false;
           localDrafts = null;

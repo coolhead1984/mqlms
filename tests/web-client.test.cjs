@@ -33,6 +33,7 @@ test('signs in, verifies authorization and saves a revision using the signed-in 
   const { client, calls } = createClient([
     { status: 200, body: session() },
     { status: 200, body: 'admin' },
+    { status: 200, body: 'real' },
     { status: 200, body: { id: 'admin-id', email: 'admin@example.test' } },
     { status: 200, body: [{ revision: 1, data: { quotes: [] } }] },
     { status: 200, body: 2 }
@@ -41,18 +42,29 @@ test('signs in, verifies authorization and saves a revision using the signed-in 
   await client.verifyAccess();
   assert.deepEqual(await client.readWorkspace(), { revision: 1, data: { quotes: [] } });
   assert.equal(await client.saveWorkspace(1, { quotes: ['new'] }), 2);
-  assert.equal(calls[4].options.headers.Authorization, 'Bearer access');
-  assert.deepEqual(JSON.parse(calls[4].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
+  assert.equal(calls[5].options.headers.Authorization, 'Bearer access');
+  assert.deepEqual(JSON.parse(calls[5].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
 });
 
 test('uses the verified server identity rather than locally stored session metadata', async () => {
   const { client } = createClient([
     { status: 200, body: session() },
     { status: 200, body: 'admin' },
+    { status: 200, body: 'real' },
     { status: 200, body: { id: 'actual-id', email: 'actual@example.test' } }
   ]);
   await client.signIn('admin@example.test', 'password');
   assert.equal((await client.verifyAccess()).id, 'actual-id');
+});
+
+test('requires the workspace migration when the context RPC is unavailable', async () => {
+  const { client } = createClient([
+    { status: 200, body: session() },
+    { status: 200, body: 'admin' },
+    { status: 404, body: { code: 'PGRST202' } }
+  ]);
+  await client.signIn('admin@example.test', 'password');
+  await assert.rejects(client.verifyAccess(), /latest web\/workspace.sql migration/);
 });
 
 test('concurrent expired-session requests share one refresh', async () => {

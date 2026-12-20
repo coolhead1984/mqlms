@@ -34,21 +34,33 @@ for (const name of ['app.js', 'styles.css']) {
 for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
-for (const name of ['client.js', 'bridge.js']) {
+for (const name of ['client.js', 'bridge.js', 'demo.js']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
 
 const html = original
   .replace(googleScript, '')
   .replace('Private quotation, invoice, lead and project management with history stored in Google Drive.', 'Private quotation, invoice, lead and project management.')
+  .replace('GOOGLE DRIVE HISTORY', 'CLOUD WORKSPACE')
+  .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Sign in to access your cloud workspace.')
+  .replace('Google Drive required', 'Sign in required')
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
     '  <script src="web/config.js"></script>',
     '  <script src="web/client.js"></script>',
     '  <script src="web/bridge.js"></script>',
+    '  <script src="web/demo.js"></script>',
     appScript
   ].join('\n'));
 fs.writeFileSync(path.join(output, 'index.html'), html);
+const demoHtml = original
+  .replace(googleScript, '')
+  .replace('Private quotation, invoice, lead and project management with history stored in Google Drive.', 'Isolated quotation, invoice, lead and project management demo.')
+  .replace('GOOGLE DRIVE HISTORY', 'ISOLATED DEMO')
+  .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Demo data stays in this browser tab and is removed when the tab is closed.')
+  .replace('Google Drive required', 'Demo tab storage')
+  .replace(appScript, '  <script src="web/demo.js"></script>\n' + appScript);
+fs.writeFileSync(path.join(output, 'demo.html'), demoHtml);
 
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 manifest.description = 'Private quotation, invoice, lead and project management.';

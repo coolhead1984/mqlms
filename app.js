@@ -442,6 +442,7 @@ const ACTION_PERMISSIONS = {
   'sync-drive': 'view.dashboard',
   'replace-with-sample-data': 'settings.edit',
   'clear-workspace-history': 'settings.edit',
+  'reset-bookkeeping': 'settings.edit',
   'change-drive-account': 'settings.edit',
   'upload-drive-pdf': 'settings.edit',
   'settings-section': 'settings.edit',
@@ -1293,6 +1294,11 @@ function mergeDriveData(local, remote) {
     && (!remoteResetId || workspaceHasHistory(local))) {
     throw new Error('This workspace was reset or changed on another installation. Local history was not merged. Back up the local data, then connect to the intended workspace from a clean app profile before making changes.');
   }
+  const localBookReset = local.bookkeepingResetId || '';
+  const remoteBookReset = remote.bookkeepingResetId || '';
+  if (localBookReset !== remoteBookReset && (localBookReset || local.bookkeeping)) {
+    throw new Error('Bookkeeping was reset in another workspace session. Preserve unsaved changes and reconnect before continuing.');
+  }
   const ledgerAccounts = normalizeLedgerAccounts(mergeLedgerRecords(local.ledgerAccounts || [], remote.ledgerAccounts || [], 'Chart of accounts'));
   const ledgerVendors = normalizeLedgerVendors(mergeLedgerVendors(local.ledgerVendors || [], remote.ledgerVendors || []));
   const ledgerJournals = normalizeLedgerJournals(
@@ -1509,6 +1515,7 @@ function mergeDriveData(local, remote) {
   return {
     ...local,
     workspaceResetId: remoteResetId,
+    bookkeepingResetId: remoteBookReset,
     sampleData: local.sampleData || remote.sampleData,
     currentQuoteId: quotes.some((quote) => quote.id === local.currentQuoteId) ? local.currentQuoteId : '',
     nextSequence: Math.max(local.nextSequence, remote.nextSequence),
@@ -1549,6 +1556,7 @@ function makeDefaultState() {
   return {
     version: 1,
     workspaceResetId: '',
+    bookkeepingResetId: '',
     sampleData: false,
     currentView: 'dashboard',
     nextSequence: window.quoteStudioWebEnabled ? 1 : 23,
@@ -1805,6 +1813,10 @@ function hydrateState(value) {
   if (value.workspaceResetId !== undefined
     && (typeof value.workspaceResetId !== 'string' || value.workspaceResetId.length > 100)) {
     throw new Error('The workspace reset marker is invalid. Restore a valid workspace backup.');
+  }
+  if (value.bookkeepingResetId !== undefined
+    && (typeof value.bookkeepingResetId !== 'string' || value.bookkeepingResetId.length > 100)) {
+    throw new Error('The bookkeeping reset marker is invalid. Restore a valid workspace backup.');
   }
   const authorizedSignatureImage = value.settings.authorizedSignatureImage ?? '';
   const validImage = (image) => typeof image === 'string'
@@ -2117,6 +2129,7 @@ function hydrateState(value) {
     version: 1,
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
+    bookkeepingResetId: value.bookkeepingResetId || '',
     currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
@@ -2259,10 +2272,22 @@ function persistDesktopGoogleDriveClientId(clientId) {
 
 function showToast(message, isError = false) {
   window.clearTimeout(toastTimer);
-  toast.textContent = message;
+  const demoMessages = {
+    'Watermark updated. Wait for Google Drive to finish saving.': 'Watermark updated in this demo tab.',
+    'Templates updated. Wait for Google Drive to finish saving.': 'Templates updated in this demo tab.',
+    'Signature updated. Wait for Google Drive to finish saving.': 'Signature updated in this demo tab.',
+    'Signature removed. Wait for Google Drive to finish saving.': 'Signature removed in this demo tab.',
+    'Vendor saved and verified in Google Drive.': 'Vendor saved and verified in this demo tab.',
+    'Journal posted and verified in Google Drive.': 'Journal posted and verified in this demo tab.'
+  };
+  toast.textContent = window.quoteStudioDemoEnabled && Object.prototype.hasOwnProperty.call(demoMessages, message) ? demoMessages[message] : message;
   toast.classList.toggle('is-error', isError);
   toast.classList.add('is-visible');
   toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 3800);
+}
+
+function storageCopy(desktop, web, demo) {
+  return window.quoteStudioDemoEnabled ? demo : window.quoteStudioWebEnabled ? web : desktop;
 }
 
 function setSidebarCollapsed(collapsed, persist = true) {
@@ -2287,7 +2312,16 @@ function setSidebarCollapsed(collapsed, persist = true) {
 }
 
 function setDriveStatus(message, isError = false) {
-  storageStatus.lastChild.textContent = message;
+  const demoStatuses = {
+    'Saving to Google Drive…': 'Saving in this demo tab…',
+    'Saving ledger to Google Drive…': 'Saving ledger in this demo tab…',
+    'Saved in Google Drive': 'Saved in this demo tab',
+    'Deleting payment in Google Drive…': 'Deleting payment in this demo tab…',
+    'Deleting in Google Drive…': 'Deleting in this demo tab…',
+    'Reconnect and inspect Drive': 'Inspect the demo data in this tab',
+    'Drive save failed': 'Demo save failed'
+  };
+  storageStatus.lastChild.textContent = window.quoteStudioDemoEnabled && Object.prototype.hasOwnProperty.call(demoStatuses, message) ? demoStatuses[message] : message;
   storageStatus.classList.toggle('is-error', isError);
 }
 
@@ -2761,7 +2795,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     currentView = 'dashboard';
     state.currentView = currentView;
     updateNavigation();
-    breadcrumbMarkup('Connect to Google Drive');
+    breadcrumbMarkup(storageCopy('Connect to Google Drive', 'Sign in', 'Demo unavailable'));
     pageContent.innerHTML = renderCloudAccess();
     return;
   }
@@ -2891,11 +2925,35 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else pageContent.innerHTML = renderSettings();
 
   applyRoleUi();
+  updateHorizontalScrollRegions();
+  const sectionNav = ['reports', 'bookkeeping', 'settings'].includes(currentView)
+    ? pageContent.querySelector('.accounting-tabs, .settings-nav')
+    : null;
+  const selectedSection = sectionNav?.querySelector('[aria-pressed="true"], [aria-current="page"]');
+  if (selectedSection && sectionNav.scrollWidth > sectionNav.clientWidth) {
+    const navBounds = sectionNav.getBoundingClientRect();
+    const selectedBounds = selectedSection.getBoundingClientRect();
+    sectionNav.scrollLeft += selectedBounds.left - navBounds.left - (sectionNav.clientWidth - selectedBounds.width) / 2;
+  }
   if (currentView === 'invoice' && editingInvoiceId && !invoiceEditBaseline) {
     invoiceEditBaseline = readInvoiceDraftSnapshot();
   }
   saveState({ syncDrive });
 }
+
+function updateHorizontalScrollRegions() {
+  pageContent.querySelectorAll('.quote-table-wrap, .report-table-wrap, .table-shell, .catalog-package-card, .preview-column').forEach((region) => {
+    if (region.scrollWidth > region.clientWidth) {
+      region.setAttribute('tabindex', '0');
+      if (region.tagName === 'DIV' && !region.hasAttribute('role')) region.setAttribute('role', 'region');
+      if (!region.hasAttribute('aria-label')) region.setAttribute('aria-label', 'Scrollable content');
+    } else {
+      region.removeAttribute('tabindex');
+    }
+  });
+}
+
+window.addEventListener('resize', updateHorizontalScrollRegions);
 
 function applyRoleUi() {
   pageContent.querySelectorAll('[data-action]').forEach((button) => {
@@ -2912,6 +2970,12 @@ function applyRoleUi() {
 }
 
 function renderCloudAccess() {
+  if (window.quoteStudioDemoEnabled) {
+    return `<div class="cloud-gate"><div class="cloud-gate-card">
+      <h1>Demo unavailable</h1>
+      <p>The demo cannot currently save changes in this tab. Check your internet connection and browser storage, then reload this tab. Unsaved changes may be lost.</p>
+    </div></div>`;
+  }
   const pendingCount = state.quotes.length + state.invoices.length + state.customers.length + state.leads.length + state.projects.length;
   const offline = !navigator.onLine;
   const reconnecting = driveAutoConnectInProgress;
@@ -3037,7 +3101,7 @@ function deleteAccountingEntry(entryId) {
 
 async function commitLedgerChange(applyChange, successMessage, permission = 'accounting.edit') {
   if (!hasPermission(permission) || replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
-    showToast('Connect to Drive and wait for sync before changing the ledger.', true);
+    showToast(storageCopy('Connect to Drive and wait for sync before changing the ledger.', 'Connect to the cloud workspace and wait for saving before changing the ledger.', 'The ledger is unavailable while the demo cannot save changes.'), true);
     return false;
   }
   const expected = JSON.stringify([state.ledgerEnabled, state.ledgerAccounts, state.ledgerJournals, state.ledgerVendors]);
@@ -3052,7 +3116,7 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
     if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before saving.');
     const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
     const token = await getDriveAccessToken();
-    if (!token) throw new Error('Google Drive authorization is required.');
+    if (!token) throw new Error(storageCopy('Google Drive authorization is required.', 'Sign in to the cloud workspace first.', 'Demo storage is unavailable.'));
     const folder = await findOrCreateDriveFolder(token);
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remote = await loadDriveBackup(token, backupFile);
@@ -3069,10 +3133,10 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
     state = verified;
-    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+    if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was updated, but local history could not be cleared.', 'The workspace was updated, but local history could not be cleared.', 'The demo was updated, but local settings could not be saved.'));
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
     driveHistoryReady = false;
@@ -3083,7 +3147,7 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
   }
   if (failure) {
     setDriveStatus('Reconnect and inspect Drive', true);
-    showToast(`${uploaded ? 'Ledger save was not confirmed; Drive may have changed.' : 'No ledger update was uploaded.'} Reconnect and review before retrying. ${failure}`, true);
+    showToast(`${uploaded ? storageCopy('Ledger save was not confirmed; Drive may have changed.', 'Ledger save was not confirmed; the workspace may have changed.', 'Ledger save was not confirmed; demo data may have changed.') : 'No ledger update was uploaded.'} ${storageCopy('Reconnect and review before retrying.', 'Reconnect and review before retrying.', 'Review the demo data before retrying.')} ${failure}`, true);
     return false;
   }
   setDriveStatus('Saved in Google Drive');
@@ -3095,7 +3159,7 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
 async function activateLedger() {
   if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure the financial ledger.', true);
   if (state.ledgerEnabled) return;
-  if (!window.confirm('Activate the double-entry ledger for this workspace? All existing invoices and payments will appear in the statements. Invoice edits will restate past reports, and posted invoices cannot be deleted. Manual cashbook entries do not feed the statements. Back up Drive and update all installations before continuing.')) return;
+  if (!window.confirm(`Activate the double-entry ledger for this workspace? All existing invoices and payments will appear in the statements. Invoice edits will restate past reports, and posted invoices cannot be deleted. Manual cashbook entries do not feed the statements. ${storageCopy('Back up Drive and update all installations before continuing.', 'Back up the cloud workspace before continuing.', 'This affects only the demo tab.')}`)) return;
   await commitLedgerChange((data) => { data.ledgerEnabled = true; }, 'Financial ledger activated.', 'settings.edit');
 }
 
@@ -3253,10 +3317,10 @@ function renderLedger() {
   if (!state.ledgerEnabled) return `<div class="page-heading"><div><p class="eyebrow">Accrual accounting</p><h1>Financial statements</h1><p>Chart of accounts, balanced journals and financial reports.</p></div></div>
     <section class="section-card"><div class="section-card-body">
       <p>Financial ledger: not active. Activate it to include all existing invoices and their payments automatically. Invoice revisions restate prior reports; posted invoices cannot be deleted. Manual cashbook entries do not feed the statements.</p>
-      <p>Review undated payments before running statements. Update all installations and back up the shared Drive file first.</p>
+      <p>Review undated payments before running statements. ${storageCopy('Update all installations and back up the shared Drive file first.', 'Back up the cloud workspace first.', 'Demo data is kept only in this browser tab.')}</p>
       ${hasPermission('settings.edit') && driveHistoryReady && navigator.onLine
         ? '<button class="button button-primary" type="button" data-action="ledger-activate">Activate financial ledger</button>'
-        : `<p>${hasPermission('settings.edit') ? 'Connect to Google Drive to activate the financial ledger.' : 'Ask an Admin to activate the financial ledger.'}</p>`}
+        : `<p>${hasPermission('settings.edit') ? storageCopy('Connect to Google Drive to activate the financial ledger.', 'Connect to the cloud workspace to activate the financial ledger.', 'The financial ledger is unavailable while the demo cannot save changes.') : 'Ask an Admin to activate the financial ledger.'}</p>`}
     </div></section>`;
   const accounts = [...LEDGER_DEFAULT_ACCOUNTS, ...state.ledgerAccounts];
   const currency = ledgerReportCurrency || state.settings.currency;
@@ -3303,9 +3367,9 @@ function renderLedger() {
 }
 
 function renderAccountingSettings(page) {
-  if (!driveHistoryReady || !navigator.onLine) return '<p class="report-notice">Connect to Google Drive to manage the financial ledger and vendors.</p>';
+  if (!driveHistoryReady || !navigator.onLine) return `<p class="report-notice">${storageCopy('Connect to Google Drive to manage the financial ledger and vendors.', 'Connect to the cloud workspace to manage the financial ledger and vendors.', 'The financial ledger and vendors are unavailable while the demo cannot save changes.')}</p>`;
   if (!state.ledgerEnabled) return `<section class="section-card"><div class="section-card-heading"><div><h2>Activate financial ledger</h2></div></div><div class="section-card-body">
-    <p>Activation includes all existing invoices and payments. Invoice revisions restate prior reports, and posted invoices cannot be deleted. Manual cashbook entries do not feed the statements. Update all installations and back up Drive first.</p>
+    <p>Activation includes all existing invoices and payments. Invoice revisions restate prior reports, and posted invoices cannot be deleted. Manual cashbook entries do not feed the statements. ${storageCopy('Update all installations and back up Drive first.', 'Back up the cloud workspace first.', 'Demo data is kept only in this browser tab.')}</p>
     <button class="button button-primary" type="button" data-action="ledger-activate">Activate financial ledger</button>
   </div></section>`;
   if (page === 'vendors') return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors</h2><p>Changes do not alter posted journals.</p></div></div><div class="section-card-body">
@@ -3416,7 +3480,7 @@ function saveBookkeeping(next, message) {
     return false;
   }
   showView('bookkeeping', { syncDrive: false });
-  showToast(`${message} Waiting for the cloud save.`);
+  showToast(`${message} ${storageCopy('Waiting for the cloud save.', 'Waiting for the cloud save.', 'Changes are saved in this demo tab.')}`);
   return true;
 }
 
@@ -3835,10 +3899,18 @@ function makeSampleHistory(base) {
 
 function renderDashboard() {
   if (currentRole() === 'accountant') {
-    return `<div class="page-heading"><div><h1>Welcome</h1><p>The previous accounting interface is no longer available. Existing accounting records have been retained.</p></div></div><button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
+    return `<div class="page-heading"><div><h1>Welcome</h1><p>The previous accounting interface is no longer available. Existing accounting records have been retained.</p></div></div>
+      <section class="dashboard-chart-grid" aria-label="Bookkeeping overview">${renderDashboardBookkeeping()}</section>
+      <button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
   }
   const quotes = state.quotes;
   const itemCount = state.settings.items.length;
+  const canQuotes = hasPermission('view.quotes');
+  const canLeads = hasPermission('view.leads');
+  const canProjects = hasPermission('view.projects');
+  const canInvoices = hasPermission('view.invoices');
+  const canCustomers = hasPermission('view.customers');
+  const canCatalog = hasPermission('view.catalog');
   const savedQuotes = quotes.filter((quote) => quote.status === 'saved');
   const savedCount = savedQuotes.length;
   const activeLeads = state.leads.filter((lead) => !['converted', 'lost'].includes(lead.status)).length;
@@ -3863,6 +3935,11 @@ function renderDashboard() {
     label,
     state.projects.filter((project) => project.status === value).length
   ]);
+  const invoiceStages = [['No payment', 0], ['Part paid', 0], ['Paid', 0]];
+  if (canInvoices) state.invoices.forEach((invoice) => {
+    const totals = invoicePaymentTotals(invoice);
+    invoiceStages[totals.received <= 0 ? 0 : totals.due > 0 ? 1 : 2][1] += 1;
+  });
   const libraryCoverage = state.settings.packages.map((entry) => [
     entry.name,
     state.settings.items.filter((item) => {
@@ -3877,6 +3954,7 @@ function renderDashboard() {
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
   return `
+    <div class="dashboard-compact">
     <div class="page-heading">
       <div>
         <p class="eyebrow">${greeting}, La Casa</p>
@@ -3885,6 +3963,65 @@ function renderDashboard() {
       </div>
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
+
+    <div class="stat-grid dashboard-summary" aria-label="Workspace summary">
+      ${canQuotes ? `<div class="stat-card dashboard-stat-quoted"><span class="stat-icon" aria-hidden="true">▤</span><div class="stat-copy"><div class="stat-label">Quotations</div><div class="stat-value">${quotes.length}</div><div class="stat-detail">${savedCount} saved</div></div></div>` : ''}
+      ${canLeads ? `<div class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><div class="stat-copy"><div class="stat-label">Active leads</div><div class="stat-value">${activeLeads}</div><div class="stat-detail">${state.leads.length} total</div></div></div>` : ''}
+      ${canProjects ? `<div class="stat-card"><span class="stat-icon" aria-hidden="true">✳</span><div class="stat-copy"><div class="stat-label">Active projects</div><div class="stat-value">${activeProjects}</div><div class="stat-detail">${state.projects.length} total</div></div></div>` : ''}
+      ${canInvoices ? `<div class="stat-card dashboard-stat-invoiced"><span class="stat-icon green" aria-hidden="true">▧</span><div class="stat-copy"><div class="stat-label">Invoices</div><div class="stat-value">${state.invoices.length}</div><div class="stat-detail">${invoiceStages[2][1]} paid</div></div></div>` : ''}
+      ${canCustomers ? `<div class="stat-card"><span class="stat-icon" aria-hidden="true">♙</span><div class="stat-copy"><div class="stat-label">Customers</div><div class="stat-value">${state.customers.length}</div><div class="stat-detail">in your workspace</div></div></div>` : ''}
+      ${canCatalog ? `<div class="stat-card dashboard-stat-catalog"><span class="stat-icon green" aria-hidden="true">▦</span><div class="stat-copy"><div class="stat-label">Library items</div><div class="stat-value">${itemCount}</div><div class="stat-detail">${state.settings.packages.length} packages</div></div></div>` : ''}
+    </div>
+
+    <section class="dashboard-chart-grid" aria-label="Module charts">
+      ${canQuotes ? `<article class="dashboard-chart-card dashboard-chart-feature">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">YOUR WORK</span><h2>Quotation overview</h2><p>Drafts and saved quotations</p></div><span class="dashboard-chart-symbol" aria-hidden="true">↗</span></div>
+        ${renderDashboardRing(quoteStages, 'quotations')}
+      </article>
+      <article class="dashboard-chart-card">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">PACKAGE MIX</span><h2>Saved quote value</h2><p>Value by finish package · ${escapeHtml(state.settings.currency)}</p></div><span class="dashboard-chart-symbol" aria-hidden="true">✦</span></div>
+        ${renderDashboardColumns(quoteValuesByPackage, money)}
+        <details class="dashboard-explainer"><summary>About these values</summary><p class="dashboard-chart-footnote">Package values are alternatives and should not be added together.</p></details>
+      </article>` : ''}
+      ${canLeads ? `<article class="dashboard-chart-card dashboard-chart-wide">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">OPPORTUNITIES</span><h2>Lead pipeline</h2><p>A snapshot of every stage, including converted and lost</p></div><strong>${state.leads.length}</strong></div>
+        ${renderDashboardStages(dashboardLeadStages, state.leads.length)}
+      </article>` : ''}
+      ${canProjects ? `<article class="dashboard-chart-card">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">DELIVERY</span><h2>Projects by stage</h2><p>Where your projects stand today</p></div><strong>${state.projects.length}</strong></div>
+        ${renderDashboardStages(projectStages, state.projects.length)}
+      </article>` : ''}
+      ${canInvoices ? `<article class="dashboard-chart-card">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">COLLECTIONS</span><h2>Invoice payment status</h2><p>By recorded payments; no payment includes zero-total invoices</p></div><strong>${state.invoices.length}</strong></div>
+        ${renderDashboardRing(invoiceStages, 'invoices')}
+      </article>` : ''}
+      ${hasPermission('view.accounting') ? renderDashboardBookkeeping() : ''}
+      ${canProjects ? [...projectFinances.groups].map(([currency, group]) => {
+        const receivedPercent = group.budget ? Math.round(group.receivedAgainstBudget / group.budget * 100) : 0;
+        return `<article class="dashboard-chart-card">
+          <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">CASH FLOW</span><h2>Project payments · ${escapeHtml(currency)}</h2><p>Received against project amounts</p></div><strong>${receivedPercent}%</strong></div>
+          ${renderDashboardPaymentGauge(receivedPercent)}
+          <div class="dashboard-payment-legend"><div><span class="dashboard-legend-dot received"></span><span>Received</span><strong>${money(group.received / 100, currency)}</strong></div><div><span class="dashboard-legend-dot due"></span><span>Current due</span><strong>${money(group.due / 100, currency)}</strong></div></div>
+          <p class="dashboard-chart-footnote">Project total: ${money(group.budget / 100, currency)} · Estimated cost: ${money(group.cost / 100, currency)}${group.credit ? ` · Credit: ${money(group.credit / 100, currency)}` : ''}</p>
+        </article>`;
+      }).join('') : ''}
+      ${canProjects && projectFinances.unavailable ? `<article class="dashboard-chart-card"><h2>Project payments</h2><p>${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p></article>` : ''}
+      ${canCatalog ? `<article class="dashboard-chart-card">
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">YOUR CATALOG</span><h2>Line item library</h2><p>Items with a rate by package</p></div><strong>${itemCount}</strong></div>
+        ${renderDashboardCoverage(libraryCoverage, itemCount)}
+      </article>` : ''}
+    </section>
+
+    <details class="dashboard-extra">
+      <summary>Recent quotations and workflow</summary>
+    ${canQuotes ? `<section class="panel">
+      <div class="panel-heading">
+        <div><h2>Recent quotations</h2><div class="panel-subtitle">${quotes.length ? `${savedCount} saved quotation${savedCount === 1 ? '' : 's'} · ${itemCount} library item${itemCount === 1 ? '' : 's'}` : 'Your first quotation is just around the corner.'}</div></div>
+        ${quotes.length ? '<button class="button button-quiet" type="button" data-nav="quotes">All quotations <span aria-hidden="true">→</span></button>' : ''}
+      </div>
+      ${recent.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Client / Project</th><th>Quote</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${recent.map((quote) => renderQuoteTableRow(quote)).join('')}</tbody></table></div>`
+        : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✧</span><h3>Make room for a great idea.</h3><p>Create your first interior design quotation. Your Silver, Gold and Platinum finishes are already waiting.</p><button class="button button-primary" type="button" data-action="new-quote">Create your first quotation</button></div>`}
+    </section>` : ''}
 
     <section class="workflow-panel" aria-labelledby="workflow-title">
       <div class="workflow-heading">
@@ -3913,81 +4050,91 @@ function renderDashboard() {
       </ol>
       <p class="workflow-note">Creating an invoice also creates a Planning project linked to its current total and payments. Projects can also be created independently or from a lead.</p>
     </section>
-
-    <div class="stat-grid" aria-label="Workspace summary">
-      <div class="stat-card">
-        <span class="stat-icon" aria-hidden="true">▤</span>
-        <div class="stat-copy"><div class="stat-label">Quotations</div><div class="stat-value">${quotes.length}</div><div class="stat-detail">${savedCount} saved</div></div>
-      </div>
-      <div class="stat-card">
-        <span class="stat-icon green" aria-hidden="true">✓</span>
-        <div class="stat-copy"><div class="stat-label">Active leads</div><div class="stat-value">${activeLeads}</div><div class="stat-detail">${state.leads.length} total</div></div>
-      </div>
-      <div class="stat-card">
-        <span class="stat-icon" aria-hidden="true">✳</span>
-        <div class="stat-copy"><div class="stat-label">Active projects</div><div class="stat-value">${activeProjects}</div><div class="stat-detail">${state.projects.length} total</div></div>
-      </div>
-      <div class="stat-card">
-        <span class="stat-icon green" aria-hidden="true">▦</span>
-        <div class="stat-copy"><div class="stat-label">Library items</div><div class="stat-value">${itemCount}</div><div class="stat-detail">${state.settings.packages.length} packages</div></div>
-      </div>
+    </details>
     </div>
-
-    <section class="dashboard-chart-grid" aria-label="Module charts">
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Quotations</h2><p>Draft and saved quotations</p></div><strong>${quotes.length}</strong></div>
-        ${renderDashboardBars(quoteStages)}
-      </article>
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Saved quote value</h2><p>Total by finish package</p></div><strong>${savedCount}</strong></div>
-        ${renderDashboardBars(quoteValuesByPackage, money)}
-      </article>
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Lead pipeline</h2><p>Leads by current stage</p></div><strong>${state.leads.length}</strong></div>
-        ${renderDashboardBars(dashboardLeadStages)}
-      </article>
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Projects</h2><p>Projects by delivery stage</p></div><strong>${state.projects.length}</strong></div>
-        ${renderDashboardBars(projectStages)}
-      </article>
-      ${[...projectFinances.groups].map(([currency, group]) => {
-        const receivedPercent = group.budget ? Math.round(group.receivedAgainstBudget / group.budget * 100) : 0;
-        return `<article class="dashboard-chart-card">
-          <div class="dashboard-chart-heading"><div><h2>Project payments · ${escapeHtml(currency)}</h2><p>Received against project amounts</p></div><strong>${receivedPercent}%</strong></div>
-          <div class="dashboard-payment-track" role="img" aria-label="${receivedPercent}% of project amounts received">
-            <span class="dashboard-payment-received" style="width:${receivedPercent}%"></span><span class="dashboard-payment-due" style="width:${100 - receivedPercent}%"></span>
-          </div>
-          <div class="dashboard-payment-legend"><div><span class="dashboard-legend-dot received"></span><span>Received</span><strong>${money(group.received / 100, currency)}</strong></div><div><span class="dashboard-legend-dot due"></span><span>Current due</span><strong>${money(group.due / 100, currency)}</strong></div></div>
-          <p class="dashboard-chart-footnote">Project total: ${money(group.budget / 100, currency)} · Estimated cost: ${money(group.cost / 100, currency)}</p>
-        </article>`;
-      }).join('')}
-      ${projectFinances.unavailable ? `<article class="dashboard-chart-card"><h2>Project payments</h2><p>${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p></article>` : ''}
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><h2>Line item library</h2><p>Items with a rate by package</p></div><strong>${itemCount}</strong></div>
-        ${renderDashboardBars(libraryCoverage)}
-      </article>
-    </section>
-
-    <section class="panel">
-      <div class="panel-heading">
-        <div><h2>Recent quotations</h2><div class="panel-subtitle">${quotes.length ? `${savedCount} saved quotation${savedCount === 1 ? '' : 's'} · ${itemCount} library item${itemCount === 1 ? '' : 's'}` : 'Your first quotation is just around the corner.'}</div></div>
-        ${quotes.length ? '<button class="button button-quiet" type="button" data-nav="quotes">All quotations <span aria-hidden="true">→</span></button>' : ''}
-      </div>
-      ${recent.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Client / Project</th><th>Quote</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${recent.map((quote) => renderQuoteTableRow(quote)).join('')}</tbody></table></div>`
-        : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">✧</span><h3>Make room for a great idea.</h3><p>Create your first interior design quotation. Your Silver, Gold and Platinum finishes are already waiting.</p><button class="button button-primary" type="button" data-action="new-quote">Create your first quotation</button></div>`}
-    </section>
   `;
 }
 
-function renderDashboardBars(entries, formatValue = String) {
-  const maxValue = Math.max(0, ...entries.map(([, count]) => count));
-  return `<div class="dashboard-chart-rows">${entries.map(([label, count], index) => {
-    const width = maxValue ? Math.round(count / maxValue * 100) : 0;
-    return `<div class="dashboard-chart-row">
-      <div class="dashboard-chart-label"><span>${escapeHtml(label)}</span><strong>${escapeHtml(formatValue(count))}</strong></div>
-      <div class="dashboard-chart-track" aria-hidden="true"><span class="dashboard-chart-bar chart-color-${index % 5}" style="width:${width}%"></span></div>
+function renderDashboardRing(entries, label) {
+  const total = entries.reduce((sum, [, count]) => sum + count, 0);
+  let offset = 0;
+  const segments = entries.map(([, count], index) => {
+    const percent = total ? count / total * 100 : 0;
+    const segment = `<circle class="dashboard-ring-segment dashboard-palette-${index % 5}" cx="50" cy="50" r="40" pathLength="100" stroke-dasharray="${percent} ${100 - percent}" stroke-dashoffset="${-offset}"></circle>`;
+    offset += percent;
+    return segment;
+  }).join('');
+  return `<div class="dashboard-ring-layout">
+    <div class="dashboard-ring">
+      <svg viewBox="0 0 100 100" aria-hidden="true"><circle class="dashboard-ring-track" cx="50" cy="50" r="40"></circle>${segments}</svg>
+      <div class="dashboard-ring-center"><strong>${total}</strong><span>${escapeHtml(label)}</span></div>
+    </div>
+    <div class="dashboard-ring-legend">${entries.map(([name, count], index) => `<div><span class="dashboard-swatch dashboard-palette-${index % 5}" aria-hidden="true"></span><span>${escapeHtml(name)}</span><strong>${count}</strong></div>`).join('')}</div>
+  </div>`;
+}
+
+function renderDashboardColumns(entries, formatValue) {
+  const max = Math.max(0, ...entries.map(([, value]) => value));
+  if (!entries.length) return '<p class="dashboard-chart-empty">No packages configured.</p>';
+  return `<div class="dashboard-columns">${entries.map(([label, value], index) => `<div class="dashboard-column">
+    <strong>${escapeHtml(formatValue(value))}</strong>
+    <div class="dashboard-column-plot" aria-hidden="true"><span class="dashboard-column-bar dashboard-palette-${index % 5}" style="height:${max ? value / max * 100 : 0}%"></span></div>
+    <span class="dashboard-column-name">${escapeHtml(label)}</span>
+  </div>`).join('')}</div>`;
+}
+
+function renderDashboardStages(entries, total) {
+  if (!entries.length) return '<p class="dashboard-chart-empty">No stages configured.</p>';
+  return `<div class="dashboard-stage-ribbon" aria-hidden="true">${entries.map(([, count], index) =>
+    `<span class="dashboard-palette-${index % 5}" style="width:${total ? count / total * 100 : 0}%"></span>`).join('')}</div>
+    <div class="dashboard-stage-list">${entries.map(([label, count], index) => `<div class="dashboard-stage">
+      <span class="dashboard-stage-number">${String(index + 1).padStart(2, '0')}</span>
+      <span class="dashboard-swatch dashboard-palette-${index % 5}" aria-hidden="true"></span>
+      <span class="dashboard-stage-name">${escapeHtml(label)}</span><strong>${count}</strong>
+    </div>`).join('')}</div>`;
+}
+
+function renderDashboardPaymentGauge(percent) {
+  return `<div class="dashboard-payment-gauge">
+    <div class="dashboard-payment-gauge-copy"><strong>${percent}%</strong><span>received</span></div>
+    <div class="dashboard-payment-track" role="img" aria-label="${percent}% of project amounts received">
+      <span class="dashboard-payment-received" style="width:${percent}%"></span><span class="dashboard-payment-due" style="width:${100 - percent}%"></span>
+    </div>
+  </div>`;
+}
+
+function renderDashboardCoverage(entries, total) {
+  if (!entries.length) return '<p class="dashboard-chart-empty">No packages configured.</p>';
+  return `<div class="dashboard-coverage">${entries.map(([label, count], index) => {
+    const percent = total ? count / total * 100 : 0;
+    return `<div class="dashboard-coverage-item">
+      <div class="dashboard-coverage-ring"><svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle class="dashboard-ring-track" cx="50" cy="50" r="40"></circle>
+        <circle class="dashboard-ring-segment dashboard-palette-${index % 5}" cx="50" cy="50" r="40" pathLength="100" stroke-dasharray="${percent} ${100 - percent}"></circle>
+      </svg><strong>${count}/${total}</strong></div>
+      <span>${escapeHtml(label)}</span>
     </div>`;
-  }).join('') || `<p class="dashboard-chart-empty">No data to display.</p>`}</div>`;
+  }).join('')}</div>`;
+}
+
+function renderDashboardBookkeeping() {
+  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">BOOKKEEPING</span><h2>Collections &amp; spending</h2><p>From opening date through today</p></div></div>';
+  if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading}<p class="dashboard-chart-empty">Set up bookkeeping to see this comparison.</p></article>`;
+  try {
+    const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+    const values = [['Collections', data.collectionsCents / 100], ['Spending', data.spendingCents / 100]];
+    const warnings = [
+      data.missingPaymentDates ? `${data.missingPaymentDates} invoice payment(s) without dates are excluded.` : '',
+      data.unallocated.length ? `${data.unallocated.length} payment(s) are not assigned to an account.` : ''
+    ].filter(Boolean);
+    return `<article class="dashboard-chart-card">${heading}
+      ${renderDashboardColumns(values, (value) => money(value, data.book.currency))}
+      <details class="dashboard-explainer"><summary>About these figures</summary><p class="dashboard-chart-footnote">Invoice collections and vendor payments, expenses and salaries, including tax. Other currencies and independent project payments are excluded.</p></details>
+      ${warnings.length ? `<p class="dashboard-chart-footnote" role="status">${escapeHtml(warnings.join(' '))}</p>` : ''}
+    </article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading}<p class="dashboard-chart-empty" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p></article>`;
+  }
 }
 
 function renderQuoteTableRow(quote) {
@@ -5253,15 +5400,16 @@ function renderDragHandle() {
   return '<span class="line-drag-handle" draggable="true" data-line-drag-handle title="Drag to reorder; use the arrows for keyboard access" aria-hidden="true">⋮⋮</span>';
 }
 
-function renderCatalogPicker(lineId) {
+function renderCatalogPicker(lineId, quoteName = null) {
   const items = [...state.settings.items].sort((first, second) =>
     first.name.localeCompare(second.name, undefined, { sensitivity: 'base', numeric: true }));
+  const isQuote = quoteName !== null;
   return `<div class="field-group catalog-picker">
-    <label class="field-label" for="catalog-search-${escapeHtml(lineId)}">Line Item</label>
-    <input class="form-control line-detail-control" id="catalog-search-${escapeHtml(lineId)}" data-catalog-search="${escapeHtml(lineId)}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="catalog-results-${escapeHtml(lineId)}" placeholder="Search item name or words" autocomplete="off">
+    <label class="field-label" for="catalog-search-${escapeHtml(lineId)}">${isQuote ? 'Line item name or library search' : 'Line Item'}</label>
+    <input class="form-control line-detail-control" id="catalog-search-${escapeHtml(lineId)}" data-catalog-search="${escapeHtml(lineId)}" ${isQuote ? `data-quote-catalog-name value="${escapeHtml(quoteName)}" maxlength="120"` : ''} role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="catalog-results-${escapeHtml(lineId)}" placeholder="${isQuote ? 'Type an item name or select from the library' : 'Search item name or words'}" autocomplete="off">
     <div class="catalog-results" id="catalog-results-${escapeHtml(lineId)}" role="listbox" hidden>
       ${items.map((item) => `<button type="button" role="option" data-catalog-option="${escapeHtml(item.id)}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(item.name)}</button>`).join('')}
-      <span class="catalog-no-results" hidden>No matching items</span>
+      <span class="catalog-no-results" hidden>${isQuote ? 'No matching library items; your typed name will be used.' : 'No matching items'}</span>
     </div>
   </div>`;
 }
@@ -5301,8 +5449,8 @@ function renderLineEditor(line, quote, index) {
       <div class="line-fields line-item-fields">
         <div class="quote-line-label">Line ${index + 1} · Item</div>
         <div class="line-identity-controls">
-          ${renderCatalogPicker(line.id)}
-          <label class="field-group">
+          ${renderCatalogPicker(line.id, line.name)}
+          <label class="field-group line-item-custom-name">
             <span class="field-label">Custom line item name</span>
             <input class="form-control line-detail-control" data-item-field="name" data-item-id="${escapeHtml(line.id)}" value="${escapeHtml(line.name)}" placeholder="Select a library item or enter a custom name" maxlength="120" required>
           </label>
@@ -5690,17 +5838,17 @@ function renderDocumentTemplateSettings() {
     </section>`;
   };
   return `<p class="report-notice">Templates apply to previews, printing and future PDF exports of all documents, including older and approved records. Existing PDFs do not change. Check that invoice details meet your legal requirements; document numbers, dates, items, totals, tax and terms cannot be hidden.</p>
-    ${enabled ? '' : '<p class="report-notice">Connect to Google Drive as an Admin to change document templates.</p>'}
+    ${enabled ? '' : `<p class="report-notice">${storageCopy('Connect to Google Drive as an Admin to change document templates.', 'Sign in as an Admin and connect to change document templates.', 'Document templates are unavailable while the demo cannot save changes.')}</p>`}
     <form id="documentTemplateForm" data-document-template-form><fieldset class="document-template-form-fields" ${enabled ? '' : 'disabled'}>
       <div class="settings-stack">${section('quotationTemplate', 'Quotation')}${section('invoiceTemplate', 'Invoice')}</div>
-      <div class="document-template-save"><button class="button button-primary" type="submit">Save templates</button><span class="field-help">Save changes before leaving this page. Wait for Drive to finish syncing.</span></div>
+      <div class="document-template-save"><button class="button button-primary" type="submit">Save templates</button><span class="field-help">${storageCopy('Save changes before leaving this page. Wait for Drive to finish syncing.', 'Save changes before leaving this page. Wait for the cloud save to finish.', 'Save changes before leaving this page. Changes stay in this demo tab.')}</span></div>
     </fieldset></form>`;
 }
 
 function renderWatermarkSettings() {
   const enabled = driveHistoryReady && navigator.onLine && hasPermission('settings.edit');
-  return `<p class="report-notice">Watermarks apply to printing and future PDFs, including older documents. Existing PDFs do not change. Update every installation before changing these settings.</p>
-    ${enabled ? '' : '<p class="report-notice">Connect to Google Drive as an Admin to change watermarks.</p>'}
+  return `<p class="report-notice">Watermarks apply to printing and future PDFs, including older documents. Existing PDFs do not change. ${storageCopy('Update every installation before changing these settings.', '', '')}</p>
+    ${enabled ? '' : `<p class="report-notice">${storageCopy('Connect to Google Drive as an Admin to change watermarks.', 'Sign in as an Admin and connect to change watermarks.', 'Watermarks are unavailable while the demo cannot save changes.')}</p>`}
     <div class="settings-stack">${WATERMARK_DOCUMENTS.map(([key, label]) => {
       const watermark = state.settings.watermarks[key];
       return `<section class="section-card">
@@ -5718,7 +5866,7 @@ function renderWatermarkSettings() {
           <label class="field-group"><span class="field-label">Watermark text</span><input class="form-control" name="text" maxlength="80" value="${escapeHtml(watermark.text)}" placeholder="e.g. DRAFT"></label>
           <label class="field-group"><span class="field-label">Watermark image</span><input class="form-control" name="image" type="file" accept="image/png,image/jpeg,image/webp"><span class="field-help">PNG, JPEG or WebP up to 512 KB. Selecting a file replaces the saved image.</span></label>
           ${watermark.image ? `<img class="signature-settings-preview" src="${escapeHtml(watermark.image)}" alt="Saved ${escapeHtml(label.toLowerCase())} watermark"><label><input type="checkbox" name="clearImage"> Remove saved image</label>` : ''}
-          <p class="field-help">The saved image remains in the shared Drive workspace until removed, even when watermarking is off.</p>
+          <p class="field-help">${storageCopy('The saved image remains in the shared Drive workspace until removed, even when watermarking is off.', 'The saved image remains in the cloud workspace until removed, even when watermarking is off.', 'The saved image remains in this demo tab until removed, even when watermarking is off.')}</p>
           <button class="button button-primary" type="submit">Save ${escapeHtml(label.toLowerCase())} watermark</button>
         </fieldset></form>
       </section>`;
@@ -5731,7 +5879,7 @@ async function saveWatermark(form, key) {
     return;
   }
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
-    showToast('Connect to Google Drive as an Admin and wait for sync before saving watermarks.', true);
+    showToast(storageCopy('Connect to Google Drive as an Admin and wait for sync before saving watermarks.', 'Connect as an Admin and wait for saving before changing watermarks.', 'Watermarks are unavailable while the demo cannot save changes.'), true);
     return;
   }
   const values = new FormData(form);
@@ -5787,7 +5935,7 @@ async function saveWatermark(form, key) {
 
 function saveDocumentTemplates(form) {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
-    return showToast('Connect to Google Drive as an Admin and wait for sync before saving templates.', true);
+    return showToast(storageCopy('Connect to Google Drive as an Admin and wait for sync before saving templates.', 'Connect as an Admin and wait for saving before changing templates.', 'Templates are unavailable while the demo cannot save changes.'), true);
   }
   const values = new FormData(form);
   const keys = ['quotationTemplate', 'invoiceTemplate'];
@@ -5829,7 +5977,7 @@ function saveDocumentTemplates(form) {
 
 function saveAuthorizedSignature(image) {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
-    showToast('Connect to Google Drive as an Admin before changing the signature image.', true);
+    showToast(storageCopy('Connect to Google Drive as an Admin before changing the signature image.', 'Connect as an Admin before changing the signature image.', 'The signature is unavailable while the demo cannot save changes.'), true);
     return false;
   }
   const previous = state.settings.authorizedSignatureImage;
@@ -5868,7 +6016,7 @@ async function readDocumentImage(file) {
 
 async function uploadAuthorizedSignature(file) {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
-    showToast('Connect to Google Drive as an Admin before changing the signature image.', true);
+    showToast(storageCopy('Connect to Google Drive as an Admin before changing the signature image.', 'Connect as an Admin before changing the signature image.', 'The signature is unavailable while the demo cannot save changes.'), true);
     return;
   }
   if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size === 0 || file.size > SIGNATURE_IMAGE_LIMIT) {
@@ -5891,7 +6039,7 @@ async function uploadAuthorizedSignature(file) {
 
 function saveQuotationQrCode(code, image) {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
-    showToast('Connect to Google Drive as an Admin before changing QR codes.', true);
+    showToast(storageCopy('Connect to Google Drive as an Admin before changing QR codes.', 'Connect as an Admin before changing QR codes.', 'QR codes are unavailable while the demo cannot save changes.'), true);
     return false;
   }
   const previous = state.settings[code.imageField];
@@ -5907,13 +6055,13 @@ function saveQuotationQrCode(code, image) {
     return false;
   }
   showView('settings', { syncDrive: false });
-  showToast(`${code.label} QR code ${image ? 'updated' : 'removed'}. Wait for Google Drive to finish saving.`);
+  showToast(`${code.label} QR code ${image ? 'updated' : 'removed'}. ${storageCopy('Wait for Google Drive to finish saving.', 'Wait for the cloud save to finish.', 'Changes stay in this demo tab.')}`);
   return true;
 }
 
 async function uploadQuotationQrCode(code, file) {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
-    showToast('Connect to Google Drive as an Admin before changing QR codes.', true);
+    showToast(storageCopy('Connect to Google Drive as an Admin before changing QR codes.', 'Connect as an Admin before changing QR codes.', 'QR codes are unavailable while the demo cannot save changes.'), true);
     return;
   }
   if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size === 0 || file.size > SIGNATURE_IMAGE_LIMIT) {
@@ -5992,12 +6140,12 @@ function renderSettings() {
   ).join('');
 
   return `
-    ${driveUnavailable ? '<p class="cloud-migration-note" role="status">Settings are available while Google Drive is disconnected. Changes are saved in this browser and will sync when you connect. Quotations, leads and projects remain unavailable until then.</p>' : ''}
+    ${driveUnavailable ? `<p class="cloud-migration-note" role="status">${storageCopy('Settings are available while Google Drive is disconnected. Changes are saved in this browser and will sync when you connect. Quotations, leads and projects remain unavailable until then.', 'The cloud workspace is unavailable. Reconnect before making changes.', 'The demo cannot save changes in this tab.')}</p>` : ''}
     <div class="page-heading">
       <div><p class="eyebrow">Workspace configuration</p><h1>Settings</h1><p>Choose a section to manage its settings.</p></div>
     </div>
     <nav class="settings-nav" aria-label="Settings sections">
-      ${SETTINGS_PAGES.map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
+      ${SETTINGS_PAGES.filter(([id]) => !window.quoteStudioWebEnabled || !['roles', 'drive'].includes(id)).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
@@ -6015,9 +6163,9 @@ function renderSettings() {
             </div>
             <div class="signature-settings">
               <h3>Authorized signature and stamp</h3>
-              <p class="field-help">The image is added to exported quotations, invoices and payment statements. This is a visible image, not a certificate-based digital signature. Anyone with access to the shared Drive backup can copy it.</p>
+              <p class="field-help">The image is added to exported quotations, invoices and payment statements. This is a visible image, not a certificate-based digital signature. ${storageCopy('Anyone with access to the shared Drive backup can copy it.', 'Anyone with access to the workspace data can copy it.', 'Anyone with access to this demo tab can copy it.')}</p>
               ${settings.authorizedSignatureImage ? `<img class="signature-settings-preview" src="${escapeHtml(settings.authorizedSignatureImage)}" alt="Current authorized signature and stamp">` : '<p class="field-help">No signature image is configured; PDFs will not contain a signature image.</p>'}
-              <label class="field-group"><span class="field-label">Choose a combined signature and stamp image</span><input class="form-control" id="authorizedSignatureInput" type="file" accept="image/png,image/jpeg,image/webp" ${driveUnavailable ? 'disabled' : ''}><span class="field-help">PNG, JPEG or WebP up to 512 KB. Connect to Drive to change it.</span></label>
+              <label class="field-group"><span class="field-label">Choose a combined signature and stamp image</span><input class="form-control" id="authorizedSignatureInput" type="file" accept="image/png,image/jpeg,image/webp" ${driveUnavailable ? 'disabled' : ''}><span class="field-help">PNG, JPEG or WebP up to 512 KB. ${storageCopy('Connect to Drive to change it.', 'Connect to the workspace to change it.', 'Changes stay in this demo tab.')}</span></label>
               ${settings.authorizedSignatureImage ? `<button class="button button-secondary button-small" type="button" data-action="remove-authorized-signature" ${driveUnavailable ? 'disabled' : ''}>Remove signature image</button>` : ''}
               <p class="field-help">Changes affect future exports, including older documents.</p>
             </div>
@@ -6032,7 +6180,7 @@ function renderSettings() {
                   ${settings[code.imageField] ? `<button class="button button-secondary button-small" type="button" data-action="remove-quotation-qr" data-qr-id="${code.id}" ${driveUnavailable ? 'disabled' : ''}>Remove ${escapeHtml(code.label)} QR code</button>` : ''}
                 </div>`).join('')}
               </div>
-              <p class="field-help">PNG, JPEG or WebP up to 512 KB each. Connect as Admin to change them and wait for Google Drive to finish saving.</p>
+              <p class="field-help">PNG, JPEG or WebP up to 512 KB each. ${storageCopy('Connect as Admin to change them and wait for Google Drive to finish saving.', 'Connect as Admin to change them and wait for the cloud save to finish.', 'Changes stay in this demo tab.')}</p>
             </div>
           </div>
         </section>
@@ -6117,7 +6265,7 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card" data-settings-panel ${settingsPage === 'roles' ? '' : 'hidden'}>
+        ${!window.quoteStudioWebEnabled ? `<section class="section-card" data-settings-panel ${settingsPage === 'roles' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Roles &amp; permissions</h2><p>Assign a role to each person’s Google account email.</p></div></div>
           <div class="section-card-body">
             <div class="role-definition-list">${ROLE_DEFINITIONS.map((role) =>
@@ -6169,7 +6317,7 @@ function renderSettings() {
               ? 'Quotes, invoices, accounting entries, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. The refresh credential is encrypted by your operating system and stays on this computer. Share the Drive folder if other people should have access.'
               : 'Quotes, invoices, accounting entries, leads and the quotation settings they depend on are stored in the “La Casa Quote Studio” Drive folder. App preferences and the public OAuth client ID are also kept in this browser. Share that Drive folder if other people should have access.'}</p>
           </div>
-        </section>
+        </section>` : ''}
 
         <section class="section-card" data-settings-panel ${settingsPage === 'activity' ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Activity log</h2><p>Recent quotation and cashbook changes.</p></div></div>
@@ -6182,23 +6330,43 @@ function renderSettings() {
           </div>
         </section>
 
-        <section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
-          <div class="section-card-heading"><div><h2>Start with empty business history</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
+        ${window.quoteStudioDemoEnabled ? `<section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Isolated test workspace</h2><p>Changes apply only to this browser tab.</p></div></div>
           <div class="section-card-body">
-            <p>Remove all customers, quotations, invoices and payments, leads, projects, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
-            <p>Back up your workspace first. Close all other installations and update them before reconnecting. Older versions can restore deleted history; Drive writes are not transactional. Existing exported files and old Drive file versions are not deleted.</p>
-            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="clear-workspace-history">Clear business history</button>' : '<p class="field-help">Connect to Google Drive as an Admin to clear history.</p>'}
+            <p>Reset to an empty workspace, including settings, library items, numbering and drafts, or replace the demo with fresh fictional examples. Neither action affects your real workspace.</p>
+            <div class="accounting-form-actions">
+              <button class="button button-danger" type="button" data-demo-action="reset">Reset demo to empty</button>
+              <button class="button button-secondary" type="button" data-demo-action="samples">Load fictional sample data</button>
+            </div>
+          </div>
+        </section>` : ''}
+
+        ${!window.quoteStudioDemoEnabled ? `<section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Reset bookkeeping</h2><p>Admin only · cannot be undone in the app</p></div></div>
+          <div class="section-card-body">
+            <p>Remove bookkeeping opening balances, account assignments, expenses, bills, transfers and owner entries. Invoices and their payments, as well as legacy accounting records, remain unchanged. Invoice payments can appear again after bookkeeping is set up.</p>
+            <p>Back up your workspace and close other sessions first. Older versions can restore removed bookkeeping records.</p>
+            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') && state.bookkeeping ? '<button class="button button-secondary" type="button" data-action="reset-bookkeeping">Reset bookkeeping</button>' : '<p class="field-help">Connect as an Admin and set up bookkeeping to use this option.</p>'}
           </div>
         </section>
 
-        <section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
-          <div class="section-card-heading"><div><h2>Replace history with sample data</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
+        <section class="section-card" data-settings-panel ${settingsPage === 'sample' && !window.quoteStudioDemoEnabled ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Start with empty business history</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
           <div class="section-card-body">
-            <p>This replaces all customers, quotations, invoices, invoice versions and payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional examples for 10 customers. Settings and the line item library are kept. Existing exported PDFs and Drive file versions are not deleted.</p>
-            <p>First close Quote Studio on every other computer and update all installations before reconnecting them. Do not edit the workspace concurrently. Older versions can restore removed records; this operation cannot prevent concurrent Drive writes.</p>
-            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="replace-with-sample-data">Replace history with sample data</button>' : '<p class="field-help">Connect to Google Drive as an Admin to replace history.</p>'}
+            <p>Remove all customers, quotations, invoices and payments, leads, projects, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
+            <p>${storageCopy('Back up your workspace first. Close all other installations and update them before reconnecting. Older versions can restore deleted history; Drive writes are not transactional. Existing exported files and old Drive file versions are not deleted.', 'Back up your workspace first. Close other sessions before continuing. Existing exported files are not deleted.', '')}</p>
+            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="clear-workspace-history">Clear business history</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to clear history.', 'Connect as an Admin to clear history.', '')}</p>`}
           </div>
         </section>
+
+        ${!window.quoteStudioWebEnabled || window.quoteStudioCloudDemo ? `<section class="section-card" data-settings-panel ${settingsPage === 'sample' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Replace history with sample data</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
+          <div class="section-card-body">
+            <p>${window.quoteStudioCloudDemo ? 'This replaces the demo workspace, including settings and the line item library, with fictional examples. The real workspace is not affected.' : 'This replaces all customers, quotations, invoices, invoice versions and payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional examples for 10 customers. Settings and the line item library are kept.'} ${storageCopy('Existing exported PDFs and Drive file versions are not deleted.', 'Existing exported PDFs are not deleted.', '')}</p>
+            <p>${storageCopy('First close Quote Studio on every other computer and update all installations before reconnecting them. Do not edit the workspace concurrently. Older versions can restore removed records; this operation cannot prevent concurrent Drive writes.', 'Back up your workspace and close other sessions before continuing.', '')}</p>
+            ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="replace-with-sample-data">Replace history with sample data</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to replace history.', 'Connect as an Admin to replace history.', '')}</p>`}
+          </div>
+        </section>` : ''}` : ''}
 
         <aside class="tip-card" data-settings-panel ${settingsPage === 'packages' ? '' : 'hidden'}><strong>Your catalogue has a head start</strong><p>The Silver rates in the supplied sample quotation are preloaded. Gold and Platinum prices are left at ₹0 so you can enter your agreed rates before sending a client quote.</p><p class="disclosure">The sample Silver rates are reference examples, not guarantees or recommended prices. Please verify quantities, rates, tax and terms for every project.</p></aside>
       </div>
@@ -6364,7 +6532,7 @@ function approveQuote(quoteId) {
   if (!finishQuoteEdit('saved')) return;
   quoteEdit = null;
   showView('builder');
-  showToast(`Quotation ${quote.number} is marked final. Wait for Google Drive to finish saving.`);
+  showToast(`Quotation ${quote.number} is marked final. ${storageCopy('Wait for Google Drive to finish saving.', 'Wait for the cloud save to finish.', 'Changes stay in this demo tab.')}`);
 }
 
 function updateQuote(quote, key, value) {
@@ -6406,6 +6574,12 @@ function refreshQuoteEditor(quote) {
   updateNavigation();
 }
 
+function focusQuoteLineName(lineId) {
+  const nameInput = pageContent.querySelector(`[data-item-field="name"][data-item-id="${CSS.escape(lineId)}"]`);
+  const searchInput = pageContent.querySelector(`[data-quote-catalog-name][data-catalog-search="${CSS.escape(lineId)}"]`);
+  (nameInput?.getClientRects().length ? nameInput : searchInput)?.focus();
+}
+
 function validateForPrint(quote) {
   const clientName = pageContent.querySelector('[data-quote-field="clientName"]');
   const clientPhone = pageContent.querySelector('[data-quote-field="clientPhone"]');
@@ -6439,7 +6613,7 @@ function validateForPrint(quote) {
   const unnamedItem = billableItems.find((item) => !item.name.trim());
   if (unnamedItem) {
     showToast('Enter a name for every line item before saving or printing.', true);
-    pageContent.querySelector(`[data-item-field="name"][data-item-id="${CSS.escape(unnamedItem.id)}"]`)?.focus();
+    focusQuoteLineName(unnamedItem.id);
     return false;
   }
   for (const item of billableItems) {
@@ -6972,7 +7146,7 @@ function finishInvoiceDraft() {
     writeInvoiceRecovery();
     return false;
   }
-  showToast('Invoice draft is being saved to Google Drive. Wait for the Saved indicator.');
+  showToast(storageCopy('Invoice draft is being saved to Google Drive. Wait for the Saved indicator.', 'Invoice draft is being saved to the cloud workspace. Wait for the Saved indicator.', 'Invoice draft is being saved in this demo tab. Check the save indicator.'));
   return true;
 }
 
@@ -7120,7 +7294,7 @@ function saveInvoiceEdits() {
   invoiceEditBaseVersionId = '';
   invoiceEditDraftId = '';
   showView('invoice');
-  showToast(`${invoice.number} was updated. Google Drive is syncing the change.`);
+  showToast(`${invoice.number} was updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
 function addInvoicePayment() {
@@ -7149,7 +7323,7 @@ function addInvoicePayment() {
     return;
   }
   showView('invoice', { syncDrive: false });
-  showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. Google Drive is syncing the change.`);
+  showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
 function updateInvoicePaymentDate(form) {
@@ -7157,7 +7331,7 @@ function updateInvoicePaymentDate(form) {
   const payment = invoice?.payments.find((entry) => entry.id === form.dataset.paymentId);
   const date = String(new FormData(form).get('date') || '');
   if (!driveHistoryReady || !navigator.onLine || !payment || !validAccountingDate(date)) {
-    return showToast('Connect to Drive and enter a valid date for an existing payment.', true);
+    return showToast(storageCopy('Connect to Drive and enter a valid date for an existing payment.', 'Connect to the workspace and enter a valid date for an existing payment.', 'Demo storage must be available; enter a valid date for an existing payment.'), true);
   }
   if (date === payment.date) return showToast('The payment date is unchanged.');
   if (!window.confirm('Changing the payment date restates financial reports. Save this correction?')) return;
@@ -7174,13 +7348,13 @@ function updateInvoicePaymentDate(form) {
     return;
   }
   showView('invoice', { syncDrive: false });
-  showToast('Payment date updated. Google Drive is syncing the change.');
+  showToast(`Payment date updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
 async function deleteInvoicePayment(invoiceId, paymentId) {
   if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot delete invoice payments.', true);
   if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || editingInvoiceId) {
-    return showToast('Connect to Drive, finish editing the invoice, and wait for any sync to finish before deleting a payment.', true);
+    return showToast(storageCopy('Connect to Drive, finish editing the invoice, and wait for any sync to finish before deleting a payment.', 'Connect to the workspace, finish editing the invoice, and wait for saving before deleting a payment.', 'Finish editing the invoice and ensure demo storage is available before deleting a payment.'), true);
   }
   const invoice = state.invoices.find((entry) => entry.id === invoiceId);
   const payments = invoice?.payments.filter((entry) => entry.id === paymentId) || [];
@@ -7191,7 +7365,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Deleting payment…</h1><p>Keep this window open while Google Drive verifies the change.</p></div></div>';
+  pageContent.innerHTML = `<div class="cloud-gate"><div class="cloud-gate-card"><h1>Deleting payment…</h1><p>${storageCopy('Keep this window open while Google Drive verifies the change.', 'Keep this window open while the cloud workspace verifies the change.', 'Keep this tab open while the demo verifies the change.')}</p></div></div>`;
   setDriveStatus('Deleting payment in Google Drive…');
   let uploaded = false;
   let success = false;
@@ -7201,7 +7375,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
     if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before deleting.');
     const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
     const token = await getDriveAccessToken();
-    if (!token) throw new Error('Google Drive authorization is required.');
+    if (!token) throw new Error(storageCopy('Google Drive authorization is required.', 'Sign in to the cloud workspace first.', 'Demo storage is unavailable.'));
     const folder = await findOrCreateDriveFolder(token);
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remote = await loadDriveBackup(token, backupFile);
@@ -7217,7 +7391,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
     if (!before || !onDrive || !latest || JSON.stringify(before) !== JSON.stringify(onDrive)
       || JSON.stringify(before) !== JSON.stringify(latest) || latestPayments.length !== 1
       || JSON.stringify(latestPayments[0]) !== JSON.stringify(payment)) {
-      throw new Error('The invoice or payment changed or is not yet saved on Drive. Reconnect and review it before deleting.');
+      throw new Error(storageCopy('The invoice or payment changed or is not yet saved on Drive. Reconnect and review it before deleting.', 'The invoice or payment changed or is not yet saved in the workspace. Reconnect and review it before deleting.', 'The invoice or payment changed or is not yet saved in this demo tab. Review it before deleting.'));
     }
     latest.payments = latest.payments.filter((entry) => entry.id !== paymentId);
     latest.deletedPayments = [...(latest.deletedPayments || []), payment];
@@ -7231,11 +7405,11 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
     state = verified;
     state.currentInvoiceId = invoiceId;
-    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+    if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was updated, but local history could not be cleared.', 'The workspace was updated, but local history could not be cleared.', 'The demo was updated, but local settings could not be saved.'));
     success = true;
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
@@ -7248,10 +7422,10 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
   showView('invoice', { syncDrive: false });
   if (success) {
     setDriveStatus('Saved in Google Drive');
-    showToast(`Payment deleted from ${invoice.number} and verified in Google Drive.`);
+    showToast(`Payment deleted from ${invoice.number} and verified ${storageCopy('in Google Drive.', 'in the cloud workspace.', 'in this demo tab.')}`);
   } else {
     setDriveStatus('Reconnect and inspect Drive', true);
-    showToast(`${uploaded ? 'Deletion was not confirmed; Drive may have changed.' : 'No deletion was uploaded.'} Reconnect and inspect the invoice before retrying. ${failure}`, true);
+    showToast(`${uploaded ? storageCopy('Deletion was not confirmed; Drive may have changed.', 'Deletion was not confirmed; the workspace may have changed.', 'Deletion was not confirmed; demo data may have changed.') : 'No deletion was uploaded.'} ${storageCopy('Reconnect and inspect the invoice before retrying.', 'Reconnect and inspect the invoice before retrying.', 'Inspect the invoice before retrying.')} ${failure}`, true);
   }
 }
 
@@ -7537,7 +7711,7 @@ function chooseCatalogItem(lineId, itemId) {
   quote.updatedAt = new Date().toISOString();
   saveState();
   showView('builder');
-  pageContent.querySelector(`[data-item-field="name"][data-item-id="${CSS.escape(lineId)}"]`)?.focus();
+  focusQuoteLineName(lineId);
 }
 
 function addCatalogItem() {
@@ -7705,7 +7879,7 @@ function removeLeadStage(id) {
     showToast('This lead pipeline stage cannot be deleted.', true);
     return;
   }
-  if (!window.confirm(`Delete the "${stage[1]}" stage? Leads in this stage will move to New, including leads loaded from Google Drive later.`)) return;
+  if (!window.confirm(`Delete the "${stage[1]}" stage? Leads in this stage will move to New, including ${storageCopy('leads loaded from Google Drive later.', 'leads loaded from the cloud workspace later.', 'leads in this demo tab.')}`)) return;
   const previousDeleted = state.settings.deletedLeadPipelineStageIds;
   const previousUpdatedAt = state.settings.updatedAt;
   const previousLeads = state.leads;
@@ -8077,17 +8251,23 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
 }
 
 async function replaceWithSampleData() {
-  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
-    showToast('Connect to Drive as an Admin and wait for any sync to finish before replacing history.', true);
+  if (window.quoteStudioWebEnabled && !window.quoteStudioCloudDemo) {
+    showToast('Sample replacement is available only in the demo workspace.', true);
     return;
   }
-  if (!window.confirm('Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional sample data for 10 customers? Settings and the library will be kept. Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.')) return;
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
+    showToast(storageCopy('Connect to Drive as an Admin and wait for any sync to finish before replacing history.', 'Sign in as an Admin and wait for any sync to finish before replacing history.', 'Wait for any sync to finish before replacing history.'), true);
+    return;
+  }
+  if (!window.confirm(window.quoteStudioCloudDemo
+    ? 'Replace the entire demo workspace, including its settings and library, with fictional samples? The real workspace is not affected. Close other demo sessions first.'
+    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
   if (!window.confirm('Final confirmation: replace the shared business history now? This removes the current records from the active workspace.')) return;
 
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Replacing workspace history…</h1><p>Keep this window open until Google Drive confirms the replacement.</p></div></div>';
+  pageContent.innerHTML = `<div class="cloud-gate"><div class="cloud-gate-card"><h1>Replacing workspace history…</h1><p>${storageCopy('Keep this window open until Google Drive confirms the replacement.', 'Keep this window open until the cloud workspace confirms the replacement.', 'Keep this tab open until the demo confirms the replacement.')}</p></div></div>`;
   setDriveStatus('Replacing history in Google Drive…');
   let success = false;
   let failure = '';
@@ -8102,13 +8282,26 @@ async function replaceWithSampleData() {
     if (!remote) throw new Error('The connected workspace backup could not be found. Reconnect before replacing history.');
     const merged = mergeDriveData(state, remote);
     if (roleForSettings(merged.settings) !== 'admin') throw new Error('Your current workspace role is not Admin. Reconnect before replacing history.');
-    const replacement = makeSampleHistory(merged);
+    const replacement = window.quoteStudioCloudDemo ? makeDemoData() : makeSampleHistory(merged);
+    if (window.quoteStudioCloudDemo) replacement.workspaceResetId = makeId('reset');
     replacement.currentView = 'dashboard';
     const contents = JSON.stringify(replacement, null, 2);
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', contents, 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) {
       throw new Error('The uploaded history could not be verified. Reconnect and inspect Drive before retrying.');
+    }
+    if (window.quoteStudioCloudDemo) {
+      const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
+      const remainingInvoiceEdits = Object.fromEntries(Object.entries(invoiceEditRecovery).filter(([, edit]) => edit.account !== driveAccountEmail));
+      appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(remainingQuoteEdits));
+      appStorage.setItem(INVOICE_DRAFTS_KEY, JSON.stringify(remainingInvoiceEdits));
+      storedQuoteEdits = remainingQuoteEdits;
+      invoiceEditRecovery = remainingInvoiceEdits;
+      quoteEdit = null;
+      editingInvoiceId = '';
+      invoiceDraftSnapshot = null;
+      invoiceDraftItems = [];
     }
     state = verified;
     currentView = 'dashboard';
@@ -8126,10 +8319,10 @@ async function replaceWithSampleData() {
   showView(currentView);
   if (success) {
     setDriveStatus('Saved in Google Drive');
-    showToast('Drive history replaced and verified with 10 fictional customers.');
+    showToast(storageCopy('Drive history replaced and verified with 10 fictional customers.', 'Workspace replaced and verified with fictional sample data.', 'Demo replaced with fictional sample data.'));
   } else {
     setDriveStatus('Reconnect and inspect Drive', true);
-    showToast(`Replacement was not confirmed; Drive may have changed. Reconnect and inspect it before retrying. ${failure}`, true);
+    showToast(`${storageCopy('Replacement was not confirmed; Drive may have changed.', 'Replacement was not confirmed; the workspace may have changed.', 'Replacement was not confirmed; the demo may have changed.')} Reconnect and inspect it before retrying. ${failure}`, true);
   }
 }
 
@@ -8138,13 +8331,13 @@ async function clearWorkspaceHistory() {
     showToast('Connect to Drive as an Admin and wait for sync before clearing history.', true);
     return;
   }
-  if (!window.confirm('Clear all customers, quotations, invoices and payments, leads, projects, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.')) return;
+  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
   if (!window.confirm('Final confirmation: permanently clear the active workspace history? This cannot be undone in the app.')) return;
 
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Clearing workspace history…</h1><p>Keep this window open while Google Drive verifies the reset.</p></div></div>';
+  pageContent.innerHTML = `<div class="cloud-gate"><div class="cloud-gate-card"><h1>Clearing workspace history…</h1><p>${storageCopy('Keep this window open while Google Drive verifies the reset.', 'Keep this window open while the cloud workspace verifies the reset.', 'Keep this tab open while the demo verifies the reset.')}</p></div></div>`;
   setDriveStatus('Clearing workspace history in Google Drive…');
   let uploaded = false;
   let failure = '';
@@ -8204,13 +8397,66 @@ async function clearWorkspaceHistory() {
   showToast('Business history cleared and verified. Settings and the line item library were kept.');
 }
 
+async function resetBookkeeping() {
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
+    return showToast('Connect as an Admin and wait for sync before resetting bookkeeping.', true);
+  }
+  if (!state.bookkeeping) return showToast('Bookkeeping is not set up.', true);
+  if (!window.confirm('Reset bookkeeping for the entire workspace? Opening balances, assignments, bills and entries will be removed. Invoices, payments and legacy accounting records will remain. Back up the workspace and close other sessions first.')) return;
+  if (!window.confirm('Final confirmation: reset bookkeeping? This cannot be undone in the app.')) return;
+  replacingHistory = true;
+  driveSyncInProgress = true;
+  window.clearTimeout(driveSaveTimer);
+  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Resetting bookkeeping…</h1><p>Keep this window open until the reset is verified.</p></div></div>';
+  let uploaded = false;
+  let failure = '';
+  try {
+    await driveSaveQueue;
+    if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before resetting bookkeeping.');
+    const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
+    const token = await getDriveAccessToken();
+    if (!token) throw new Error('Cloud authorization is required.');
+    const folder = await findOrCreateDriveFolder(token);
+    const file = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
+    const remote = await loadDriveBackup(token, file);
+    if (!remote) throw new Error('The shared workspace could not be found.');
+    const merged = mergeDriveData(snapshot, remote);
+    if (!hasPermissionForSettings(merged.settings, 'settings.edit')) throw new Error('Your Admin permission changed.');
+    if (JSON.stringify(snapshot.bookkeeping) !== JSON.stringify(remote.bookkeeping)) {
+      throw new Error('Bookkeeping changed in another session. Reconnect and review it before resetting.');
+    }
+    const replacement = hydrateState({ ...merged, bookkeeping: null, bookkeepingResetId: makeId('book-reset') });
+    uploaded = true;
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', file.id);
+    const verified = await loadDriveBackup(token, file);
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The reset could not be verified.');
+    state = verified;
+    if (!saveState({ syncDrive: false })) throw new Error('Bookkeeping was reset, but local settings could not be saved.');
+  } catch (error) {
+    failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
+    driveHistoryReady = false;
+  } finally {
+    driveSavePending = false;
+    replacingHistory = false;
+    driveSyncInProgress = false;
+  }
+  if (failure) {
+    setDriveStatus('Reconnect and inspect the workspace', true);
+    showView(currentView, { syncDrive: false });
+    return showToast(`${uploaded ? 'Reset was not confirmed; the workspace may have changed.' : 'No reset was uploaded.'} Reconnect and inspect before retrying. ${failure}`, true);
+  }
+  setDriveStatus('Saved in Google Drive');
+  showView('settings', { syncDrive: false });
+  showToast('Bookkeeping reset and verified. Invoices and payments were kept.');
+}
+
 async function bulkDeleteDocuments(type, ids) {
   const permission = type === 'quotes' ? 'quotes.edit' : 'invoices.edit';
   if (!['quotes', 'invoices'].includes(type) || !hasPermission(permission)) {
     return showToast('Your assigned role cannot delete these documents.', true);
   }
   if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
-    return showToast('Connect to Drive and wait for any sync to finish before deleting.', true);
+    return showToast(storageCopy('Connect to Drive and wait for any sync to finish before deleting.', 'Connect to the workspace and wait for saving before deleting.', 'Demo storage must be available before deleting.'), true);
   }
   const selectedIds = [...new Set(ids)];
   const records = selectedIds.map((id) => state[type].find((entry) => entry.id === id));
@@ -8232,13 +8478,13 @@ async function bulkDeleteDocuments(type, ids) {
     consequences = `This also removes ${payments} payment(s), ${versions} saved version(s), and ${drafts} saved draft(s) from customer statements and the workspace.`;
   }
   const label = type === 'quotes' ? 'quotation' : 'invoice';
-  if (!window.confirm(`Delete ${records.length} ${label}(s): ${names}?\n\n${consequences}\n\nThis cannot be undone in the app. Exported PDFs and older Drive file versions are not deleted. Close all other installations and update them before reconnecting.`)) return;
-  if (!window.confirm(`Final confirmation: permanently remove these ${records.length} ${label}(s) from the shared Google Drive workspace?`)) return;
+  if (!window.confirm(`Delete ${records.length} ${label}(s): ${names}?\n\n${consequences}\n\n${storageCopy('This cannot be undone in the app. Exported PDFs and older Drive file versions are not deleted. Close all other installations and update them before reconnecting.', 'This cannot be undone in the app. Exported PDFs are not deleted. Close other sessions before continuing.', 'This cannot be undone in the demo. Exported PDFs are not deleted.')}`)) return;
+  if (!window.confirm(`Final confirmation: permanently remove these ${records.length} ${label}(s) from ${storageCopy('the shared Google Drive workspace', 'the cloud workspace', 'this demo tab')}?`)) return;
 
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Deleting selected documents…</h1><p>Keep this window open while Google Drive verifies the changes.</p></div></div>';
+  pageContent.innerHTML = `<div class="cloud-gate"><div class="cloud-gate-card"><h1>Deleting selected documents…</h1><p>${storageCopy('Keep this window open while Google Drive verifies the changes.', 'Keep this window open while the cloud workspace verifies the changes.', 'Keep this tab open while the demo verifies the changes.')}</p></div></div>`;
   setDriveStatus('Deleting in Google Drive…');
   let uploaded = false;
   let success = false;
@@ -8248,7 +8494,7 @@ async function bulkDeleteDocuments(type, ids) {
     if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before deleting.');
     const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
     const token = await getDriveAccessToken();
-    if (!token) throw new Error('Google Drive authorization is required.');
+    if (!token) throw new Error(storageCopy('Google Drive authorization is required.', 'Sign in to the cloud workspace first.', 'Demo storage is unavailable.'));
     const folder = await findOrCreateDriveFolder(token);
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remote = await loadDriveBackup(token, backupFile);
@@ -8263,7 +8509,7 @@ async function bulkDeleteDocuments(type, ids) {
       const latest = merged[type].find((entry) => entry.id === id);
       if (!before || !onDrive || !latest || JSON.stringify(before) !== JSON.stringify(onDrive)
         || JSON.stringify(before) !== JSON.stringify(latest)) {
-        throw new Error('A selected document changed or is not yet saved on Drive. Reconnect and review it before deleting.');
+        throw new Error(storageCopy('A selected document changed or is not yet saved on Drive. Reconnect and review it before deleting.', 'A selected document changed or is not yet saved in the workspace. Reconnect and review it before deleting.', 'A selected document changed or is not yet saved in this demo tab. Review it before deleting.'));
       }
       const reason = bulkDeletionBlockReason(type, latest, merged);
       if (reason) throw new Error(`${latest.number}: ${reason}`);
@@ -8292,7 +8538,7 @@ async function bulkDeleteDocuments(type, ids) {
     if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The uploaded history could not be verified.');
     clearSyncedInvoiceRecovery(verified);
     state = verified;
-    if (!saveState({ syncDrive: false })) throw new Error('Drive was updated, but local history could not be cleared.');
+    if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was updated, but local history could not be cleared.', 'The workspace was updated, but local history could not be cleared.', 'The demo was updated, but local settings could not be saved.'));
     success = true;
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
@@ -8308,7 +8554,7 @@ async function bulkDeleteDocuments(type, ids) {
     showToast(`${records.length} ${label}(s) deleted and verified.`);
   } else {
     setDriveStatus('Reconnect and inspect Drive', true);
-    showToast(`${uploaded ? 'Deletion was not confirmed; Drive may have changed.' : 'No deletion was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`, true);
+    showToast(`${uploaded ? storageCopy('Deletion was not confirmed; Drive may have changed.', 'Deletion was not confirmed; the workspace may have changed.', 'Deletion was not confirmed; demo data may have changed.') : 'No deletion was uploaded.'} ${storageCopy('Reconnect and inspect the workspace before retrying.', 'Reconnect and inspect the workspace before retrying.', 'Inspect the demo data before retrying.')} ${failure}`, true);
   }
 }
 
@@ -8688,7 +8934,7 @@ function handleAction(button) {
     'remove-role-assignment'
   ];
   if ((!driveHistoryReady || !navigator.onLine) && !settingsActions.includes(action)) {
-    showToast('Connect to Google Drive before opening or changing history.', true);
+    showToast(storageCopy('Connect to Google Drive before opening or changing history.', 'Connect to the cloud workspace before opening or changing history.', 'Demo history is unavailable while this tab cannot save changes.'), true);
     return;
   }
 
@@ -8759,6 +9005,7 @@ function handleAction(button) {
   if (action === 'accounting-delete') return deleteAccountingEntry(button.dataset.entryId);
   if (action === 'replace-with-sample-data') return replaceWithSampleData();
   if (action === 'clear-workspace-history') return void clearWorkspaceHistory();
+  if (action === 'reset-bookkeeping') return void resetBookkeeping();
   if (action === 'bulk-delete-quotes' || action === 'bulk-delete-invoices') {
     const type = action === 'bulk-delete-quotes' ? 'quotes' : 'invoices';
     const ids = [...pageContent.querySelectorAll(`[data-bulk-select="${type}"]:checked:not(:disabled)`)].map((input) => input.value);
@@ -9009,7 +9256,7 @@ function handleAction(button) {
   if (action === 'save-quote' && quote) {
     if (!validateForPrint(quote)) return;
     if (!finishQuoteEdit('saved')) return;
-    showToast(`Quotation ${quote.number} was saved. Google Drive is syncing the change.`);
+    showToast(`Quotation ${quote.number} was saved. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
     updateNavigation();
     return;
   }
@@ -9094,8 +9341,7 @@ document.addEventListener('click', (event) => {
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
     if (window.matchMedia('(max-width: 820px)').matches) {
-      document.body.classList.remove('mobile-sidebar-open');
-      document.getElementById('mobileMenuButton')?.setAttribute('aria-expanded', 'false');
+      setSidebarCollapsed(true, false);
     }
     if (navigation.dataset.nav === currentView) return;
     if (currentView === 'builder') return leaveQuoteEditor(() => showView(navigation.dataset.nav));
@@ -9508,6 +9754,18 @@ document.addEventListener('input', (event) => {
   }
 
   if (target.dataset.catalogSearch) {
+    if (target.dataset.quoteCatalogName !== undefined && currentView === 'builder') {
+      const quote = findQuote();
+      const line = quote?.items.find((item) => item.id === target.dataset.catalogSearch && item.type === 'item');
+      if (line) {
+        line.name = target.value;
+        quote.updatedAt = new Date().toISOString();
+        const nameInput = pageContent.querySelector(`[data-item-field="name"][data-item-id="${CSS.escape(line.id)}"]`);
+        if (nameInput) nameInput.value = line.name;
+        saveState();
+        refreshQuoteEditor(quote);
+      }
+    }
     updateCatalogResults(target);
     return;
   }
@@ -9557,6 +9815,10 @@ document.addEventListener('input', (event) => {
     const line = quote.items.find((entry) => entry.id === lineId);
     if (!line) return;
     line[itemField] = target.type === 'number' ? Math.max(0, Number(target.value) || 0) : target.value;
+    if (itemField === 'name' && line.type === 'item') {
+      const search = pageContent.querySelector(`[data-catalog-search="${CSS.escape(line.id)}"][data-quote-catalog-name]`);
+      if (search) search.value = line.name;
+    }
     quote.updatedAt = new Date().toISOString();
     saveState();
     refreshQuoteEditor(quote);
@@ -9938,7 +10200,7 @@ window.addEventListener('beforeunload', (event) => {
 });
 
 window.addEventListener('online', () => {
-  setDriveStatus('Reconnect to Google Drive');
+  setDriveStatus(storageCopy('Reconnect to Google Drive', 'Reconnect to the cloud workspace', 'Reload the demo tab to continue'));
   showView(currentView);
   attemptDesktopAutoConnect();
   if (typeof window.startQuoteStudioWeb === 'function') void window.startQuoteStudioWeb();
@@ -9982,5 +10244,5 @@ showView(currentView);
 attemptDesktopAutoConnect();
 if (typeof window.startQuoteStudioWeb === 'function') void window.startQuoteStudioWeb();
 if (storageUnavailable) {
-  showToast(`App settings could not be read from this browser. You can still connect to Google Drive to access history. ${storageMessage}`, true);
+  showToast(`${storageCopy('App settings could not be read from this browser. You can still connect to Google Drive to access history.', 'App settings could not be read from this browser. Sign in to access the cloud workspace.', 'Demo settings could not be read from this browser tab.')} ${storageMessage}`, true);
 }

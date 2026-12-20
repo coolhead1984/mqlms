@@ -550,11 +550,64 @@ test('dashboard workflow explains invoice-linked and independent projects and re
   `, context);
   const dashboard = vm.runInContext('dashboard', context);
   const workflow = dashboard.match(/<section class="workflow-panel"[\s\S]*?<\/section>/)[0];
+  assert.ok(dashboard.indexOf('aria-label="Workspace summary"') < dashboard.indexOf('class="workflow-panel"'));
+  assert.match(dashboard, /<details class="dashboard-extra">\s*<summary>Recent quotations and workflow<\/summary>[\s\S]*<section class="workflow-panel"/);
   assert.match(workflow, /Quotation[\s\S]*Invoice &amp; payments[\s\S]*Project/);
   assert.match(workflow, /Creating an invoice also creates a Planning project linked to its current total and payments/);
   assert.match(workflow, /data-nav="quotes"/);
   assert.doesNotMatch(workflow, /data-nav="invoices"/);
   assert.match(workflow, /data-nav="projects"/);
+});
+
+test('dashboard charts show invoice payment states and respect module permissions', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.projects = [];
+    state.invoices = state.invoices.slice(0, 5);
+    state.invoices.forEach((invoice) => { invoice.payments = []; });
+    const zero = state.invoices[0].snapshot;
+    zero.items[0].rate = 0;
+    zero.items[0].rates[zero.presentationPackageId] = 0;
+    const partialTotal = invoicePaymentTotals(state.invoices[2]).invoiceTotal;
+    const paidTotal = invoicePaymentTotals(state.invoices[3]).invoiceTotal;
+    const overpaidTotal = invoicePaymentTotals(state.invoices[4]).invoiceTotal;
+    state.invoices[2].payments = [{ amount: partialTotal / 2 }];
+    state.invoices[3].payments = [{ amount: paidTotal }];
+    state.invoices[4].payments = [{ amount: overpaidTotal + 1 }];
+  `, context);
+  const dashboard = vm.runInContext('renderDashboard()', context);
+  const invoices = dashboard.match(/<article class="dashboard-chart-card">[\s\S]*?<h2>Invoice payment status<\/h2>[\s\S]*?<\/article>/)[0];
+  assert.match(invoices, /No payment<\/span><strong>2<\/strong>/);
+  assert.match(invoices, /Part paid<\/span><strong>1<\/strong>/);
+  assert.match(invoices, /Paid<\/span><strong>2<\/strong>/);
+  assert.match(dashboard, /Package values are alternatives and should not be added together/);
+  assert.match(dashboard, /<details class="dashboard-explainer"><summary>About these values<\/summary>/);
+  assert.match(dashboard, /Customers<\/div><div class="stat-value">10/);
+  vm.runInContext("hasPermission = (permission) => !['view.invoices', 'view.customers'].includes(permission)", context);
+  const restricted = vm.runInContext('renderDashboard()', context);
+  assert.doesNotMatch(restricted, /Invoice payment status|class="stat-label">Invoices|class="stat-label">Customers/);
+});
+
+test('empty dashboard visualizations remain readable and contain no invalid values', () => {
+  const context = appContext();
+  vm.runInContext('state = makeDefaultState(); state.settings.items = []', context);
+  const dashboard = vm.runInContext('renderDashboard()', context);
+  assert.match(dashboard, /Quotation overview/);
+  assert.match(dashboard, /No payment<\/span><strong>0<\/strong>/);
+  assert.match(dashboard, /0\/0/);
+  assert.doesNotMatch(dashboard, /NaN|Infinity|undefined/);
+});
+
+test('dashboard surfaces bookkeeping calculation errors instead of showing invented totals', () => {
+  const context = appContext();
+  vm.runInContext(`state = makeDefaultState(); state.bookkeeping = normalizeBookkeeping({
+    version: 1, openingDate: '9999-01-01', currency: 'INR',
+    accounts: [{id:'bank1',name:'Bank 1',openingCents:0}, {id:'bank2',name:'Bank 2',openingCents:0},
+      {id:'cash',name:'Cash',openingCents:0}], entries: []
+  })`, context);
+  const dashboard = vm.runInContext('renderDashboard()', context);
+  assert.match(dashboard, /role="alert">Choose an end date on or after the bookkeeping opening date/);
 });
 
 test('invoice project creation prefills customer details and keeps payments on the invoice', () => {

@@ -65,6 +65,121 @@ const bookkeepingFixture = `
   const period = {preset:'custom', start:'2025-01-01', end:'2025-01-31'};
 `;
 
+test('isolated demo contains linked examples and a coherent bookkeeping example', () => {
+  const context = appContext();
+  const storage = new Map();
+  context.window.sessionStorage = {
+    getItem: (key) => storage.get(key) || null,
+    setItem: (key, value) => storage.set(key, value)
+  };
+  context.document.body = { prepend() {} };
+  context.document.createElement = () => ({});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    window.installQuoteStudioWeb();
+    const data = bookkeepingData({...state, invoices:[state.invoices[0]]}, {preset:'all',start:'',end:''}, localDateString());
+    const fullData = bookkeepingData(state, {preset:'all',start:'',end:''}, localDateString());
+    const quote = state.quotes.find((entry) => entry.number === 'DEMO-PIPE-01');
+    return JSON.stringify({balances:[...data.balances], collections:data.collectionsCents,
+      spending:data.spendingCents, receivables:data.receivables, payable:data.billRows[0].dueCents,
+      counts:[state.customers.length,state.quotes.length,state.invoices.length,state.leads.length,state.projects.length,state.settings.items.length],
+      linked:state.invoices.every((entry) => state.quotes.some((quote) => quote.id === entry.quoteId)),
+      linkedProjects:state.projects.filter((entry) => entry.sourceInvoiceId).length,
+      matchedProjects:state.projects.filter((entry) => entry.sourceInvoiceId).every((project) =>
+        state.invoices.some((invoice) => invoice.id === project.sourceInvoiceId
+          && invoice.projectName === project.name && invoice.clientName === project.clientName)),
+      multiPackage:state.quotes.some((quote) => !quote.presentationPackageId && quote.items.some((item) => item.rates?.gold > 0 && item.rates?.platinum > 0)),
+      finishes:state.settings.packages.every((entry) => entry.description && entry.finishOptions.length >= 2),
+      selectedFinishes:state.quotes.every((entry) => state.settings.packages.every((pkg) =>
+        pkg.finishOptions.some((option) => option.id === entry.packageFinishes[pkg.id] && option.name && option.description))),
+      titledClients:state.quotes.every((entry) => entry.clientName.startsWith('Mr. ') && entry.clientPhone && entry.clientEmail && entry.clientAddress),
+      leadStatuses:['new','contacted','qualified','proposal','converted','lost'].every((status) => state.leads.some((lead) => lead.status === status)),
+      customLeadStage:state.settings.leadPipelineStages.some((stage) => stage.name === 'Sample site visit'
+        && state.leads.some((lead) => lead.status === stage.id && lead.followUpDate)),
+      projectTasks:state.projects.every((project) => project.targetDate && project.tasks.length >= 2 && project.tasks.every((task) => task.dueDate)),
+      projectAddresses:state.projects.every((project) => project.address),
+      pieceExample:state.quotes.find((entry) => entry.number === 'DEMO-PIPE-02').items.some((item) => item.pricingBasis === 'piece' && item.rate > 0),
+      watermarks:Object.values(state.settings.watermarks).every((watermark) => watermark.mode === 'text' && watermark.text === 'SAMPLE'),
+      catalogLinks:quote.items.filter((item) => item.type === 'item').every((item) => state.settings.items.some((entry) => entry.id === item.catalogId)),
+      bookkeepingChart:renderDashboardBookkeeping().includes(money(fullData.collectionsCents / 100, 'INR'))
+        && renderDashboardBookkeeping().includes(money(fullData.spendingCents / 100, 'INR')),
+      approvalStatuses:['DEMO-03','DEMO-PIPE-03'].map((number) => quotePageStatus(state.quotes.find((entry) => entry.number === number))),
+      quoteAuthors:state.quotes.every((entry) => entry.createdBy && entry.createdByEmail),
+      quoteArea:quote.items.find((item) => item.catalogId === 'demo-kitchen-base').sft,
+      quoteTotals:packageQuoteTotals(quote, 'silver'),
+      catalogHtml:renderCatalog(),
+      materialsHtml:renderPackageFinishSelectors(quote),
+      previewHtml:renderQuotationPaper(quote),
+      unallocated:fullData.unallocated.length});
+  })()`, context));
+  const { quoteArea, quoteTotals, catalogHtml, materialsHtml, previewHtml, ...summary } = result;
+  assert.deepEqual(summary, {balances:[['bank1',11300000],['bank2',3000000],['cash',500000]],
+    collections:3000000, spending:1600000, receivables:2000000, payable:500000,
+    counts:[10,13,10,13,10,16], linked:true, linkedProjects:5, matchedProjects:true, multiPackage:true,
+    finishes:true, selectedFinishes:true, titledClients:true, leadStatuses:true, customLeadStage:true, projectTasks:true,
+    projectAddresses:true, pieceExample:true, watermarks:true, catalogLinks:true, bookkeepingChart:true,
+    approvalStatuses:['Final / Approved','Superseded'], quoteAuthors:true, unallocated:0});
+  const subtotal = 2 * quoteArea * 1500 + 15 * 1300 + 40 * 1200;
+  assert.equal(quoteTotals.subtotal, subtotal);
+  assert.equal(quoteTotals.grandTotal, subtotal * 0.95 * 1.18);
+  assert.match(catalogHtml, /Sample wardrobe/);
+  assert.match(catalogHtml, /Sample kitchen base unit/);
+  assert.match(materialsHtml, /Sample plywood and matte laminate/);
+  assert.match(materialsHtml, /Sample premium plywood and laminate/);
+  assert.match(materialsHtml, /Sample hardwood ply and veneer/);
+  assert.match(previewHtml, /Sample plywood carcass, matte laminate shutters and standard soft-close hardware/);
+  assert.match(previewHtml, /SAMPLE-001/);
+});
+
+test('demo reset and sample reload affect only demo storage and persist an empty restart', () => {
+  const context = appContext();
+  const storage = new Map([['unrelated-workspace', 'keep']]);
+  const listeners = {};
+  context.window.sessionStorage = {
+    getItem: (key) => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key)
+  };
+  context.document.body = { prepend() {} };
+  context.document.createElement = () => ({});
+  context.document.addEventListener = (name, handler) => { listeners[name] = handler; };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
+  vm.runInContext(`
+    window.installQuoteStudioWeb();
+    showView = () => {};
+    saveState = () => true;
+    showToast = (message) => { lastMessage = message; };
+    let lastMessage = '';
+    storedQuoteEdits = { old: { account: 'demo@example.invalid' } };
+    invoiceEditRecovery = { old: { account: 'demo@example.invalid' } };
+  `, context);
+  storage.set(vm.runInContext('QUOTE_DRAFTS_KEY', context), 'old draft');
+  storage.set(vm.runInContext('INVOICE_DRAFTS_KEY', context), 'old draft');
+  const click = (action) => listeners.click({ target: { closest: () => ({ dataset: { demoAction: action } }) } });
+  context.window.confirm = () => false;
+  click('reset');
+  assert.equal(vm.runInContext('state.invoices.length', context), 10);
+  context.window.confirm = () => true;
+  click('reset');
+  assert.equal(vm.runInContext('state.quotes.length + state.invoices.length + state.customers.length + state.leads.length + state.projects.length + state.settings.items.length', context), 0);
+  assert.equal(vm.runInContext('state.bookkeeping', context), null);
+  assert.equal(vm.runInContext('state.nextSequence', context), 1);
+  assert.equal(vm.runInContext('Object.keys(storedQuoteEdits).length + Object.keys(invoiceEditRecovery).length', context), 0);
+  assert.equal(storage.get('unrelated-workspace'), 'keep');
+  assert.equal(JSON.parse(storage.get('la-casa-isolated-bookkeeping-demo-v1')).quotes.length, 0);
+  vm.runInContext('window.installQuoteStudioWeb()', context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  click('samples');
+  assert.equal(vm.runInContext('state.invoices.length', context), 10);
+  assert.equal(vm.runInContext('state.settings.items.length', context), 16);
+  assert.equal(JSON.parse(storage.get('la-casa-isolated-bookkeeping-demo-v1')).invoices.length, 10);
+  context.window.sessionStorage.setItem = () => { throw new Error('storage failed'); };
+  click('reset');
+  assert.equal(vm.runInContext('state.invoices.length', context), 10);
+  assert.match(vm.runInContext('lastMessage', context), /not confirmed.*storage/i);
+  assert.equal(storage.get('unrelated-workspace'), 'keep');
+});
+
 test('bookkeeping calculates period activity, allocations, partial bills and historical balances', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -180,6 +295,7 @@ test('older backups hydrate without cashbook records and Accountant access stays
   assert.equal(result.canEdit, true);
   assert.equal(result.cannotViewInvoices, false);
   assert.match(result.dashboard, /previous accounting interface is no longer available/i);
+  assert.match(result.dashboard, /Collections &amp; spending/);
   assert.doesNotMatch(result.dashboard, /data-nav="accounting"/);
   assert.doesNotMatch(result.dashboard, /Quotations|Active leads|projects/i);
 });

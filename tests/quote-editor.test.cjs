@@ -120,6 +120,21 @@ test('quotation and invoice item editors group identity and pricing fields witho
   assert.match(result.invoice, /data-invoice-line-field="rate"[^>]*value="500"/);
 });
 
+test('quotation item name focus follows the visible field on desktop and mobile', () => {
+  const context = appContext();
+  vm.runInContext(`
+    let focused = '';
+    let nameVisible = true;
+    const nameInput = { getClientRects: () => nameVisible ? [{}] : [], focus: () => { focused = 'name'; } };
+    const searchInput = { focus: () => { focused = 'search'; } };
+    pageContent.querySelector = (selector) => selector.includes('data-quote-catalog-name') ? searchInput : nameInput;
+    focusQuoteLineName('item');
+  `, context);
+  assert.equal(vm.runInContext('focused', context), 'name');
+  vm.runInContext("nameVisible = false; focusQuoteLineName('item')", context);
+  assert.equal(vm.runInContext('focused', context), 'search');
+});
+
 test('selecting a quotation customer locks contact details without locking the project', () => {
   const context = editContext();
   vm.runInContext(`
@@ -698,6 +713,43 @@ test('sidebar can be expanded offline and remembers its state locally', () => {
   assert.match(vm.runInContext('lastMessage', context), /sidebar preference could not be saved/i);
 });
 
+test('mobile navigation can reopen after selecting a section', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const classes = new Set();
+    document.body.classList = { toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); } };
+    document.getElementById = () => ({ setAttribute() {} });
+    window.matchMedia = () => ({ matches: true });
+    currentView = 'dashboard';
+    sidebarCollapsed = true;
+    handleAction({ dataset: { action: 'toggle-sidebar' } });
+    const nav = { dataset: { nav: 'dashboard' } };
+    handlers.actionClick({ target: { closest: (selector) => selector === '[data-nav]' ? nav : null } });
+    handleAction({ dataset: { action: 'toggle-sidebar' } });
+  `, context);
+  assert.equal(vm.runInContext("classes.has('mobile-sidebar-open')", context), true);
+  assert.equal(vm.runInContext('sidebarCollapsed', context), false);
+});
+
+test('horizontally scrollable content remains keyboard focusable as its size changes', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const attributes = {};
+    const region = {
+      tagName: 'DIV', scrollWidth: 620, clientWidth: 300,
+      setAttribute: (name, value) => { attributes[name] = value; },
+      hasAttribute: (name) => Object.hasOwn(attributes, name),
+      removeAttribute: (name) => { delete attributes[name]; }
+    };
+    pageContent.querySelectorAll = () => [region];
+    updateHorizontalScrollRegions();
+  `, context);
+  assert.equal(vm.runInContext('attributes.tabindex', context), '0');
+  assert.equal(vm.runInContext('attributes.role', context), 'region');
+  vm.runInContext('region.clientWidth = 700; updateHorizontalScrollRegions()', context);
+  assert.equal(vm.runInContext('attributes.tabindex', context), undefined);
+});
+
 test('catalog picker sorts names alphabetically without changing the library', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -733,6 +785,57 @@ test('search matches name fragments in any order, ignoring accents and punctuati
   assert.deepEqual(result.accent, ['Café wall unit']);
   assert.deepEqual(result.unicode, ['किचन शेल्फ']);
   assert.equal(result.noResults, true);
+});
+
+test('typing or clearing a quotation item search updates the name and live preview', () => {
+  const context = editContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const line = {id:'item',type:'item',name:'',description:'',quantity:1,sft:1,pricingBasis:'sft',rates:{}};
+    quoteEdit.quote.items.push(line);
+    const name = {value:''};
+    const results = {hidden:true,querySelectorAll:()=>[],querySelector:()=>({hidden:true})};
+    const input = new HTMLInputElement();
+    Object.assign(input,{dataset:{catalogSearch:'item',quoteCatalogName:''},value:'Custom <desk>',
+      parentElement:{querySelector:()=>results},setAttribute(){},closest:()=>null});
+    pageContent.querySelector = (selector) => selector.includes('data-item-field="name"') ? name : null;
+    saveState = () => true;
+    let preview = '';
+    refreshQuoteEditor = (quote) => { preview = renderPaperRows(quote); };
+    handlers.input({target:input});
+    const filled = {name:line.name,other:name.value,preview};
+    input.value = '';
+    handlers.input({target:input});
+    return JSON.stringify({filled,cleared:line.name,clearPreview:preview,original:state.quotes[0].items.length});
+  })()`, context));
+  assert.equal(result.filled.name, 'Custom <desk>');
+  assert.equal(result.filled.other, 'Custom <desk>');
+  assert.match(result.filled.preview, /Custom &lt;desk&gt;/);
+  assert.equal(result.cleared, '');
+  assert.doesNotMatch(result.clearPreview, /Custom/);
+  assert.equal(result.original, 0);
+});
+
+test('quotation custom-name edits synchronize the search without changing invoice search', () => {
+  const context = editContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const line = {id:'item',type:'item',name:'Old',rates:{}};
+    quoteEdit.quote.items.push(line);
+    const search = {value:'Old'};
+    pageContent.querySelector = (selector) => selector.includes('data-quote-catalog-name') ? search : null;
+    refreshQuoteEditor = () => {};
+    saveState = () => true;
+    const name = new HTMLInputElement();
+    Object.assign(name,{dataset:{itemId:'item',itemField:'name'},value:'New',type:'text',closest:()=>null});
+    handlers.input({target:name});
+    const results = {hidden:true,querySelectorAll:()=>[],querySelector:()=>({hidden:true})};
+    const invoiceSearch = new HTMLInputElement();
+    Object.assign(invoiceSearch,{dataset:{catalogSearch:'item'},value:'Invoice search',
+      parentElement:{querySelector:()=>results},setAttribute(){},closest:()=>null});
+    currentView = 'invoice';
+    handlers.input({target:invoiceSearch});
+    return JSON.stringify({name:line.name,search:search.value});
+  })()`, context));
+  assert.deepEqual(result, {name:'New',search:'New'});
 });
 
 test('invoice catalog search supports arrow and Enter selection', () => {
