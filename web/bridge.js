@@ -85,16 +85,6 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       </form>
     </div></div>`;
 
-  const originalStatus = setDriveStatus;
-  setDriveStatus = (message, isError = false) => originalStatus(
-    message.replaceAll('Google Drive', 'cloud workspace').replaceAll('Drive', 'cloud workspace'),
-    isError
-  );
-  const originalToast = showToast;
-  showToast = (message, isError = false) => originalToast(
-    message.replaceAll('Google Drive', 'cloud workspace').replaceAll('Drive', 'cloud workspace'),
-    isError
-  );
   const originalBreadcrumb = breadcrumbMarkup;
   breadcrumbMarkup = (label) => originalBreadcrumb(label === 'Connect to Google Drive' ? 'Sign in' : label);
   const originalShowView = showView;

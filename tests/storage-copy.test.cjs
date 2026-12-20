@@ -93,6 +93,15 @@ test('demo save status and bookkeeping messages do not imply a cloud connection'
   assert.equal(elements.get('toast').textContent, 'Customer Google Drive Designs saved.');
 });
 
+test('cloud status and save messages use workspace wording without modifying user content', () => {
+  const {context,elements} = contextFor('web');
+  vm.runInContext("setDriveStatus('Google Drive connection timed out',true); showToast('Templates updated. Wait for Google Drive to finish saving.')",context);
+  assert.equal(elements.get('storageStatus').lastChild.textContent,'Cloud workspace connection timed out');
+  assert.equal(elements.get('toast').textContent,'Templates updated. Wait for the cloud workspace to finish saving.');
+  vm.runInContext("showToast('Customer Google Drive Designs saved.')",context);
+  assert.equal(elements.get('toast').textContent,'Customer Google Drive Designs saved.');
+});
+
 test('web build produces cloud and isolated demo shells without Drive claims', () => {
   const writes = new Map();
   const fakeFs = {

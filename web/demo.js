@@ -44,8 +44,15 @@ function makeDemoData() {
     base.settings.companyPhone = '2025550199';
     base.settings.companyAddress = 'Sample business address';
     base.settings.defaultTax = 18;
+    base.settings.expenseCategories.push(...[
+      ['sample-contractor', 'Sample contractor', 'vendor-expense'],
+      ['sample-rent', 'Sample office rent', 'office-expense'],
+      ['sample-payroll', 'Sample payroll', 'salary']
+    ].map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: new Date().toISOString() })));
     base.settings.quotationTemplate.customFields = [{ label: 'Design reference', value: 'SAMPLE-001' }];
     base.settings.invoiceTemplate.customFields = [{ label: 'Payment reference', value: 'SAMPLE-INV' }];
+    base.settings.quotationTemplate.updatedAt = new Date().toISOString();
+    base.settings.invoiceTemplate.updatedAt = new Date().toISOString();
     base.settings.watermarks = Object.fromEntries(WATERMARK_DOCUMENTS.map(([id]) => [
       id, { ...defaultWatermark(), mode: 'text', text: 'SAMPLE' }
     ]));
@@ -112,9 +119,6 @@ function makeDemoData() {
     }];
     const invoice = sample.invoices[0];
     const date = localDateString();
-    const opening = new Date();
-    opening.setDate(opening.getDate() - 90);
-    const openingDate = localDateString(opening);
     const later = (days) => {
       const value = new Date();
       value.setDate(value.getDate() + days);
@@ -132,18 +136,24 @@ function makeDemoData() {
     invoice.currentVersionId = invoice.versions[0].id;
     invoice.updatedAt = invoice.versions[0].recordedAt;
     sample.projects.forEach((project, index) => {
+      project.delivery = makeSampleProjectDelivery(sample.settings, project.estimatedCost, index);
+      project.status = projectOverallStage(project.delivery.phase);
       project.salesperson = 'Sample Salesperson';
       project.address = sample.customers.find((customer) => customer.name === project.clientName).address;
-      project.targetDate = later(30 + index);
+      project.targetDate = later(project.delivery.phase === 'completed' ? 0 : index === 2 ? -3 : 14 + index);
       project.tasks[0].dueDate = later(index);
+      if (project.delivery.phase === 'completed') project.tasks[0].done = true;
       project.tasks[0].remarks = 'Fictional site visit and measurements.';
       project.tasks.push({ id: makeId('sample-task'), title: 'Sample design approval',
-        dueDate: later(7 + index), done: false, remarks: 'Review the sample design with the customer.' });
+        dueDate: later(7 + index), done: project.delivery.phase === 'completed', remarks: 'Review the sample design with the customer.' });
       if (index < 5) {
         const linkedInvoice = sample.invoices.find((entry) =>
           entry.projectName === project.name && entry.clientName === project.clientName);
         if (!linkedInvoice) throw new Error('A sample project could not be matched to its invoice.');
         project.sourceInvoiceId = linkedInvoice.id;
+        project.estimatedCost = Math.round(invoicePaymentTotals(linkedInvoice).invoiceTotal * 0.65);
+        project.delivery = makeSampleProjectDelivery(sample.settings, project.estimatedCost, index);
+        project.status = projectOverallStage(project.delivery.phase);
         project.payments = [];
         project.amountPaid = 0;
       }
@@ -164,28 +174,7 @@ function makeDemoData() {
       });
     });
     sample.settings.currency = 'INR';
-    const create = (type, fields) => bookkeepingEntry(type, { date, ...fields });
-    const bill = create('bill', { party: 'Sample Vendor', description: 'Fictional cabinet materials', amountCents: 1500000 });
-    const allocations = sample.invoices.flatMap((entry) => entry.payments.map((payment) =>
-      create('allocation', { accountId: 'bank1', invoiceId: entry.id, paymentId: payment.id })));
-    sample.bookkeeping = normalizeBookkeeping({
-      version: 1, openingDate, currency: 'INR',
-      accounts: [
-        { id: 'bank1', name: 'Bank 1', openingCents: 10000000 },
-        { id: 'bank2', name: 'Bank 2', openingCents: 2000000 },
-        { id: 'cash', name: 'Cash', openingCents: 500000 }
-      ],
-      entries: [
-        ...allocations,
-        bill,
-        create('vendor-payment', { accountId: 'bank1', billId: bill.id, party: bill.party, description: 'Part payment for sample materials', amountCents: 1000000 }),
-        create('vendor-expense', { accountId: 'cash', party: 'Sample Supplier', description: 'Fictional supplies', amountCents: 100000 }),
-        create('salary', { accountId: 'bank1', party: 'Sample Employee', description: 'Fictional monthly salary', amountCents: 500000 }),
-        create('transfer', { accountId: 'bank1', toAccountId: 'cash', description: 'Fictional cash transfer', amountCents: 200000 }),
-        create('owner-in', { accountId: 'bank2', party: 'Sample Owner', description: 'Fictional owner contribution', amountCents: 1000000 }),
-        create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
-      ]
-    });
+    addSampleBookkeeping(sample);
     sample.activityLog = [
       { id: 'demo-invoice-activity', action: 'created', entityType: 'invoice', entityId: invoice.id, label: invoice.number },
       { id: 'demo-quote-activity', action: 'created', entityType: 'quote', entityId: approvedQuote.id, label: approvedQuote.number },
@@ -211,6 +200,8 @@ window.installQuoteStudioWeb = function installBookkeepingDemo() {
   driveHistoryReady = true;
   driveAccountEmail = 'demo@example.invalid';
   driveAccountName = 'Isolated demo';
+  const footer = document.querySelector('.sidebar-footer');
+  if (footer) footer.innerHTML = '<span class="eyebrow">ISOLATED DEMO</span><p>Fictional data stored only in this browser tab.</p>';
   roleForSettings = () => 'admin';
   scheduleDriveSave = () => {
     try {

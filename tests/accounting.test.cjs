@@ -74,6 +74,7 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
   };
   context.document.body = { prepend() {} };
   context.document.createElement = () => ({});
+  context.document.querySelector = () => null;
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
   const result = JSON.parse(vm.runInContext(`(() => {
     window.installQuoteStudioWeb();
@@ -142,6 +143,7 @@ test('demo reset and sample reload affect only demo storage and persist an empty
   };
   context.document.body = { prepend() {} };
   context.document.createElement = () => ({});
+  context.document.querySelector = () => null;
   context.document.addEventListener = (name, handler) => { listeners[name] = handler; };
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
   vm.runInContext(`
@@ -294,7 +296,8 @@ test('older backups hydrate without cashbook records and Accountant access stays
   assert.equal(result.canView, true);
   assert.equal(result.canEdit, true);
   assert.equal(result.cannotViewInvoices, false);
-  assert.match(result.dashboard, /previous accounting interface is no longer available/i);
+  assert.match(result.dashboard, /Bank &amp; cash balances/);
+  assert.match(result.dashboard, /Set up bookkeeping opening balances/);
   assert.match(result.dashboard, /Collections &amp; spending/);
   assert.doesNotMatch(result.dashboard, /data-nav="accounting"/);
   assert.doesNotMatch(result.dashboard, /Quotations|Active leads|projects/i);
@@ -725,9 +728,38 @@ test('sample replacement resets the ledger rather than retaining real financial 
     }], data.ledgerAccounts);
     data.ledgerVendors = normalizeLedgerVendors([{id:'v',name:'Vendor',phone:'',email:'',address:'',updatedAt:'2026-01-01T00:00:00.000Z'}]);
     const sample = makeSampleHistory(data);
-    return JSON.stringify([sample.ledgerEnabled, sample.ledgerAccounts.length, sample.ledgerJournals.length, sample.ledgerVendors.length]);
+    return JSON.stringify([sample.ledgerEnabled, sample.ledgerAccounts.length, sample.ledgerJournals.length,
+      sample.ledgerVendors.length, sample.ledgerVendors.some((vendor) => vendor.id === 'v')]);
   })()`, context));
-  assert.deepEqual(result, [false, 0, 0, 0]);
+  assert.deepEqual(result, [false, 0, 0, 2, false]);
+});
+
+test('both sample paths populate configured categories, project vendor dues and allocated balances', () => {
+  const context = appContext();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
+  const results = JSON.parse(vm.runInContext(`(() => {
+    const base = makeDefaultState();
+    base.settings.expenseCategories.push(...[
+      ['contractor','Contractor','vendor-expense'],['rent','Office rent','office-expense'],['payroll','Payroll','salary']
+    ].map(([id,name,type]) => ({id,name,type,active:true,updatedAt:new Date().toISOString()})));
+    return JSON.stringify([makeSampleHistory(base),makeDemoData()].map((sample) => {
+      const data = bookkeepingData(sample,{preset:'all',start:'',end:''},localDateString());
+      const expenses = sample.bookkeeping.entries.filter((entry) => ['vendor-expense','office-expense','salary'].includes(entry.type));
+      return {
+        categories:expenses.every((entry) => sample.settings.expenseCategories.some((category) =>
+          category.id === entry.expenseCategoryId && category.name === entry.expenseCategoryName && category.type === entry.type)),
+        custom:expenses.every((entry) => !defaultExpenseCategories().some((category) => category.id === entry.expenseCategoryId)),
+        vendorProjects:sample.bookkeeping.entries.filter((entry) => ['bill','vendor-payment','vendor-expense'].includes(entry.type))
+          .every((entry) => sample.projects.some((project) => project.id === entry.projectId && project.delivery.phase === 'P2')
+            && sample.ledgerVendors.some((vendor) => vendor.id === entry.vendorId)),
+        officeUnmapped:expenses.filter((entry) => entry.type === 'office-expense').every((entry) => !entry.projectId),
+        spending:data.spendingCents,pending:data.billRows[0].dueCents,unallocated:data.unallocated.length
+      };
+    }));
+  })()`, context));
+  for (const result of results) assert.deepEqual(result, {
+    categories:true,custom:true,vendorProjects:true,officeUnmapped:true,spending:1600000,pending:500000,unallocated:0
+  });
 });
 
 test('party picker includes customers and vendors for Accountant and escapes their details', () => {
@@ -842,11 +874,11 @@ test('line-level parties survive Drive merge without changing financial reports'
   assert.equal(result.cash, 100);
 });
 
-test('vendor saves and selected-party journals use verified Drive writes and reject stale contacts', async () => {
+test('vendor saves without ledger activation and selected-party journals use verified Drive writes and reject stale contacts', async () => {
   const context = appContext();
   vm.runInContext(`
     state = hydrateState(makeDefaultState());
-    state.ledgerEnabled = true;
+    state.ledgerEnabled = false;
     state.customers = [{id:'c',name:'Customer',phone:'123',email:'',address:'Home',googleLocation:'',createdAt:'',updatedAt:''}];
     driveAccountEmail = 'admin@example.test';
     driveHistoryReady = true;
@@ -866,6 +898,8 @@ test('vendor saves and selected-party journals use verified Drive writes and rej
   `, context);
   await vm.runInContext("saveLedgerVendor({values:{name:'Vendor',phone:'456',email:'v@example.test',address:'Office'}})", context);
   assert.equal(vm.runInContext('remoteData.ledgerVendors.length', context), 1);
+  assert.equal(vm.runInContext('remoteData.ledgerEnabled', context), false);
+  vm.runInContext('state.ledgerEnabled = remoteData.ledgerEnabled = true;', context);
   await vm.runInContext("addLedgerJournal(journalForm('vendor:' + state.ledgerVendors[0].id, 'customer:c'))", context);
   assert.equal(vm.runInContext('remoteData.ledgerJournals[0].lines[0].party.name', context), 'Vendor');
   assert.equal(vm.runInContext('remoteData.ledgerJournals[0].lines[1].party.name', context), 'Customer');
@@ -884,4 +918,230 @@ test('vendor saves and selected-party journals use verified Drive writes and rej
   await vm.runInContext("addLedgerJournal(journalForm('', 'customer:c'))", context);
   assert.match(vm.runInContext('lastMessage', context), /selected customer or vendor changed/);
   assert.equal(vm.runInContext('remoteData.ledgerJournals.length', context), 3);
+});
+
+test('vendor reports separate project dues, cumulative payments, period payments and paying accounts', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    const links={vendorId:'vendor',projectId:'project-a',projectName:'Project A'};
+    state.ledgerVendors=[{id:'vendor',name:'Vendor',phone:'',email:'',address:'',updatedAt:'2025-01-01T00:00:00.000Z'}];
+    state.bookkeeping.entries=state.bookkeeping.entries.map((entry)=>
+      ['bill','vendor-payment'].includes(entry.type)?{...entry,...links}:entry);
+    state.bookkeeping.entries.push(
+      makeEntry('vendor-payment','second',{...links,billId:'bill',party:'Vendor',accountId:'bank2',date:'2025-01-20',amountCents:500}),
+      makeEntry('vendor-payment','future',{...links,billId:'bill',party:'Vendor',accountId:'cash',date:'2025-02-02',amountCents:1000}),
+      makeEntry('vendor-expense','direct',{...links,projectId:'project-b',projectName:'Project B',party:'Vendor',accountId:'cash',date:'2025-01-21',amountCents:300}),
+      makeEntry('office-expense','office',{party:'Office expense',accountId:'cash',date:'2025-01-21',amountCents:400}),
+      makeEntry('vendor-expense','reversed',{...links,party:'Vendor',accountId:'cash',date:'2025-01-21',amountCents:990}),
+      makeEntry('void','reverse',{targetId:'reversed'}));
+    const selected={preset:'custom',start:'2025-01-15',end:'2025-01-31'};
+    const data=bookkeepingData(state,selected,selected.end);
+    const report=bookkeepingVendorReportData(data,selected,selected.end);
+    businessReportTab='vendors';
+    businessReportPeriod=selected;
+    const html=renderReports();
+    const merged=mergeBookkeeping(state.bookkeeping,JSON.parse(JSON.stringify(state.bookkeeping)));
+    return JSON.stringify({report,html,project:merged.entries.find((entry)=>entry.id==='second').projectName});
+  })()`, context));
+  assert.deepEqual(result.report.totals, { billed: 5300, paid: 2800, pending: 2500, periodPaid: 800 });
+  assert.deepEqual(result.report.groups.map((group) => [group.project, group.paid, group.pending]), [
+    ['Project A', 2500, 2500], ['Project B', 300, 0]
+  ]);
+  assert.deepEqual(result.report.accounts.map((group) => [group.accountId, group.paid]), [
+    ['bank1', 2000], ['bank2', 500], ['cash', 300]
+  ]);
+  assert.equal(result.project, 'Project A');
+  assert.match(result.html, /Total payment made/);
+  assert.match(result.html, /Total pending/);
+  assert.match(result.html, /Payments by account and project/);
+  assert.doesNotMatch(result.html, /Employee|NaN|Infinity/);
+});
+
+test('vendor expenses and bills require projects while office and salary expenses retain their categories', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    driveHistoryReady=true;
+    saveState=()=>true;
+    showView=()=>{};
+    let message='';
+    showToast=(text)=>{message=text;};
+    state.ledgerVendors=[{id:'vendor',name:'Vendor',phone:'',email:'',address:'',updatedAt:'2025-01-01T00:00:00.000Z'}];
+    const project=state.projects[0];
+    const form=(type,fields)=>({dataset:{bookkeepingForm:type},reportValidity:()=>true,
+      values:{date:'2025-01-20',accountId:'cash',amount:'1.25',...fields}});
+    const before=JSON.stringify(state.bookkeeping);
+    submitBookkeeping(form('expense',{expenseType:'vendor-expense',vendorId:'vendor'}));
+    const rejected=before===JSON.stringify(state.bookkeeping);
+    const error=message;
+    submitBookkeeping(form('expense',{expenseType:'office-expense',description:'Office maintenance'}));
+    submitBookkeeping(form('expense',{expenseType:'salary',party:'Employee'}));
+    submitBookkeeping(form('expense',{expenseType:'vendor-expense',vendorId:'vendor',projectId:project.id}));
+    saveVendorBill(form('bill',{vendorId:'vendor',projectId:project.id,amount:'10'}));
+    const bill=state.bookkeeping.entries.at(-1);
+    project.name='Renamed project';
+    submitBookkeeping(form('vendor-payment',{billId:bill.id,amount:'2'}));
+    const payment=state.bookkeeping.entries.at(-1);
+    const saved=state.bookkeeping.entries.slice(-5);
+    const snapshot=JSON.stringify(state.bookkeeping);
+    saveState=()=>false;
+    submitBookkeeping(form('expense',{expenseType:'office-expense'}));
+    bookkeepingTab='expenses';
+    return JSON.stringify({rejected,error,types:saved.map((entry)=>entry.type),
+      linked:saved.filter((entry)=>entry.vendorId).every((entry)=>entry.projectId===project.id),
+      originalName:payment.projectName===bill.projectName,rollback:snapshot===JSON.stringify(state.bookkeeping),
+      html:renderBookkeeping()});
+  })()`, context));
+  assert.equal(result.rejected, true);
+  assert.match(result.error, /Choose a project/);
+  assert.deepEqual(result.types, ['office-expense', 'salary', 'vendor-expense', 'bill', 'vendor-payment']);
+  assert.equal(result.linked, true);
+  assert.equal(result.originalName, true);
+  assert.equal(result.rollback, true);
+  assert.match(result.html, />Add expense<\/button>/);
+  assert.doesNotMatch(result.html, />Save entry<\/button>/);
+});
+
+test('dashboard reports recorded bank balances and accepted order values without adding linked invoices twice', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    hasPermission=()=>true;
+    const balances=renderDashboardBalances();
+    state.invoices[0].snapshot.companyDetails.currency='USD';
+    state.invoices[0].snapshot.items[0].rate=50;
+    state.invoices[0].snapshot.items[0].rates[state.invoices[0].snapshot.presentationPackageId]=50;
+    state.invoices[0].payments=[];
+    const project=(id,phase,budget)=>({id,name:id,status:projectOverallStage(phase),budget,estimatedCost:10,payments:[],
+      delivery:{...newProjectDelivery(state.settings,10),phase}});
+    state.projects=[project('bidding','P0',100),project('accepted','P1',200),project('complete','completed',300),
+      {...project('linked','P2',999),sourceInvoiceId:'invoice'}];
+    const visible=renderDashboardOrderBook();
+    hasPermission=(permission)=>permission!=='view.invoices';
+    const restricted=renderDashboardOrderBook();
+    return JSON.stringify({visible,restricted,balances});
+  })()`, context));
+  assert.match(result.visible, /₹500\.00/);
+  assert.match(result.visible, /\$50\.00/);
+  assert.doesNotMatch(result.visible, /₹600\.00|999\.00/);
+  assert.match(result.restricted, /1 projects excluded/);
+  assert.doesNotMatch(result.restricted, /\$50\.00/);
+  assert.match(result.balances, /Bank 1/);
+  assert.match(result.balances, /Cash/);
+  assert.match(result.balances, /unallocated invoice payments/);
+});
+
+test('expense category settings support adding, renaming and disabling with validation and rollback', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeDefaultState();
+    saveState=()=>true; showView=()=>{};
+    let message=''; showToast=(value)=>{message=value;};
+    const form=(values)=>({values,reportValidity:()=>true});
+    saveExpenseCategory(form({name:'Office rent',type:'office-expense',active:'on'}));
+    const category=state.settings.expenseCategories.find((entry)=>entry.name==='Office rent');
+    saveExpenseCategory(form({id:category.id,name:'Rent and utilities',type:'office-expense'}));
+    const disabled=state.settings.expenseCategories.find((entry)=>entry.id===category.id);
+    const before=JSON.stringify(state.settings);
+    saveExpenseCategory(form({name:'salary expense',type:'office-expense',active:'on'}));
+    const duplicate=message;
+    saveExpenseCategory(form({id:category.id,name:'Changed type',type:'salary',active:'on'}));
+    const immutable=message;
+    saveState=()=>false;
+    saveExpenseCategory(form({id:category.id,name:'Unsaved',type:'office-expense',active:'on'}));
+    const rollback=before===JSON.stringify(state.settings);
+    hasPermission=()=>false;
+    saveExpenseCategory(form({name:'Denied',type:'salary',active:'on'}));
+    const denied=message;
+    const backup=JSON.parse(JSON.stringify(state));
+    delete backup.settings.expenseCategories;
+    return JSON.stringify({disabled,duplicate,immutable,rollback,denied,
+      defaults:hydrateState(backup).settings.expenseCategories.length,html:renderExpenseCategorySettings()});
+  })()`, context));
+  assert.equal(result.disabled.name, 'Rent and utilities');
+  assert.equal(result.disabled.active, false);
+  assert.match(result.duplicate, /unique/);
+  assert.match(result.immutable, /type cannot be changed/);
+  assert.equal(result.rollback, true);
+  assert.match(result.denied, /Only an Admin/);
+  assert.equal(result.defaults, 3);
+  assert.match(result.html, /Rent and utilities \(disabled\)/);
+});
+
+test('configured expense categories drive financial behavior and preserve historical report labels', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    driveHistoryReady=true; saveState=()=>true; showView=()=>{};
+    let message=''; showToast=(value)=>{message=value;};
+    state.settings.expenseCategories=normalizeExpenseCategories([
+      ...defaultExpenseCategories().map((entry)=>({...entry,active:false})),
+      {id:'rent',name:'Office rent',type:'office-expense',active:true,updatedAt:'2025-01-01T00:00:00.000Z'},
+      {id:'contractor',name:'Contractor',type:'vendor-expense',active:true,updatedAt:'2025-01-01T00:00:00.000Z'}
+    ]);
+    const html=bookkeepingExpenseForm(state.bookkeeping);
+    const form=(category)=>({dataset:{bookkeepingForm:'expense'},reportValidity:()=>true,
+      values:{expenseType:category,date:'2025-01-20',amount:'12.50',accountId:'cash'}});
+    submitBookkeeping(form('rent'));
+    const saved=state.bookkeeping.entries.at(-1);
+    const snapshot=JSON.stringify(state.bookkeeping);
+    submitBookkeeping(form('contractor'));
+    const vendorRejected=snapshot===JSON.stringify(state.bookkeeping);
+    state.settings.expenseCategories.find((entry)=>entry.id==='rent').name='Renamed rent';
+    businessReportTab='spending'; businessReportPeriod=period;
+    const report=renderReports();
+    state.settings.expenseCategories.find((entry)=>entry.id==='rent').active=false;
+    submitBookkeeping(form('rent'));
+    const disabledRejected=snapshot===JSON.stringify(state.bookkeeping);
+    const merged=mergeBookkeeping(state.bookkeeping,JSON.parse(JSON.stringify(state.bookkeeping)));
+    return JSON.stringify({html,saved,vendorRejected,disabledRejected,message,report,
+      persisted:merged.entries.find((entry)=>entry.id===saved.id).expenseCategoryName});
+  })()`, context));
+  assert.match(result.html, /value="rent">Office rent/);
+  assert.doesNotMatch(result.html, /<option value="vendor-expense"/);
+  assert.match(result.html, /data-expense-fields="vendor-expense" hidden/);
+  assert.equal(result.saved.type, 'office-expense');
+  assert.equal(result.saved.expenseCategoryId, 'rent');
+  assert.equal(result.saved.expenseCategoryName, 'Office rent');
+  assert.equal(result.vendorRejected, true);
+  assert.equal(result.disabledRejected, true);
+  assert.match(result.message, /available expense category/);
+  assert.match(result.report, /Office rent<\/td><td>₹12\.50/);
+  assert.doesNotMatch(result.report, /Renamed rent<\/td>/);
+  assert.equal(result.persisted, 'Office rent');
+});
+
+test('expense category sync preserves independent additions and disabled categories against stale copies', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const first=makeDefaultState(),second=makeDefaultState();
+    first.settings.expenseCategories[0]={...first.settings.expenseCategories[0],active:false,updatedAt:'2025-01-02T00:00:00.000Z'};
+    first.settings.expenseCategories.push({id:'rent',name:'Rent',type:'office-expense',active:true,updatedAt:'2025-01-02T00:00:00.000Z'});
+    second.settings.expenseCategories.push({id:'utilities',name:'Utilities',type:'office-expense',active:true,updatedAt:'2025-01-03T00:00:00.000Z'});
+    second.settings.updatedAt='2025-01-04T00:00:00.000Z';
+    const merged=mergeDriveData(first,second);
+    const stale=makeDefaultState(); delete stale.settings.expenseCategories;
+    const again=mergeDriveData(merged,stale);
+    let conflict='';
+    const changed=JSON.parse(JSON.stringify(first.settings.expenseCategories));
+    changed[0].active=true;
+    try{mergeExpenseCategories(first.settings.expenseCategories,changed);}catch(error){conflict=error.message;}
+    return JSON.stringify({categories:again.settings.expenseCategories,conflict});
+  })()`, context));
+  assert.equal(result.categories.length, 5);
+  assert.equal(result.categories.find((entry) => entry.id === 'vendor-expense').active, false);
+  assert.match(result.conflict, /conflicting changes/);
 });

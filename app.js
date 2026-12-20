@@ -230,10 +230,23 @@ function normalizeDocumentTemplate(value) {
     throw new Error('Document template settings are invalid. Restore a valid workspace backup.');
   }
   return {
-    style: value.style, hiddenFields: [...value.hiddenFields],
+    style: value.style, hiddenFields: DOCUMENT_TEMPLATE_FIELDS.filter(([id]) => value.hiddenFields.includes(id)).map(([id]) => id),
     customFields: value.customFields.map((field) => ({ label: field.label, value: field.value })),
     updatedAt: value.updatedAt
   };
+}
+
+function mergeDocumentTemplate(local, remote) {
+  const first = normalizeDocumentTemplate(local);
+  const second = normalizeDocumentTemplate(remote);
+  if (first.updatedAt !== second.updatedAt) return first.updatedAt > second.updatedAt ? first : second;
+  if (JSON.stringify(first) === JSON.stringify(second)) return first;
+  if (!first.updatedAt) {
+    const placeholder = JSON.stringify(defaultDocumentTemplate());
+    if (JSON.stringify(first) === placeholder) return second;
+    if (JSON.stringify(second) === placeholder) return first;
+  }
+  throw new Error('Document templates have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
 }
 
 const LEGACY_HR_DEDUCTION_FIELDS = [['pf', 'PF'], ['esi', 'ESI'], ['professionalTax', 'Professional tax'], ['tds', 'TDS'], ['other', 'Other deductions']];
@@ -424,6 +437,7 @@ const ACTION_PERMISSIONS = {
   'create-project-from-lead': 'projects.edit',
   'create-project-from-invoice': 'projects.edit',
   'view-invoice-project': 'view.projects',
+  'project-phase-filter': 'view.projects',
   'edit-project': 'projects.edit',
   'delete-project': 'projects.edit',
   'add-project-cost': 'projects.edit',
@@ -482,6 +496,7 @@ function permissionForInput(target) {
   if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
   if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
   if (target.closest('#projectMilestoneSettingsForm')) return 'settings.edit';
+  if (target.closest('[data-expense-category-form]')) return 'settings.edit';
   if (target.closest('[data-invoice-payment-date-form]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
@@ -670,6 +685,10 @@ function mergeProjectDelivery(first, second, winner) {
   return normalizeProjectDelivery({ ...winner, deletedCostIds, costs: [...costs.values()] });
 }
 
+function projectWorkProgress(project) {
+  return project.delivery ? project.delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0) : null;
+}
+
 function projectDeliveryTotals(project, finance) {
   if (!project.delivery || !finance || !(project.estimatedCost > 0)) return null;
   const delivery = normalizeProjectDelivery(project.delivery);
@@ -677,7 +696,7 @@ function projectDeliveryTotals(project, finance) {
   const remainingCents = Math.round(delivery.remainingCost * 100);
   const forecastCents = actualCents + remainingCents;
   const fundingCents = Math.round(finance.received * 100) - forecastCents;
-  const progress = delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0);
+  const progress = projectWorkProgress({ delivery });
   const phaseIndex = delivery.phase === 'completed' ? 4 : Number(delivery.phase.slice(1));
   const targetPercent = delivery.milestones.slice(0, phaseIndex).reduce((total, entry) => total + entry.paymentPercent, 0);
   const targetCents = Math.round(finance.budget * targetPercent);
@@ -705,12 +724,16 @@ function projectPhaseOptions(delivery) {
   return [['P0', 'P0 - Bidding'], ...delivery.milestones.map((entry) => [entry.id, `${entry.id} - ${entry.name}`]), ['completed', 'Completed']];
 }
 
+function projectOverallStage(phase) {
+  return { P0: 'planning', P1: 'design', P2: 'materials', P3: 'installation', P4: 'installation', completed: 'completed' }[phase];
+}
+
 function projectStageGroups(projects) {
   return [
     ...[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} - ${entry.name}`])]
       .map(([id, label]) => [label, projects.filter((project) => project.delivery?.phase === id && project.status !== 'on_hold').length]),
     ...PROJECT_STAGES.map(([id, label]) => [label, projects.filter((project) => project.status === id
-      && (!project.delivery || ['completed', 'on_hold'].includes(id))).length])
+      && (!project.delivery || ['completed', 'on_hold'].includes(id))).length]).filter(([, count]) => count > 0)
   ];
 }
 
@@ -885,6 +908,44 @@ function bookkeepingAmount(value, allowZero = false) {
   return cents;
 }
 
+function defaultExpenseCategories() {
+  return [['vendor-expense', 'Vendor payment'], ['office-expense', 'Office expense'], ['salary', 'Salary expense']]
+    .map(([type, name]) => ({ id: type, name, type, active: true, updatedAt: '' }));
+}
+
+function normalizeExpenseCategories(value) {
+  if (value === undefined) return defaultExpenseCategories();
+  if (!Array.isArray(value)) throw new Error('Expense categories are invalid.');
+  const categories = value.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
+      || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
+      || !['vendor-expense', 'office-expense', 'salary'].includes(entry.type)
+      || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
+      || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
+      throw new Error('Enter a valid expense category name, type and availability.');
+    }
+    return { id: entry.id, name: entry.name.trim(), type: entry.type, active: entry.active, updatedAt: entry.updatedAt };
+  });
+  if (new Set(categories.map((entry) => entry.id)).size !== categories.length
+    || new Set(categories.map((entry) => entry.name.toLocaleLowerCase())).size !== categories.length) {
+    throw new Error('Expense category IDs and names must be unique.');
+  }
+  return categories;
+}
+
+function mergeExpenseCategories(local, remote) {
+  const categories = new Map();
+  for (const entry of [...normalizeExpenseCategories(remote), ...normalizeExpenseCategories(local)]) {
+    const previous = categories.get(entry.id);
+    if (previous && (previous.type !== entry.type
+      || (previous.updatedAt === entry.updatedAt && JSON.stringify(previous) !== JSON.stringify(entry)))) {
+      throw new Error('Expense categories have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
+    }
+    if (!previous || entry.updatedAt > previous.updatedAt) categories.set(entry.id, entry);
+  }
+  return normalizeExpenseCategories([...categories.values()]);
+}
+
 function normalizeBookkeeping(value) {
   if (value == null) return null;
   const invalid = () => { throw new Error('Bookkeeping data is invalid. Preserve the workspace backup before reconnecting.'); };
@@ -900,7 +961,7 @@ function normalizeBookkeeping(value) {
   if (new Set(accounts.map((account) => account.id)).size !== accounts.length
     || new Set(accounts.map((account) => account.name.trim().toLocaleLowerCase())).size !== accounts.length) invalid();
   const ids = new Set(accounts.map((account) => account.id));
-  const types = ['bill', 'vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation', 'void'];
+  const types = ['bill', 'vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation', 'void'];
   const entries = value.entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
       || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !entry.createdAt
@@ -910,18 +971,28 @@ function normalizeBookkeeping(value) {
       || typeof entry.party !== 'string' || entry.party.length > 160
       || typeof entry.description !== 'string' || entry.description.length > 500
       || !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 0 || entry.amountCents > ACCOUNTING_MAX_CENTS) invalid();
-    if (['vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation'].includes(entry.type)
+    if (['vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation'].includes(entry.type)
       && !ids.has(entry.accountId)) invalid();
     if (entry.type === 'transfer' && (!ids.has(entry.toAccountId) || entry.toAccountId === entry.accountId)) invalid();
-    if (['bill', 'vendor-payment', 'vendor-expense', 'salary', 'transfer', 'owner-in', 'owner-out'].includes(entry.type)
+    if (['bill', 'vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out'].includes(entry.type)
       && entry.amountCents <= 0) invalid();
     if (entry.type === 'vendor-payment' && !entry.billId) invalid();
     if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
     if (entry.type === 'void' && !entry.targetId) invalid();
+    const links = {};
+    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName']) {
+      if (entry[key] === undefined) continue;
+      const limit = { expenseCategoryId: 200, expenseCategoryName: 80 }[key] || 260;
+      if (typeof entry[key] !== 'string' || entry[key].length > limit) invalid();
+      links[key] = entry[key];
+    }
+    if (entry.type === 'office-expense' && entry.projectId) invalid();
+    if ((entry.expenseCategoryId !== undefined || entry.expenseCategoryName !== undefined) && (!entry.expenseCategoryId || !entry.expenseCategoryName
+      || !['vendor-expense', 'office-expense', 'salary'].includes(entry.type))) invalid();
     return { id: entry.id, type: entry.type, date: entry.date, createdAt: entry.createdAt,
       accountId: entry.accountId, toAccountId: entry.toAccountId, billId: entry.billId,
       invoiceId: entry.invoiceId, paymentId: entry.paymentId, targetId: entry.targetId,
-      party: entry.party, description: entry.description, amountCents: entry.amountCents };
+      party: entry.party, description: entry.description, amountCents: entry.amountCents, ...links };
   });
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length) invalid();
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
@@ -929,6 +1000,10 @@ function normalizeBookkeeping(value) {
   const activeAllocations = new Set();
   for (const entry of entries) {
     if (entry.type === 'vendor-payment' && byId.get(entry.billId)?.type !== 'bill') invalid();
+    if (entry.type === 'vendor-payment') {
+      const bill = byId.get(entry.billId);
+      if ((bill.vendorId && bill.vendorId !== entry.vendorId) || (bill.projectId && bill.projectId !== entry.projectId)) invalid();
+    }
     if (entry.type === 'vendor-payment' && (entry.date < byId.get(entry.billId).date || (voided.has(entry.billId) && !voided.has(entry.id)))) invalid();
     if (entry.type === 'void' && (!byId.has(entry.targetId) || byId.get(entry.targetId).type === 'void')) invalid();
     if (!['bill', 'allocation', 'void'].includes(entry.type) && entry.date < value.openingDate) invalid();
@@ -1008,7 +1083,7 @@ function bookkeepingData(data, period, through) {
   const bills = entries.filter((entry) => entry.type === 'bill' && entry.date <= through);
   for (const entry of entries) {
     if (entry.date > through || entry.date < book.openingDate) continue;
-    if (['vendor-payment', 'vendor-expense', 'salary', 'owner-out', 'transfer'].includes(entry.type)) change(entry.accountId, -entry.amountCents);
+    if (['vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'owner-out', 'transfer'].includes(entry.type)) change(entry.accountId, -entry.amountCents);
     if (entry.type === 'owner-in') change(entry.accountId, entry.amountCents);
     if (entry.type === 'transfer') change(entry.toAccountId, entry.amountCents);
   }
@@ -1025,7 +1100,7 @@ function bookkeepingData(data, period, through) {
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
     return total;
   };
-  const spending = periodEntries.filter((entry) => ['vendor-payment', 'vendor-expense', 'salary'].includes(entry.type));
+  const spending = periodEntries.filter((entry) => ['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(entry.type));
   const unallocated = receipts.filter((entry) => entry.date >= book.openingDate && !entry.accountId);
   if (![receivables, customerAdvances].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
   return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, billRows,
@@ -1469,17 +1544,13 @@ function mergeDriveData(local, remote) {
   settings.leadPipelineStages = mergeLeadPipelineStages(
     local.settings.leadPipelineStages, remote.settings.leadPipelineStages, settings.deletedLeadPipelineStageIds
   );
+  settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories);
   mergeSharedImage(settings, local.settings, remote.settings, 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'signature');
   for (const code of QUOTATION_QR_CODES) {
     mergeSharedImage(settings, local.settings, remote.settings, code.imageField, code.updatedField, `${code.label} QR code`);
   }
   for (const field of ['quotationTemplate', 'invoiceTemplate']) {
-    const first = normalizeDocumentTemplate(local.settings[field]);
-    const second = normalizeDocumentTemplate(remote.settings[field]);
-    if (first.updatedAt === second.updatedAt && JSON.stringify(first) !== JSON.stringify(second)) {
-      throw new Error('Document templates have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
-    }
-    settings[field] = first.updatedAt > second.updatedAt ? first : second;
+    settings[field] = mergeDocumentTemplate(local.settings[field], remote.settings[field]);
   }
   const localWatermarks = normalizeWatermarks(local.settings.watermarks);
   const remoteWatermarks = normalizeWatermarks(remote.settings.watermarks);
@@ -1618,7 +1689,7 @@ function mergeDriveData(local, remote) {
     for (const version of invoice.versions) {
       const saved = versions.get(version.id);
       if (saved && JSON.stringify(saved) !== JSON.stringify(version)) {
-        throw new Error(`Invoice ${invoice.number} has conflicting version history. Reconnect after resolving the Drive data conflict.`);
+        throw new Error(`Invoice ${invoice.number} has conflicting version history. ${storageCopy('Reconnect after resolving the Drive data conflict.', 'Reconnect after resolving the cloud workspace data conflict.', 'Resolve the demo data conflict before reloading.')}`);
       }
       versions.set(version.id, version);
     }
@@ -1767,6 +1838,7 @@ function makeDefaultState() {
       salesExecutives: [],
       leadPipelineStages: [],
       projectMilestones: defaultProjectMilestones(),
+      expenseCategories: defaultExpenseCategories(),
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
@@ -2373,6 +2445,7 @@ function hydrateState(value) {
       salesExecutives,
       leadPipelineStages,
       projectMilestones: normalizeProjectMilestones(value.settings.projectMilestones),
+      expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
         .filter((entry) => entry && typeof entry.email === 'string' && typeof entry.role === 'string')
@@ -2438,15 +2511,15 @@ function persistDesktopGoogleDriveClientId(clientId) {
 
 function showToast(message, isError = false) {
   window.clearTimeout(toastTimer);
-  const demoMessages = {
-    'Watermark updated. Wait for Google Drive to finish saving.': 'Watermark updated in this demo tab.',
-    'Templates updated. Wait for Google Drive to finish saving.': 'Templates updated in this demo tab.',
-    'Signature updated. Wait for Google Drive to finish saving.': 'Signature updated in this demo tab.',
-    'Signature removed. Wait for Google Drive to finish saving.': 'Signature removed in this demo tab.',
-    'Vendor saved and verified in Google Drive.': 'Vendor saved and verified in this demo tab.',
-    'Journal posted and verified in Google Drive.': 'Journal posted and verified in this demo tab.'
+  const storageMessages = {
+    'Watermark updated. Wait for Google Drive to finish saving.': storageCopy(message, 'Watermark updated. Wait for the cloud workspace to finish saving.', 'Watermark updated in this demo tab.'),
+    'Templates updated. Wait for Google Drive to finish saving.': storageCopy(message, 'Templates updated. Wait for the cloud workspace to finish saving.', 'Templates updated in this demo tab.'),
+    'Signature updated. Wait for Google Drive to finish saving.': storageCopy(message, 'Signature updated. Wait for the cloud workspace to finish saving.', 'Signature updated in this demo tab.'),
+    'Signature removed. Wait for Google Drive to finish saving.': storageCopy(message, 'Signature removed. Wait for the cloud workspace to finish saving.', 'Signature removed in this demo tab.'),
+    'Vendor saved and verified in Google Drive.': storageCopy(message, 'Vendor saved and verified in the cloud workspace.', 'Vendor saved and verified in this demo tab.'),
+    'Journal posted and verified in Google Drive.': storageCopy(message, 'Journal posted and verified in the cloud workspace.', 'Journal posted and verified in this demo tab.')
   };
-  toast.textContent = window.quoteStudioDemoEnabled && Object.prototype.hasOwnProperty.call(demoMessages, message) ? demoMessages[message] : message;
+  toast.textContent = Object.prototype.hasOwnProperty.call(storageMessages, message) ? storageMessages[message] : message;
   toast.classList.toggle('is-error', isError);
   toast.classList.add('is-visible');
   toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 3800);
@@ -2478,16 +2551,22 @@ function setSidebarCollapsed(collapsed, persist = true) {
 }
 
 function setDriveStatus(message, isError = false) {
-  const demoStatuses = {
-    'Saving to Google Drive…': 'Saving in this demo tab…',
-    'Saving ledger to Google Drive…': 'Saving ledger in this demo tab…',
-    'Saved in Google Drive': 'Saved in this demo tab',
-    'Deleting payment in Google Drive…': 'Deleting payment in this demo tab…',
-    'Deleting in Google Drive…': 'Deleting in this demo tab…',
-    'Reconnect and inspect Drive': 'Inspect the demo data in this tab',
-    'Drive save failed': 'Demo save failed'
+  const storageStatuses = {
+    'Saving to Google Drive…': storageCopy(message, 'Saving to the cloud workspace…', 'Saving in this demo tab…'),
+    'Saving ledger to Google Drive…': storageCopy(message, 'Saving ledger to the cloud workspace…', 'Saving ledger in this demo tab…'),
+    'Saved in Google Drive': storageCopy(message, 'Saved in the cloud workspace', 'Saved in this demo tab'),
+    'Deleting payment in Google Drive…': storageCopy(message, 'Deleting payment in the cloud workspace…', 'Deleting payment in this demo tab…'),
+    'Deleting in Google Drive…': storageCopy(message, 'Deleting in the cloud workspace…', 'Deleting in this demo tab…'),
+    'Replacing history in Google Drive…': storageCopy(message, 'Replacing cloud workspace history…', 'Replacing demo history…'),
+    'Clearing workspace history in Google Drive…': storageCopy(message, 'Clearing cloud workspace history…', 'Clearing demo history…'),
+    'Connecting to Google Drive…': storageCopy(message, 'Connecting to the cloud workspace…', 'Opening demo data…'),
+    'Reconnecting to Google Drive…': storageCopy(message, 'Reconnecting to the cloud workspace…', 'Reloading demo data…'),
+    'Google Drive required': storageCopy(message, 'Cloud workspace sign-in required', 'Demo storage unavailable'),
+    'Google Drive connection timed out': storageCopy(message, 'Cloud workspace connection timed out', 'Demo storage timed out'),
+    'Reconnect and inspect Drive': storageCopy(message, 'Reconnect and inspect the cloud workspace', 'Inspect the demo data in this tab'),
+    'Drive save failed': storageCopy(message, 'Cloud workspace save failed', 'Demo save failed')
   };
-  storageStatus.lastChild.textContent = window.quoteStudioDemoEnabled && Object.prototype.hasOwnProperty.call(demoStatuses, message) ? demoStatuses[message] : message;
+  storageStatus.lastChild.textContent = Object.prototype.hasOwnProperty.call(storageStatuses, message) ? storageStatuses[message] : message;
   storageStatus.classList.toggle('is-error', isError);
 }
 
@@ -2549,11 +2628,11 @@ function saveState({ syncDrive = true } = {}) {
     }
     try {
       appStorage.removeItem(STORAGE_KEY);
-      showToast(`History is saved in Google Drive, but app settings could not be saved locally. ${detail}`, true);
+      showToast(`${storageCopy('History is saved in Google Drive, but app settings could not be saved locally.', 'History is saved in the cloud workspace, but app settings could not be saved locally.', 'Demo settings could not be saved in this tab.')} ${detail}`, true);
     } catch (clearError) {
       const clearDetail = clearError instanceof Error ? clearError.message : 'Local data could not be cleared.';
       setDriveStatus('Could not clear local history', true);
-      showToast(`Google Drive has the history, but local history could not be cleared. Quote Studio remains locked until local storage is available. ${clearDetail}`, true);
+      showToast(`${storageCopy('Google Drive has the history, but local history could not be cleared.', 'The cloud workspace has the history, but local history could not be cleared.', 'Demo data could not be cleared in this tab.')} Quote Studio remains locked until local storage is available. ${clearDetail}`, true);
       return false;
     }
   }
@@ -2574,9 +2653,9 @@ function scheduleDriveSave() {
     driveSaveQueue = driveSaveQueue
       .then(() => persistDriveHistory())
       .catch((error) => {
-        const detail = error instanceof Error ? error.message : 'An unexpected error prevented the Drive save.';
+        const detail = error instanceof Error ? error.message : 'An unexpected error prevented the workspace save.';
         driveHistoryReady = false;
-        driveConnectionError = `Could not save history to Google Drive. Changes are only in this session until Drive is available again. ${detail}`;
+        driveConnectionError = `${storageCopy('Could not save history to Google Drive. Changes are only in this session until Drive is available again.', 'Could not save history to the cloud workspace. Changes are only in this session until the workspace is available again.', 'Could not save demo history. Keep this tab open to preserve unsaved changes.')} ${detail}`;
         setDriveStatus('Drive save failed', true);
         showView(currentView);
         showToast(driveConnectionError, true);
@@ -2591,13 +2670,13 @@ async function persistDriveHistory() {
     driveHistoryReady = false;
     setDriveStatus('Reconnect to save changes', true);
     showView(currentView);
-    showToast('Google Drive is unavailable or your session has expired. Reconnect to save these changes.', true);
+    showToast(storageCopy('Google Drive is unavailable or your session has expired. Reconnect to save these changes.', 'The cloud workspace is unavailable or your session has expired. Reconnect to save these changes.', 'Demo storage is unavailable. Keep this tab open to preserve unsaved changes.'), true);
     return;
   }
 
   const token = tokenExpired ? await getDriveAccessToken(false, false) : driveAccessToken;
-  if (!token) throw new Error('Saved Google Drive authorization is unavailable. Connect again to authorize your account.');
-  if (!driveHistoryReady || !navigator.onLine) throw new Error('Google Drive disconnected while renewing access. Reconnect to save your changes.');
+  if (!token) throw new Error(storageCopy('Saved Google Drive authorization is unavailable. Connect again to authorize your account.', 'Your cloud workspace session is unavailable. Sign in again.', 'Demo storage is unavailable.'));
+  if (!driveHistoryReady || !navigator.onLine) throw new Error(storageCopy('Google Drive disconnected while renewing access. Reconnect to save your changes.', 'The cloud workspace disconnected while renewing access. Reconnect to save your changes.', 'Demo storage became unavailable. Keep this tab open to preserve unsaved changes.'));
   const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
   const folder = await findOrCreateDriveFolder(token);
   const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
@@ -3364,7 +3443,6 @@ async function saveLedgerVendor(form) {
     updatedAt: new Date(Math.max(Date.now(), existing ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString()
   };
   await commitLedgerChange((data) => {
-    if (!data.ledgerEnabled) throw new Error('Activate the ledger first.');
     if (id && !data.ledgerVendors.some((entry) => entry.id === id)) throw new Error('This vendor could not be found.');
     data.ledgerVendors = normalizeLedgerVendors([...data.ledgerVendors.filter((entry) => entry.id !== vendor.id), vendor]);
   }, 'Vendor saved and verified in Google Drive.', 'settings.edit');
@@ -3441,6 +3519,62 @@ function ledgerVendorForm(vendor = {}) {
     <label class="field-group form-span-2"><span class="field-label">Address</span><input class="form-control" name="address" maxlength="260" value="${escapeHtml(vendor.address || '')}"></label>
     <button class="button button-secondary" type="submit">${vendor.id ? 'Save vendor' : 'Add vendor'}</button>
   </form>`;
+}
+
+function renderVendorSettings() {
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors</h2><p>Maintain vendors for project bills and payments. Financial ledger activation is not required. Changes do not rewrite recorded transactions.</p></div></div>
+    <div class="section-card-body">${ledgerVendorForm()}
+    <div class="settings-stack">${state.ledgerVendors.map((vendor) => `<details><summary>${escapeHtml([vendor.name, vendor.phone || vendor.email].filter(Boolean).join(' - '))}</summary>${ledgerVendorForm(vendor)}</details>`).join('') || '<p class="field-help">No vendors yet.</p>'}</div></div></section>`;
+}
+
+function expenseCategoryForm(entry = {}) {
+  const types = [['vendor-expense', 'Vendor payment - project required'], ['office-expense', 'Office expense - no project'], ['salary', 'Salary expense - employee required']];
+  return `<form data-expense-category-form class="form-grid form-grid-three">
+    <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
+    <label class="field-group"><span class="field-label">Category name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
+    <label class="field-group"><span class="field-label">Expense type</span>${entry.id
+      ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(types.find(([type]) => type === entry.type)[1])}">`
+      : `<select class="form-control" name="type">${types.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
+    <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new expenses</span></label>
+    <button class="button button-secondary" type="submit">${entry.id ? 'Save category' : 'Add category'}</button>
+  </form>`;
+}
+
+function renderExpenseCategorySettings() {
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Expense categories</h2><p>Use your own names, such as Office rent or Contractor. Choose whether each category is a vendor payment, office expense or salary. This determines the required details and cannot change after creation.</p></div></div>
+    <div class="section-card-body">${expenseCategoryForm()}<div class="settings-stack">
+    ${normalizeExpenseCategories(state.settings.expenseCategories).map((entry) => `<section><h3>${escapeHtml(entry.name)}${entry.active ? '' : ' (disabled)'}</h3>${expenseCategoryForm(entry)}</section>`).join('')}
+    </div><p class="field-help">Vendor types require a vendor and project; office types have no project; salary types require an employee. Disabling does not delete old expenses. Recorded expenses retain their category name at entry time.</p></div></section>`;
+}
+
+function saveExpenseCategory(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure expense categories.', true);
+  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing expense categories.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  let categories;
+  try {
+    const current = normalizeExpenseCategories(state.settings.expenseCategories);
+    const id = String(values.get('id') || '');
+    const existing = current.find((entry) => entry.id === id);
+    if (id && !existing) throw new Error('This expense category is unavailable. Reconnect and review Settings.');
+    const type = String(values.get('type') || '');
+    if (existing && existing.type !== type) throw new Error('An existing category type cannot be changed. Add a new category instead.');
+    const entry = { id: id || makeId('expense-category'), name: String(values.get('name') || '').trim(),
+      type, active: values.get('active') === 'on',
+      updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
+    categories = normalizeExpenseCategories([...current.filter((item) => item.id !== entry.id), entry]);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Expense categories could not be validated.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, expenseCategories: categories, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    return showToast('Expense category changes could not be saved.', true);
+  }
+  showView('settings', { syncDrive: false });
+  showToast('Expense categories saved. Existing expenses are unchanged.');
 }
 
 function ledgerLineMarkup(accounts) {
@@ -3635,8 +3769,29 @@ function bookkeepingEntry(type, values = {}) {
     id: makeId('book'), type, date: values.date || localDateString(), createdAt: new Date().toISOString(),
     accountId: values.accountId || '', toAccountId: values.toAccountId || '', billId: values.billId || '',
     invoiceId: values.invoiceId || '', paymentId: values.paymentId || '', targetId: values.targetId || '',
-    party: values.party || '', description: values.description || '', amountCents: values.amountCents || 0
+    party: values.party || '', description: values.description || '', amountCents: values.amountCents || 0,
+    ...(values.vendorId !== undefined ? { vendorId: values.vendorId } : {}),
+    ...(values.projectId !== undefined ? { projectId: values.projectId, projectName: values.projectName || '' } : {}),
+    ...(values.expenseCategoryId !== undefined ? { expenseCategoryId: values.expenseCategoryId, expenseCategoryName: values.expenseCategoryName } : {})
   };
+}
+
+function bookkeepingVendorProject(read, bill = null) {
+  const vendorId = bill?.vendorId || read('vendorId');
+  const projectId = bill?.projectId || read('projectId');
+  const vendor = state.ledgerVendors.find((entry) => entry.id === vendorId);
+  const project = state.projects.find((entry) => entry.id === projectId);
+  if (!vendor) throw new Error('Choose a vendor from Settings before recording a vendor bill or payment.');
+  if (!project && !bill?.projectId) throw new Error('Choose a project for this vendor bill or payment. Use Office expense for office costs.');
+  return { vendorId, projectId, projectName: bill?.projectName || project?.name || 'Removed project', party: bill?.vendorId ? bill.party : vendor.name };
+}
+
+function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
+  const selector = (name, label, items, selected) => `<label class="field-group"><span class="field-label">${label}</span>
+    ${selected ? `<input type="hidden" name="${name}" value="${escapeHtml(selected)}"><input class="form-control" readonly value="${escapeHtml(name === 'vendorId' ? bill.party : bill.projectName || 'Linked project')}">`
+      : `<select class="form-control" name="${name}" required ${disabled ? 'disabled' : ''}><option value="">Choose ${label.toLowerCase()}</option>${items.map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select>`}</label>`;
+  return selector('vendorId', 'Vendor', state.ledgerVendors, bill.vendorId)
+    + selector('projectId', 'Project', state.projects, bill.projectId);
 }
 
 function saveBookkeeping(next, message) {
@@ -3658,8 +3813,11 @@ function submitBookkeeping(form) {
   if (!form.reportValidity()) return;
   const values = new FormData(form);
   const read = (key) => String(values.get(key) || '').trim();
-  const type = form.dataset.bookkeepingForm;
   try {
+    const category = form.dataset.bookkeepingForm === 'expense'
+      ? normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === read('expenseType') && entry.active) : null;
+    if (form.dataset.bookkeepingForm === 'expense' && !category) throw new Error('Choose an available expense category from Settings.');
+    const type = category ? category.type : form.dataset.bookkeepingForm;
     if (type === 'setup') {
       if (state.bookkeeping) throw new Error('Bookkeeping is already set up.');
       const openingDate = read('openingDate');
@@ -3710,14 +3868,19 @@ function submitBookkeeping(form) {
         const paid = book.entries.filter((item) => item.type === 'vendor-payment' && item.billId === billId && !voided.has(item.id))
           .reduce((sum, item) => sum + item.amountCents, 0);
         if (!Number.isSafeInteger(paid) || amountCents > bill.amountCents - paid) throw new Error('The payment exceeds the unpaid bill amount.');
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, party: bill.party, description });
-      } else if (['vendor-expense', 'salary', 'owner-in', 'owner-out'].includes(type)) {
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, description, ...bookkeepingVendorProject(read, bill) });
+      } else if (type === 'vendor-expense') {
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, description, ...bookkeepingVendorProject(read) });
+      } else if (type === 'office-expense') {
+        entry = bookkeepingEntry(type, { date, amountCents, accountId, party: 'Office expense', description });
+      } else if (['salary', 'owner-in', 'owner-out'].includes(type)) {
         if (!party) throw new Error('Enter the vendor, employee or owner name.');
         entry = bookkeepingEntry(type, { date, amountCents, accountId, party, description });
       } else {
         throw new Error('This bookkeeping entry is not supported.');
       }
     }
+    if (category) entry = { ...entry, expenseCategoryId: category.id, expenseCategoryName: category.name };
     return saveBookkeeping({ ...book, entries: [...book.entries, ...replacedAllocations, entry] }, 'Entry recorded.');
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The bookkeeping entry could not be saved.', true);
@@ -3734,11 +3897,11 @@ function saveVendorBill(form) {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) throw new Error('Set up opening balances first.');
     const date = String(values.get('date') || '');
-    const party = String(values.get('party') || '').trim();
     const description = String(values.get('description') || '').trim();
     const amountCents = bookkeepingAmount(values.get('amount'));
-    if (!validAccountingDate(date) || !party || party.length > 160 || description.length > 500) throw new Error('Enter a valid bill date, vendor and description.');
-    const entry = bookkeepingEntry('bill', { date, party, description, amountCents });
+    if (!validAccountingDate(date) || description.length > 500) throw new Error('Enter a valid bill date and description.');
+    const links = bookkeepingVendorProject((key) => String(values.get(key) || '').trim());
+    const entry = bookkeepingEntry('bill', { date, description, amountCents, ...links });
     return saveBookkeeping({ ...book, entries: [...book.entries, entry] }, 'Vendor bill recorded.');
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The vendor bill could not be saved.', true);
@@ -3780,6 +3943,75 @@ function bookkeepingEntryForm(book, type, title, options = {}) {
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
+function bookkeepingExpenseForm(book) {
+  if (!hasPermission('accounting.edit')) return '';
+  const categories = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active);
+  if (!categories.length) return '<p class="report-notice">No expense categories are available. Ask an Admin to enable a category in Settings &gt; Expense categories.</p>';
+  const type = categories[0].type;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Add expense</h2><p>Vendor payments require a project. Office costs and salaries are reported separately.</p></div></div><div class="section-card-body">
+    <form data-bookkeeping-form="expense"><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Expense category</span><select class="form-control" name="expenseType" data-expense-category>
+        ${categories.map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+      ${bookkeepingFormFields(book)}
+      <div class="form-grid form-grid-three form-span-all" data-expense-fields="vendor-expense" ${type !== 'vendor-expense' ? 'hidden' : ''}>${bookkeepingVendorProjectFields({}, type !== 'vendor-expense')}</div>
+      <div class="form-span-all" data-expense-fields="salary" ${type !== 'salary' ? 'hidden' : ''}><label class="field-group"><span class="field-label">Employee</span><input class="form-control" name="party" maxlength="160" required ${type !== 'salary' ? 'disabled' : ''}></label></div>
+    </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add expense</button></div></form>
+    <p class="field-help">Pay existing vendor bills from Vendor bills to avoid recording the same expense twice.</p></div></section>`;
+}
+
+function bookkeepingExpenseCategory(entry) {
+  if (typeof entry === 'object' && entry.expenseCategoryName) return entry.expenseCategoryName;
+  const type = typeof entry === 'object' ? entry.type : entry;
+  return ({ 'vendor-payment': 'Vendor bill payment', 'vendor-expense': 'Vendor payment',
+    'office-expense': 'Office expense', salary: 'Salary expense' })[type] || type;
+}
+
+function bookkeepingVendorReportData(data, period, through) {
+  const groups = new Map();
+  const accounts = new Map();
+  const groupFor = (entry) => {
+    const key = JSON.stringify([entry.vendorId || `legacy:${entry.party}`, entry.projectId || '']);
+    if (!groups.has(key)) groups.set(key, {
+      vendor: state.ledgerVendors.find((vendor) => vendor.id === entry.vendorId)?.name || entry.party,
+      project: entry.projectName || 'Unassigned (legacy entry)', billed: 0, paid: 0, pending: 0, periodPaid: 0
+    });
+    return [key, groups.get(key)];
+  };
+  for (const bill of data.billRows) {
+    const [, group] = groupFor(bill);
+    group.billed += bill.amountCents;
+    group.pending += bill.dueCents;
+  }
+  const payments = data.entries.filter((entry) => ['vendor-payment', 'vendor-expense'].includes(entry.type) && entry.date <= through);
+  for (const entry of payments) {
+    const bill = entry.type === 'vendor-payment' ? data.billRows.find((item) => item.id === entry.billId) : null;
+    const [key, group] = groupFor({ ...bill, ...entry, vendorId: entry.vendorId || bill?.vendorId,
+      projectId: entry.projectId || bill?.projectId, projectName: entry.projectName || bill?.projectName });
+    group.paid += entry.amountCents;
+    if (entry.type === 'vendor-expense') group.billed += entry.amountCents;
+    const inPeriod = dateInReportPeriod(entry.date, period);
+    if (inPeriod) group.periodPaid += entry.amountCents;
+    const accountKey = JSON.stringify([key, entry.accountId]);
+    const account = accounts.get(accountKey) || { vendor: group.vendor, project: group.project,
+      accountId: entry.accountId, paid: 0, periodPaid: 0 };
+    account.paid += entry.amountCents;
+    if (inPeriod) account.periodPaid += entry.amountCents;
+    accounts.set(accountKey, account);
+  }
+  const totals = { billed: 0, paid: 0, pending: 0, periodPaid: 0 };
+  for (const group of groups.values()) {
+    for (const key of Object.keys(totals)) {
+      if (!Number.isSafeInteger(group[key])) throw new Error('Vendor report totals exceed supported precision.');
+      totals[key] += group[key];
+      if (!Number.isSafeInteger(totals[key])) throw new Error('Vendor report totals exceed supported precision.');
+    }
+  }
+  for (const account of accounts.values()) {
+    if (![account.paid, account.periodPaid].every(Number.isSafeInteger)) throw new Error('Vendor account totals exceed supported precision.');
+  }
+  return { groups: [...groups.values()], accounts: [...accounts.values()], totals };
+}
+
 function renderBookkeeping() {
   const book = normalizeBookkeeping(state.bookkeeping);
   const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record cash, bank movements, expenses and owner transactions.</p></div></div>`;
@@ -3806,7 +4038,7 @@ function renderBookkeeping() {
   ).join('')}</nav>`;
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) need an account. Account balances are incomplete until allocated in Collections.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
-  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
+  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}${['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(item.type) ? `<div class="field-help">${escapeHtml(bookkeepingExpenseCategory(item))}</div>` : ''}</td><td>${escapeHtml(item.description || item.type)}${['vendor-payment', 'vendor-expense'].includes(item.type) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
     ${hasPermission('accounting.edit') ? `<td><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button></td>` : ''}</tr>`).join('');
   const table = (items) => `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>${hasPermission('accounting.edit') ? '<th></th>' : ''}</tr></thead><tbody>${rows(items) || '<tr><td colspan="6">No entries yet.</td></tr>'}</tbody></table></div>`;
   let content = '';
@@ -3821,17 +4053,16 @@ function renderBookkeeping() {
         ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
       </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
   } else if (bookkeepingTab === 'expenses') {
-    content = `${bookkeepingEntryForm(book, 'vendor-expense', 'Pay a vendor without a bill', { partyLabel: 'Vendor' })}
-      ${bookkeepingEntryForm(book, 'salary', 'Pay salary', { partyLabel: 'Employee' })}
-      <section class="section-card"><div class="section-card-heading"><h2>Expenses</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['vendor-expense', 'vendor-payment', 'salary'].includes(entry.type)))}</div></section>`;
+    content = `${bookkeepingExpenseForm(book)}
+      <section class="section-card"><div class="section-card-heading"><h2>Expenses</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(entry.type)).sort((a, b) => b.date.localeCompare(a.date)))}</div></section>`;
   } else if (bookkeepingTab === 'vendors') {
     content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><h2>Add vendor bill</h2></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
-      <label class="field-group"><span class="field-label">Vendor</span><input class="form-control" name="party" maxlength="160" required></label>
+      ${bookkeepingVendorProjectFields()}
       <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
       <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label></div><p class="field-help">For bills dated before the opening date, enter only the amount still owed at opening.</p><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save bill</button></div></form></div></section>` : ''}
-      ${data.billRows.map((bill) => `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(bill.party)}</h2><p>${escapeHtml(bill.date)} · ${escapeHtml(bill.description || 'Vendor bill')} · Due ${money(bill.dueCents / 100, book.currency)}</p></div></div><div class="section-card-body">
-        ${bill.dueCents && hasPermission('accounting.edit') ? `<form data-bookkeeping-form="vendor-payment"><input type="hidden" name="billId" value="${escapeHtml(bill.id)}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book)}</div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Record payment</button></div></form>` : ''}
+      ${data.billRows.map((bill) => `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(bill.party)}</h2><p>${escapeHtml(bill.date)} · ${escapeHtml(bill.description || 'Vendor bill')} · Project: ${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')} · Paid ${money(bill.paidCents / 100, book.currency)} · Due ${money(bill.dueCents / 100, book.currency)}</p></div></div><div class="section-card-body">
+        ${bill.dueCents && hasPermission('accounting.edit') ? `<form data-bookkeeping-form="vendor-payment"><input type="hidden" name="billId" value="${escapeHtml(bill.id)}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book)}${bookkeepingVendorProjectFields(bill)}</div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Record payment</button></div></form>` : ''}
         ${hasPermission('accounting.edit') ? `<button class="button button-secondary" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button>` : ''}</div></section>`).join('') || '<p class="field-help">No vendor bills yet.</p>'}`;
   } else if (bookkeepingTab === 'owners') {
     content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
@@ -3858,9 +4089,9 @@ function renderBookkeepingReport(tab, period) {
     return total;
   };
   const format = (cents) => money(cents / 100, book.currency);
-  const itemRows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(names.get(item.accountId) || '—')}</td><td>${format(item.amountCents)}</td></tr>`).join('');
+  const itemRows = (items, expenses = false) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(names.get(item.accountId) || '—')}</td><td>${format(item.amountCents)}</td>${expenses ? `<td>${escapeHtml(bookkeepingExpenseCategory(item))}</td><td>${escapeHtml(item.projectName || (item.type === 'office-expense' ? 'Office' : item.type === 'salary' ? 'Payroll' : 'Unassigned (legacy entry)'))}</td>` : ''}</tr>`).join('');
   const table = (rows, headers = '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>') =>
-    `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || '<tr><td colspan="5">No entries for this period.</td></tr>'}</tbody></table></div>`;
+    `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${(headers.match(/<th>/g) || []).length}">No entries for this period.</td></tr>`}</tbody></table></div>`;
   const otherCurrencies = state.invoices.some((invoice) => invoice.snapshot.companyDetails.currency !== book.currency);
   const warnings = [
     ...(data.unallocated.length ? [`${data.unallocated.length} invoice payment(s) are unallocated; account balances are incomplete.`] : []),
@@ -3883,10 +4114,32 @@ function renderBookkeepingReport(tab, period) {
         `<tr><td>${escapeHtml(account.name)}</td><td>${format(data.balances.get(account.id))}</td></tr>`).join(''), '<th>Account</th><th>Balance</th>')}`;
     } else if (tab === 'spending') {
       title = 'Spending';
-      content = `<p>Vendor payments and salary paid in the selected period.</p>${table(itemRows(data.spending))}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+      const categoryGroups = new Map();
+      for (const entry of data.spending) {
+        const label = bookkeepingExpenseCategory(entry);
+        const total = (categoryGroups.get(label) || 0) + entry.amountCents;
+        if (!Number.isSafeInteger(total)) throw new Error('Expense category totals exceed supported precision.');
+        categoryGroups.set(label, total);
+      }
+      const categories = [...categoryGroups].map(([label, total]) =>
+        `<tr><td>${escapeHtml(label)}</td><td>${format(total)}</td></tr>`).join('');
+      content = `<p>Expenses paid in the selected period, separated by category, project and account.</p>${table(categories, '<th>Expense category</th><th>Total paid</th>')}
+        ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Category</th><th>Project</th>')}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+    } else if (tab === 'vendors') {
+      title = 'Vendor payments by project';
+      const report = bookkeepingVendorReportData(data, period, through);
+      const rows = report.groups.map((group) => `<tr><td>${escapeHtml(group.vendor)}</td><td>${escapeHtml(group.project)}</td><td>${format(group.billed)}</td><td>${format(group.paid)}</td><td>${format(group.pending)}</td><td>${format(group.periodPaid)}</td></tr>`).join('');
+      const accountRows = report.accounts.map((group) => `<tr><td>${escapeHtml(group.vendor)}</td><td>${escapeHtml(group.project)}</td><td>${escapeHtml(names.get(group.accountId) || 'Unassigned account')}</td><td>${format(group.paid)}</td><td>${format(group.periodPaid)}</td></tr>`).join('');
+      content = `<p>Paid and pending are cumulative through ${escapeHtml(through)}. Payments in period use the selected dates. Direct vendor expenses are paid in full and do not create pending bills. Office and salary expenses are excluded.</p>
+        <div class="stat-grid"><article class="stat-card"><div><div class="stat-label">Total payment made</div><div class="stat-value">${format(report.totals.paid)}</div></div></article>
+        <article class="stat-card"><div><div class="stat-label">Total pending</div><div class="stat-value">${format(report.totals.pending)}</div></div></article>
+        <article class="stat-card"><div><div class="stat-label">Payments in period</div><div class="stat-value">${format(report.totals.periodPaid)}</div></div></article></div>
+        ${table(rows, '<th>Vendor</th><th>Project</th><th>Bills / direct expenses</th><th>Paid to date</th><th>Pending</th><th>Paid in period</th>')}
+        <h3>Payments by account and project</h3>${table(accountRows, '<th>Vendor</th><th>Project</th><th>Account</th><th>Paid to date</th><th>Paid in period</th>')}
+        <p class="field-help">Unmapped historical entries remain Unassigned. For a legacy bill, pending remains on its original unassigned bill; newly mapped payments appear against their selected project. Corrections and reversals restate earlier reports.</p>`;
     } else if (tab === 'profit-loss') {
       title = 'Profit & loss (cash basis)';
-      content = `<p>Invoice payments received minus vendor and salary payments, including tax. Owner transactions and transfers are excluded. This is not a statutory or tax statement.</p>
+      content = `<p>Invoice payments received minus vendor payments, office expenses and salaries, including tax. Owner transactions and transfers are excluded. This is not a statutory or tax statement.</p>
         <p>Collections: <strong>${format(data.collectionsCents)}</strong></p><p>Spending: <strong>${format(data.spendingCents)}</strong></p>
         <p>Cash surplus / shortfall: <strong>${format(data.collectionsCents - data.spendingCents)}</strong></p>`;
     } else if (tab === 'owners') {
@@ -3923,11 +4176,11 @@ function renderReports() {
     ...(canInvoices && canCustomers ? [['customers', 'Customers']] : []),
     ...(canQuotes ? [['quotations', 'Quotations']] : []),
     ...(canProjects ? [['projects', 'Projects']] : []),
-    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['spending', 'Spending'],
+    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['vendors', 'Vendors'], ['spending', 'Spending'],
       ['profit-loss', 'Profit & loss'], ['owners', 'Owners'], ['balance-sheet', 'Balance sheet']] : [])
   ];
   if (!reportTabs.some(([id]) => id === businessReportTab)) businessReportTab = reportTabs[0]?.[0] || '';
-  const financialReport = ['collection', 'deposits', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
+  const financialReport = ['collection', 'deposits', 'vendors', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
   const invoices = canInvoices ? state.invoices.filter((invoice) => dateInReportPeriod(invoice.snapshot.issueDate, businessReportPeriod)) : [];
   const quotes = canQuotes ? state.quotes.filter((quote) => dateInReportPeriod(quote.issueDate, businessReportPeriod)) : [];
   const projects = canProjects ? state.projects.filter((project) => dateInReportPeriod(project.startDate, businessReportPeriod)) : [];
@@ -3983,6 +4236,69 @@ function renderReports() {
       ${canProjects && businessReportTab === 'projects' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project costs and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own ledger and may overlap invoice payments. Estimated costs are not actual expenses. Do not add project figures to invoice figures.</p></div></div>
         <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Budget</th><th>Estimated cost</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="7">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
     </div>`;
+}
+
+function makeSampleProjectDelivery(settings, estimatedCost, index) {
+  const delivery = newProjectDelivery(settings, estimatedCost);
+  delivery.phase = ['P0', 'P1', 'P2', 'P3', 'P4', 'P2', 'completed', 'P3', 'P1', 'P4'][index % 10];
+  const phase = delivery.phase === 'completed' ? 5 : Number(delivery.phase.slice(1));
+  delivery.milestones.forEach((entry, milestoneIndex) => {
+    entry.completion = milestoneIndex + 1 < phase ? 100 : milestoneIndex + 1 === phase ? 40 + index % 3 * 20 : 0;
+    entry.criterionMet = milestoneIndex + 1 < phase;
+  });
+  const progress = delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0);
+  const actual = Math.round(estimatedCost * progress) / 100;
+  if (actual > 0) delivery.costs.push({ id: makeId('sample-cost'), date: localDateString(),
+    description: 'Sample materials and labour incurred', amount: actual });
+  delivery.remainingCost = Math.round((estimatedCost - actual) * 100) / 100;
+  if (delivery.phase !== 'completed' && index % 4 === 2) delivery.remainingCost += Math.round(estimatedCost * 15) / 100;
+  return normalizeProjectDelivery(delivery);
+}
+
+function addSampleBookkeeping(sample) {
+  const date = localDateString();
+  const opening = new Date();
+  opening.setDate(opening.getDate() - 90);
+  const categories = normalizeExpenseCategories(sample.settings.expenseCategories);
+  const defaults = new Set(defaultExpenseCategories().map((entry) => entry.id));
+  const categoryFor = (type) => categories.find((entry) => entry.type === type && entry.active && !defaults.has(entry.id))
+    || categories.find((entry) => entry.type === type && entry.active) || categories.find((entry) => entry.type === type);
+  const create = (type, fields) => {
+    const category = categoryFor(type);
+    return bookkeepingEntry(type, { date, ...fields, ...(category ? { expenseCategoryId: category.id, expenseCategoryName: category.name } : {}) });
+  };
+  sample.ledgerVendors = normalizeLedgerVendors(['Sample Vendor', 'Sample Supplier'].map((name, index) => ({
+    id: `demo-vendor-${index}`, name, phone: '', email: '', address: 'Fictional vendor address', updatedAt: new Date().toISOString()
+  })));
+  const project = sample.projects.find((entry) => entry.delivery?.phase === 'P2');
+  if (!project) throw new Error('The sample vendor bill requires a procurement-stage project.');
+  const projectLink = { projectId: project.id, projectName: project.name };
+  const bill = create('bill', { vendorId: sample.ledgerVendors[0].id, ...projectLink, party: 'Sample Vendor',
+    description: 'Fictional cabinet materials', amountCents: 1500000 });
+  const allocations = sample.invoices.filter((invoice) => invoice.snapshot.companyDetails.currency === sample.settings.currency)
+    .flatMap((invoice) => invoice.payments.map((payment) => create('allocation', {
+      accountId: 'bank1', invoiceId: invoice.id, paymentId: payment.id
+    })));
+  sample.bookkeeping = normalizeBookkeeping({
+    version: 1, openingDate: localDateString(opening), currency: sample.settings.currency,
+    accounts: [
+      { id: 'bank1', name: 'Bank 1', openingCents: 10000000 },
+      { id: 'bank2', name: 'Bank 2', openingCents: 2000000 },
+      { id: 'cash', name: 'Cash', openingCents: 500000 }
+    ],
+    entries: [
+      ...allocations, bill,
+      create('vendor-payment', { vendorId: bill.vendorId, ...projectLink, accountId: 'bank1', billId: bill.id,
+        party: bill.party, description: 'Part payment for sample materials', amountCents: 1000000 }),
+      create('vendor-expense', { vendorId: sample.ledgerVendors[1].id, ...projectLink, accountId: 'cash',
+        party: 'Sample Supplier', description: 'Fictional supplies', amountCents: 50000 }),
+      create('office-expense', { accountId: 'cash', party: 'Office expense', description: 'Fictional office maintenance', amountCents: 50000 }),
+      create('salary', { accountId: 'bank1', party: 'Sample Employee', description: 'Fictional monthly salary', amountCents: 500000 }),
+      create('transfer', { accountId: 'bank1', toAccountId: 'cash', description: 'Fictional cash transfer', amountCents: 200000 }),
+      create('owner-in', { accountId: 'bank2', party: 'Sample Owner', description: 'Fictional owner contribution', amountCents: 1000000 }),
+      create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
+    ]
+  });
 }
 
 function makeSampleHistory(base) {
@@ -4053,20 +4369,25 @@ function makeSampleHistory(base) {
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
       source: 'Sample', googleLocation: customer.googleLocation, salesperson: '', status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
+    const estimatedCost = Math.round(total * 0.65);
+    const delivery = makeSampleProjectDelivery(base.settings, estimatedCost, index - 1);
     data.projects.push({ id: makeId('sample-project'), sourceLeadId: convertedLead ? leadId : '', name: quote.projectName, clientName: customer.name,
       phone: customer.phone, email: customer.email, googleLocation: customer.googleLocation, salesperson: '',
-      status: PROJECT_STAGES[(index - 1) % PROJECT_STAGES.length][0], startDate: quote.issueDate, targetDate: '', budget: total,
-      estimatedCost: Math.round(total * 0.65), amountPaid: payments.reduce((sum, payment) => sum + payment.amount, 0),
+      status: projectOverallStage(delivery.phase), delivery, startDate: quote.issueDate,
+      targetDate: delivery.phase === 'completed' ? localDateString() : dateDaysAgo(index === 3 ? 3 : -14 - index), budget: total,
+      estimatedCost, amountPaid: payments.reduce((sum, payment) => sum + payment.amount, 0),
       payments: payments.map((payment) => ({ ...payment, id: makeId('sample-project-payment') })), notes: 'Fictional sample project.',
-      tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
+      tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: delivery.phase === 'completed' || index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
     if (index <= 3) data.quotes.push({ ...quote, id: makeId('sample-quote'), number: `DEMO-PIPE-${suffix}`, status: index === 1 ? 'draft' : 'saved', items: quote.items.map((item) => ({ ...item, id: makeId('sample-line') })) });
   }
+  addSampleBookkeeping(data);
   return hydrateState(data);
 }
 
 function renderDashboard() {
   if (currentRole() === 'accountant') {
-    return `<div class="page-heading"><div><h1>Welcome</h1><p>The previous accounting interface is no longer available. Existing accounting records have been retained.</p></div></div>
+    return `<div class="page-heading"><div><p class="eyebrow">Money overview</p><h1>Dashboard</h1><p>Cash, bank balances, collections and expenses through today.</p></div></div>
+      <section class="dashboard-financial-grid" aria-label="Financial overview">${renderDashboardBalances()}</section>
       <section class="dashboard-chart-grid" aria-label="Bookkeeping overview">${renderDashboardBookkeeping()}</section>
       <button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
   }
@@ -4136,6 +4457,11 @@ function renderDashboard() {
       ${canCustomers ? `<div class="stat-card"><span class="stat-icon" aria-hidden="true">♙</span><div class="stat-copy"><div class="stat-label">Customers</div><div class="stat-value">${state.customers.length}</div><div class="stat-detail">in your workspace</div></div></div>` : ''}
       ${canCatalog ? `<div class="stat-card dashboard-stat-catalog"><span class="stat-icon green" aria-hidden="true">▦</span><div class="stat-copy"><div class="stat-label">Library items</div><div class="stat-value">${itemCount}</div><div class="stat-detail">${state.settings.packages.length} packages</div></div></div>` : ''}
     </div>
+
+    <section class="dashboard-financial-grid" aria-label="Financial overview">
+      ${hasPermission('view.accounting') ? renderDashboardBalances() : ''}
+      ${canProjects ? renderDashboardOrderBook() : ''}
+    </section>
 
     <section class="dashboard-chart-grid" aria-label="Module charts">
       ${canQuotes ? `<article class="dashboard-chart-card dashboard-chart-feature">
@@ -4293,11 +4619,45 @@ function renderDashboardBookkeeping() {
     ].filter(Boolean);
     return `<article class="dashboard-chart-card">${heading}
       ${renderDashboardColumns(values, (value) => money(value, data.book.currency))}
-      <details class="dashboard-explainer"><summary>About these figures</summary><p class="dashboard-chart-footnote">Invoice collections and vendor payments, expenses and salaries, including tax. Other currencies and independent project payments are excluded.</p></details>
+      <details class="dashboard-explainer"><summary>About these figures</summary><p class="dashboard-chart-footnote">Invoice collections and vendor payments, office expenses and salaries, including tax. Other currencies and independent project payments are excluded.</p></details>
       ${warnings.length ? `<p class="dashboard-chart-footnote" role="status">${escapeHtml(warnings.join(' '))}</p>` : ''}
     </article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading}<p class="dashboard-chart-empty" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p></article>`;
+  }
+}
+
+function renderDashboardBalances() {
+  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2><p>As of today, from bookkeeping opening balances and recorded movements</p></div></div>';
+  if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading}<p>Set up bookkeeping opening balances to see bank and cash balances.</p><button class="button button-secondary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></article>`;
+  try {
+    const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+    const total = [...data.balances.values()].reduce((sum, cents) => sum + cents, 0);
+    if (!Number.isSafeInteger(total)) throw new Error('Cash and bank totals exceed supported precision.');
+    const format = (cents) => money(cents / 100, data.book.currency);
+    return `<article class="dashboard-chart-card">${heading}<div class="financial-total">${format(total)}<span>Total bank and cash</span></div>
+      <dl class="financial-summary-values">${data.book.accounts.map((account) => `<div><dt>${escapeHtml(account.name)}</dt><dd>${format(data.balances.get(account.id))}</dd></div>`).join('')}</dl>
+      ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}
+      ${[...data.balances.values()].some((balance) => balance < 0) ? '<p class="report-notice" role="status">A recorded account balance is negative. Review opening balances and movements.</p>' : ''}
+      <p class="dashboard-chart-footnote">Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p></article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Account balances could not be calculated.')}</p></article>`;
+  }
+}
+
+function renderDashboardOrderBook() {
+  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2><p>Accepted project contracts, including completed orders; P0 bidding is excluded</p></div></div>';
+  try {
+    const accepted = state.projects.filter((project) => project.delivery ? project.delivery.phase !== 'P0' : project.status !== 'planning');
+    const { groups, unavailable } = projectFinancialGroups(accepted);
+    return `<article class="dashboard-chart-card">${heading}${[...groups].map(([currency, group]) => {
+      if (!Number.isSafeInteger(group.budget)) throw new Error('Order book value exceeds supported precision.');
+      return `<div class="financial-total">${money(group.budget / 100, currency)}<span>${group.count} accepted orders / ${escapeHtml(currency)}</span></div>`;
+    }).join('') || '<p class="dashboard-chart-empty">No available accepted order values.</p>'}
+      ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}
+      <p class="dashboard-chart-footnote">Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately; this is contract value, not cash or remaining work.</p></article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
   }
 }
 
@@ -5502,6 +5862,141 @@ function renderProjectDeliveryEditor(project) {
   </section>`;
 }
 
+function projectOverviewData(projects) {
+  const today = localDateString();
+  return projects.map((project) => {
+    const finance = projectFinancials(project);
+    const totals = projectDeliveryTotals(project, finance);
+    const completed = project.delivery ? project.delivery.phase === 'completed' : project.status === 'completed';
+    const overdue = !completed && validAccountingDate(project.targetDate) && project.targetDate < today;
+    const overdueTasks = (project.tasks || []).filter((task) => !task.done && validAccountingDate(task.dueDate) && task.dueDate < today).length;
+    const alerts = [];
+    if (!project.delivery || !(project.estimatedCost > 0)) alerts.push('Milestone / cost setup required');
+    if (!finance) alerts.push('Linked invoice financials unavailable');
+    if (overdue) alerts.push('Target date overdue');
+    if (overdueTasks) alerts.push(`${overdueTasks} overdue task${overdueTasks === 1 ? '' : 's'}`);
+    if (project.status === 'on_hold') alerts.push('Project on hold');
+    if (totals?.stageDue > 0) alerts.push('Phase payment outstanding');
+    if (totals?.funding < 0 && project.delivery.phase !== 'P0') alerts.push('Funding shortfall');
+    if (totals?.costVariance < 0) alerts.push('Forecast exceeds estimate');
+    const phaseIndex = project.delivery && Number(project.delivery.phase.slice(1));
+    const milestone = phaseIndex >= 1 && phaseIndex <= 4 ? project.delivery.milestones[phaseIndex - 1] : null;
+    const nextStep = !project.delivery ? 'Set up delivery milestones' : completed ? 'Work signed off'
+      : project.delivery.phase === 'P0' ? 'Accept the order and start P1'
+        : milestone?.criterionMet ? 'Exit criterion confirmed - ready to advance' : milestone?.criterion || 'Review delivery phase';
+    return { project, finance, totals, completed, overdue, overdueTasks, alerts, nextStep };
+  });
+}
+
+function renderProjectOverview(projects) {
+  const entries = projectOverviewData(projects);
+  const configured = entries.filter((entry) => entry.project.delivery);
+  const averageWork = configured.length ? configured.reduce((total, entry) => total + projectWorkProgress(entry.project), 0) / configured.length : null;
+  const attention = entries.filter((entry) => entry.alerts.length);
+  const currencies = new Map();
+  for (const { finance, totals } of entries) {
+    if (!finance) continue;
+    const group = currencies.get(finance.currency) || { count: 0, configured: 0, contract: 0, received: 0, againstContract: 0,
+      due: 0, actual: 0, remaining: 0, forecast: 0, gap: 0, stageDue: 0 };
+    group.count++;
+    group.contract += Math.round(finance.budget * 100);
+    group.received += Math.round(finance.received * 100);
+    group.againstContract += Math.min(Math.round(finance.received * 100), Math.round(finance.budget * 100));
+    group.due += Math.round(finance.due * 100);
+    if (totals) {
+      group.configured++;
+      group.actual += Math.round(totals.actualCost * 100);
+      group.remaining += Math.round(totals.remainingCost * 100);
+      group.forecast += Math.round(totals.forecastCost * 100);
+      group.gap += Math.round(Math.max(0, -totals.funding) * 100);
+      group.stageDue += Math.round(totals.stageDue * 100);
+    }
+    if (Object.values(group).some((value) => !Number.isSafeInteger(value))) throw new Error('Project overview totals exceed supported precision.');
+    currencies.set(finance.currency, group);
+  }
+  const phases = [['P0', 'Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, entry.name]), ['completed', 'Completed']];
+  const legacyStages = PROJECT_STAGES.filter(([id]) => !['completed', 'on_hold'].includes(id)
+    && state.projects.some((project) => !project.delivery && project.status === id));
+  const stages = [...phases, ...legacyStages.map(([id, label]) => [id, `Legacy ${label}`]), ['on_hold', 'On hold']];
+  const metrics = [
+    ['Projects shown', entries.length, `${entries.filter((entry) => entry.completed).length} completed`, 'neutral'],
+    ['In delivery', entries.filter((entry) => !entry.completed && entry.project.status !== 'on_hold'
+      && (entry.project.delivery ? entry.project.delivery.phase !== 'P0' : entry.project.status !== 'planning')).length, 'P1-P4 and legacy work', 'blue'],
+    ['Needs attention', attention.length, 'Payment, funding, deadlines or setup', attention.length ? 'red' : 'green'],
+    ['Overdue targets', entries.filter((entry) => entry.overdue).length, `${entries.reduce((total, entry) => total + entry.overdueTasks, 0)} overdue tasks`, 'amber'],
+    ['Avg weighted work', averageWork === null ? '--' : `${averageWork.toFixed(1)}%`, `${configured.length} milestone-configured projects`, 'green'],
+    ['Setup required', entries.filter((entry) => !entry.project.delivery || !(entry.project.estimatedCost > 0)).length, 'Legacy projects are preserved', 'neutral']
+  ];
+  return `<div class="project-kpis">${metrics.map(([label, value, detail, tone]) => `<article class="project-kpi project-tone-${tone}"><span>${label}</span><strong>${value}</strong><small>${detail}</small></article>`).join('')}</div>
+    <section class="project-phase-board" aria-label="Delivery pipeline"><div class="project-board-heading"><div><h2>Delivery pipeline</h2><p>Select a phase to focus the whole page.</p></div><span>${projects.length} shown / ${state.projects.length} total</span></div>
+      <div class="project-phase-lanes">${stages.map(([id, name], index) => {
+        const count = projects.filter((project) => id === 'on_hold' ? project.status === id
+          : project.status !== 'on_hold' && (project.delivery ? project.delivery.phase === id : project.status === id)).length;
+        return `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${id}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(id.startsWith('P') ? id : name)}</span><strong>${count}</strong><small>${escapeHtml(id.startsWith('P') ? name : '')}</small></button>`;
+      }).join('')}</div></section>
+    <div class="project-insight-grid">${[...currencies].map(([currency, group]) => {
+      const collection = group.contract > 0 ? group.againstContract / group.contract * 100 : null;
+      const format = (cents) => money(cents / 100, currency);
+      const scale = Math.max(group.received, group.forecast, 1);
+      return `<section class="project-finance-board"><div class="project-board-heading"><div><h2>Cash &amp; delivery runway</h2><p>${escapeHtml(currency)} - ${group.count} projects; costs for ${group.configured} configured</p></div></div>
+        <div class="project-cash-top"><div class="project-collection-ring" style="--collection:${collection || 0}%" role="img" aria-label="${collection === null ? 'Collection percentage unavailable: no contract value' : `${collection.toFixed(1)}% of contract value collected`}"><strong>${collection === null ? '--' : `${collection.toFixed(0)}%`}</strong><span>collected</span></div>
+          <dl class="project-cash-values"><div><dt>Contract value</dt><dd>${format(group.contract)}</dd></div><div><dt>Received</dt><dd>${format(group.received)}</dd></div><div><dt>Customer balance due</dt><dd>${format(group.due)}</dd></div><div><dt>Phase payments due</dt><dd>${format(group.stageDue)}</dd></div></dl></div>
+        <div class="project-runway-bars" role="img" aria-label="Receipts ${format(group.received)}; actual costs ${format(group.actual)}; remaining forecast ${format(group.remaining)}">
+          <div><span>Received</span><div class="project-runway-track"><i class="project-bar-received" style="width:${group.received / scale * 100}%"></i></div><strong>${format(group.received)}</strong></div>
+          <div><span>Cost forecast</span><div class="project-runway-track"><i class="project-bar-actual" style="width:${group.actual / scale * 100}%"></i><i class="project-bar-remaining" style="width:${group.remaining / scale * 100}%"></i></div><strong>${format(group.forecast)}</strong></div>
+        </div><p class="project-chart-key"><span>Actual ${format(group.actual)}</span><span>Remaining ${format(group.remaining)}</span></p>
+        <div class="project-funding-callout"><span>Total project funding shortfalls</span><strong>${format(group.gap)}</strong></div>
+        <p class="project-insight-note">Shortfalls are summed per project, not offset by another project's surplus. This is not a bank balance.</p>
+      </section>`;
+    }).join('')}
+    <section class="project-attention-board"><div class="project-board-heading"><div><h2>Manager's attention queue</h2><p>${attention.length} projects need review. All risks remain visible on the cards below.</p></div></div>
+      ${attention.length ? `<ul>${[...attention].sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.alerts.length - a.alerts.length).slice(0, 5).map(({ project, alerts }) =>
+        `<li><button type="button" class="table-action" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">${escapeHtml(project.name)}</button><span>${alerts.map(escapeHtml).join(' / ')}</span></li>`).join('')}</ul>` : '<p class="project-clear-state">No outstanding risks in the shown projects.</p>'}
+      ${entries.some((entry) => !entry.finance) ? `<p class="report-notice">${entries.filter((entry) => !entry.finance).length} projects excluded from financial charts because linked invoice financials are unavailable.</p>` : ''}
+      ${entries.some((entry) => entry.finance && !entry.totals) ? '<p class="project-insight-note">Missing milestone/cost setup is excluded from work, cost and funding figures, not treated as zero.</p>' : ''}
+    </section></div>`;
+}
+
+function renderProjectCard({ project, finance, totals, alerts, nextStep, overdue }) {
+  const phase = project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1]
+    : PROJECT_STAGES.find(([id]) => id === project.status)?.[1] || 'Setup required';
+  const taskCount = project.tasks?.length || 0;
+  const work = projectWorkProgress(project);
+  const doneTasks = (project.tasks || []).filter((task) => task.done).length;
+  const format = (value) => money(value, finance.currency);
+  const mapUrl = googleMapsUrl(project.googleLocation);
+  const facts = finance ? [
+    ['Contract', format(finance.budget)], ['Received', format(finance.received)], ['Customer due', format(finance.due)],
+    ['Actual costs', totals ? format(totals.actualCost) : '--'], ['Remaining cost', totals ? format(totals.remainingCost) : '--'],
+    ['Phase payment due', totals ? format(totals.stageDue) : '--']
+  ] : [];
+  return `<article class="project-command-card${overdue ? ' project-card-overdue' : ''}">
+    <header><div><h3>${escapeHtml(project.name)}</h3><p>${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}</p>
+      <span class="project-phase-badge">${escapeHtml(phase)}</span>${project.status === 'on_hold' ? '<span class="project-risk-badge">On hold</span>' : ''}</div>
+      <div class="project-work-ring" style="--work:${work || 0}%" role="img" aria-label="${work !== null ? `${work.toFixed(1)}% weighted work complete` : 'Weighted work unavailable'}"><strong>${work !== null ? `${work.toFixed(0)}%` : '--'}</strong><span>work</span></div>
+    </header>
+    ${project.delivery ? `<div class="project-milestone-strip" aria-label="Milestone work completion">${project.delivery.milestones.map((entry) =>
+      `<div title="${escapeHtml(`${entry.id} ${entry.name}: ${entry.completion}% complete, work weight ${entry.workWeight}%`)}"><span>${entry.id}<b>${entry.completion}%</b></span><div class="project-milestone-track"><i style="width:${entry.completion}%"></i></div></div>`).join('')}</div>` : '<p class="report-notice">Milestone / cost setup required. Existing records are unchanged.</p>'}
+    ${finance ? `<dl class="project-card-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
+      ${totals ? `<div class="project-card-funding ${totals.funding < 0 ? 'is-shortfall' : 'is-surplus'}"><span>${totals.funding < 0 ? 'Funding shortfall to finish' : 'Funding surplus to finish'}</span><strong>${format(Math.abs(totals.funding))}</strong></div>
+        <p class="project-card-estimate">Estimate ${format(project.estimatedCost)} / Forecast ${format(totals.forecastCost)} / Work value ${format(totals.workValue)}${totals.costVariance < 0 ? ` / Cost overrun ${format(-totals.costVariance)}` : ''}</p>` : ''}
+      ${finance.credit > 0 ? `<p class="project-card-estimate">Customer credit: ${format(finance.credit)}</p>` : ''}
+      ${finance.invoice ? `<p class="project-card-estimate">Invoice ${escapeHtml(finance.invoice.number)}</p>` : ''}
+    ` : `<p class="report-notice">Linked invoice financials unavailable. ${escapeHtml(projectFinancialIssue(project))}</p>`}
+    <div class="project-card-next"><span>Next delivery action</span><p>${escapeHtml(nextStep)}</p></div>
+    ${alerts.length ? `<div class="project-card-alerts">${alerts.map((label) => `<span class="project-risk-badge">${escapeHtml(label)}</span>`).join('')}</div>` : ''}
+    <div class="project-card-meta"><span class="${overdue ? 'is-overdue' : ''}">Target ${project.targetDate ? formatDate(project.targetDate) : 'not set'}</span><span>${doneTasks}/${taskCount} tasks done</span><span>Manager: ${escapeHtml(project.salesperson || 'Unassigned')}</span></div>
+    ${project.address || project.notes ? `<details class="project-card-notes"><summary>Site &amp; project notes</summary><p>${escapeHtml(project.address || 'No address recorded')}</p><p>${escapeHtml(project.notes || 'No notes recorded')}</p></details>` : ''}
+    <footer class="table-actions">
+      <button class="button button-secondary button-small" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit project</button>
+      ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
+      ${!editingProjectId && finance?.invoice && hasPermission('view.invoiceDetails') ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(finance.invoice.id)}">Open invoice</button>` : ''}
+      ${mapUrl ? `<a class="table-action" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : ''}
+      <button class="table-action table-action-danger" type="button" data-action="delete-project" data-project-id="${escapeHtml(project.id)}" aria-label="Delete project ${escapeHtml(project.name)}">Remove</button>
+    </footer>
+  </article>`;
+}
+
 function renderProjects() {
   const editingProject = state.projects.find((project) => project.id === editingProjectId);
   const sourceLead = state.leads.find((lead) => lead.id === projectDraftLeadId);
@@ -5518,7 +6013,6 @@ function renderProjects() {
     googleLocation: invoiceCustomer?.googleLocation || ''
   } : {};
   const matches = filterProjects();
-  const projectStages = projectStageGroups(state.projects);
   const projectField = (projectKey, leadKey = projectKey) =>
     editingProject ? editingProject[projectKey] ?? '' : sourceInvoice ? invoiceFields[projectKey] || '' : sourceLead?.[leadKey] || '';
   const assignedSalesperson = projectField('salesperson');
@@ -5531,8 +6025,9 @@ function renderProjects() {
       `<option value="${escapeHtml(name)}" ${assignedSalesperson === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
     )
   ].join('');
-  const filterOptions = `<option value="">All stages</option>${[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} phase`])].map(([value, label]) =>
-    `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}${PROJECT_STAGES.map(([value, label]) =>
+  const filterOptions = `<option value="">All phases</option>${[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} - ${entry.name}`])].map(([value, label]) =>
+    `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}${PROJECT_STAGES.filter(([id]) => ['completed', 'on_hold'].includes(id)
+      || state.projects.some((project) => !project.delivery && project.status === id)).map(([value, label]) =>
     `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${label}</option>`
   ).join('')}`;
   const tasks = projectDraftTasks;
@@ -5540,12 +6035,19 @@ function renderProjects() {
   const invoiceProjectConflicts = hasPermission('view.invoiceDetails') ? findInvoiceProjectIdConflicts(state) : [];
 
   return `
-    <div class="page-heading">
-      <div><p class="eyebrow">From design approval to installation</p><h1>Project management</h1><p>Keep project stages, tasks, payments and site details together.</p></div>
+    <div class="project-command-page"><div class="page-heading">
+      <div><p class="eyebrow">Delivery command centre</p><h1>Project management</h1><p>Work completed, money collected and funding needed to finish - in one place.</p></div>
       <button class="button button-primary" type="button" data-action="new-project"><span class="plus-sign" aria-hidden="true">+</span> Add a project</button>
     </div>
     ${invoiceProjectConflicts.length ? `<div class="report-notice" role="alert"><strong>Invoice projects need review</strong><p>Automatic project creation was skipped because these project IDs are already in use. Existing projects were not changed. Review them before creating another project from the invoice.</p><ul>${invoiceProjectConflicts.map(({ invoice, project }) => `<li>Invoice ${escapeHtml(invoice.number)}: ${escapeHtml(project.name || 'Unnamed project')}</li>`).join('')}</ul></div>` : ''}
-    ${renderStatusPieChart(projectStages, 'projects', 'Projects', PROJECT_STATUS_COLORS)}
+    <div class="toolbar project-toolbar">
+      <label class="search-field"><span class="field-label" hidden>Search projects</span><input class="form-control" id="projectSearch" type="search" placeholder="Search projects, client, invoice or site…" value="${escapeHtml(projectSearch)}" aria-label="Search projects" autocomplete="off"></label>
+      <label class="lead-filter"><span class="field-label" hidden>Filter projects by stage</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by stage">${filterOptions}</select></label>
+      <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
+    </div>
+    ${editingProjectId ? '<details class="project-overview-details"><summary>Portfolio overview</summary>' : ''}
+    <div id="projectOverview">${renderProjectOverview(matches)}</div>
+    ${editingProjectId ? '</details>' : ''}
     ${editingProjectId ? `
       <section class="section-card project-editor">
         <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${invoiceId ? (sourceInvoice ? `Linked to invoice ${escapeHtml(sourceInvoice.number)}. ${linkedFinance ? 'Invoice totals and payments update here automatically.' : 'Financial details are unavailable.'}` : 'Linked invoice unavailable or not permitted. Financial details cannot be displayed.') : sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track delivery from planning through installation.'}</p></div></div>
@@ -5608,13 +6110,11 @@ function renderProjects() {
         </form>
       </section>
     ` : ''}
-    <div class="toolbar project-toolbar">
-      <label class="search-field"><span class="field-label" hidden>Search projects</span><input class="form-control" id="projectSearch" type="search" placeholder="Search projects, client, invoice or site…" value="${escapeHtml(projectSearch)}" aria-label="Search projects" autocomplete="off"></label>
-      <label class="lead-filter"><span class="field-label" hidden>Filter projects by stage</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by stage">${filterOptions}</select></label>
-      <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
-    </div>
-    <section class="panel">${renderProjectList(matches)}</section>
-    <section class="project-task-progress" id="projectTaskProgress">${renderProjectTaskProgress(matches)}</section>
+    <div class="project-board-heading"><div><h2>Project delivery cards</h2><p>Milestones, finances, next action and risks for every shown project.</p></div></div>
+    ${renderProjectList(matches)}
+    <details class="project-task-diagnostics"><summary>Task-count graphs - separate from weighted work</summary>
+      <section class="project-task-progress" id="projectTaskProgress">${renderProjectTaskProgress(matches)}</section>
+    </details></div>
   `;
 }
 
@@ -5641,7 +6141,12 @@ function renderProjectTaskProgress(projects) {
 
 function filterProjects() {
   return state.projects
-    .filter((project) => !projectStatusFilter || project.status === projectStatusFilter || project.delivery?.phase === projectStatusFilter)
+    .filter((project) => {
+      if (!projectStatusFilter) return true;
+      if (projectStatusFilter === 'on_hold') return project.status === 'on_hold';
+      if (project.status === 'on_hold') return false;
+      return project.delivery ? project.delivery.phase === projectStatusFilter : project.status === projectStatusFilter;
+    })
     .filter((project) => {
       const invoice = project.sourceInvoiceId && hasPermission('view.invoices')
         ? state.invoices.find((entry) => entry.id === project.sourceInvoiceId)
@@ -5653,29 +6158,9 @@ function filterProjects() {
 }
 
 function renderProjectList(matches = filterProjects()) {
-  return `<div class="quote-table-wrap" id="projectListTable">
-    ${matches.length ? `<table class="list-table project-table"><thead><tr><th>Project / Client</th><th>Stage</th><th>Target</th><th>Tasks / Work</th><th>Cost / Received / Due</th><th>Sales executive / Forecast</th><th>Site</th><th></th></tr></thead><tbody>${matches.map((project) => {
-      const completedTasks = project.tasks.filter((task) => task.done).length;
-      const finance = projectFinancials(project);
-      const deliveryTotals = projectDeliveryTotals(project, finance);
-      const mapUrl = googleMapsUrl(project.googleLocation);
-      return `<tr>
-        <td>${escapeHtml(project.name)}<span class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` · ${escapeHtml(project.phone)}` : ''}${project.address ? `<br>${escapeHtml(project.address)}` : ''}</span></td>
-        <td><span class="status-pill project-status-${escapeHtml(project.status)}">${escapeHtml(project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1] : PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning')}</span>${project.delivery && project.status === 'on_hold' ? '<span class="field-help">On hold</span>' : ''}</td>
-        <td>${formatDate(project.targetDate)}</td>
-        <td>${completedTasks} / ${project.tasks.length}${project.delivery ? `<span class="field-help">${escapeHtml(project.delivery.phase)} - weighted ${project.delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0).toFixed(1)}%</span>` : '<span class="field-help">Milestones need setup</span>'}</td>
-        <td>${finance ? `<span class="project-money-line">${finance.invoice ? `Invoice ${escapeHtml(finance.invoice.number)}` : 'Project amount'} ${money(finance.budget, finance.currency)}</span><span class="field-help">${project.estimatedCost ? `Estimate ${money(project.estimatedCost, finance.currency)} · ` : ''}Received ${money(finance.received, finance.currency)} · Due ${money(finance.due, finance.currency)}${finance.credit ? ` · Credit ${money(finance.credit, finance.currency)}` : ''}</span>` : `<span class="field-help">Linked invoice financials unavailable. ${escapeHtml(projectFinancialIssue(project))}</span>`}</td>
-        <td>${escapeHtml(project.salesperson || '—')}${deliveryTotals ? `<span class="field-help">Funding ${deliveryTotals.funding < 0 ? 'shortfall' : 'surplus'}: ${money(Math.abs(deliveryTotals.funding), finance.currency)}<br>Actual costs ${money(deliveryTotals.actualCost, finance.currency)}<br>Remaining cost ${money(deliveryTotals.remainingCost, finance.currency)}<br>Phase payment due ${money(deliveryTotals.stageDue, finance.currency)}</span>` : '<span class="field-help">Cost forecast needs setup</span>'}</td>
-        <td>${mapUrl ? `<a href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : '—'}</td>
-        <td><div class="table-actions">
-          ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
-          ${!editingProjectId && finance?.invoice && hasPermission('view.invoiceDetails') ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(finance.invoice.id)}">Open invoice</button>` : ''}
-          <button class="table-action" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit</button>
-          <button class="table-action table-action-danger" type="button" data-action="delete-project" data-project-id="${escapeHtml(project.id)}" aria-label="Delete project ${escapeHtml(project.name)}">Remove</button>
-        </div></td>
-      </tr>`;
-    }).join('')}</tbody></table>` : `<div class="search-empty">${state.projects.length ? 'No projects match your search and stage filter.' : 'No projects yet. Add a project or create one from a lead.'}</div>`}
-  </div>`;
+  return `<div class="project-command-grid" id="projectListTable">${matches.length
+    ? projectOverviewData(matches).map(renderProjectCard).join('')
+    : `<div class="search-empty">${state.projects.length ? 'No projects match your search and stage filter.' : 'No projects yet. Add a project or create one from a lead.'}</div>`}</div>`;
 }
 
 function renderPackagePreviews(quote, packages = state.settings.packages) {
@@ -6438,7 +6923,7 @@ function renderPackageFinishOptionSettings(entry) {
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
-  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Project milestones'], ['watermarks', 'PDF watermarks'],
+  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Project milestones'], ['vendors', 'Vendors'], ['expense-categories', 'Expense categories'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -6465,6 +6950,8 @@ function renderSettings() {
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
     ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
+    ${settingsPage === 'vendors' ? renderVendorSettings() : ''}
+    ${settingsPage === 'expense-categories' ? renderExpenseCategorySettings() : ''}
     <div class="settings-layout">
       <div class="settings-column">
         <section class="section-card" data-settings-panel ${settingsPage === 'studio' ? '' : 'hidden'}>
@@ -8489,7 +8976,7 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     if (!driveSyncInProgress) return;
     driveSyncInProgress = false;
     driveHistoryReady = false;
-    driveConnectionError = 'Google Drive authorization did not return within 2 minutes. Check the browser sign-in window, then try again.';
+    driveConnectionError = storageCopy('Google Drive authorization did not return within 2 minutes. Check the browser sign-in window, then try again.', 'Cloud workspace sign-in did not complete within 2 minutes. Check your connection, then try again.', 'Demo storage did not respond within 2 minutes. Keep this tab open and try again.');
     setDriveStatus('Google Drive connection timed out', true);
     showView(currentView);
     showToast(driveConnectionError, true);
@@ -8543,7 +9030,7 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     driveClientSecretRequired = false;
     if (!saveState({ syncDrive: false })) {
       driveHistoryReady = false;
-      throw new Error('Drive history was saved, but this browser could not clear its local history.');
+      throw new Error(storageCopy('Drive history was saved, but this browser could not clear its local history.', 'Cloud workspace history was saved, but this browser could not clear its local history.', 'Demo history was saved, but this tab could not save its local settings.'));
     }
     driveConnectionError = '';
     showView(currentView);
@@ -8559,7 +9046,7 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
       driveClientSecretRequired = true;
     }
     driveHistoryReady = false;
-    driveConnectionError = `Google Drive could not load or save history. No local history was cleared. ${detail}`;
+    driveConnectionError = `${storageCopy('Google Drive could not load or save history.', 'The cloud workspace could not load or save history.', 'Demo history could not be loaded or saved.')} No local history was cleared. ${detail}`;
     showView(currentView);
     setDriveStatus('Google Drive required', true);
     showToast(driveConnectionError, true);
@@ -8598,12 +9085,12 @@ async function replaceWithSampleData() {
     await driveSaveQueue;
     if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect and resolve it before replacing history.');
     const token = await getDriveAccessToken();
-    if (!token) throw new Error('Google Drive authorization is required.');
+    if (!token) throw new Error(storageCopy('Google Drive authorization is required.', 'Sign in to the cloud workspace first.', 'Demo storage is unavailable.'));
     const folder = await findOrCreateDriveFolder(token);
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remote = await loadDriveBackup(token, backupFile);
     if (!remote) throw new Error('The connected workspace backup could not be found. Reconnect before replacing history.');
-    const merged = mergeDriveData(state, remote);
+    const merged = window.quoteStudioCloudDemo ? remote : mergeDriveData(state, remote);
     if (roleForSettings(merged.settings) !== 'admin') throw new Error('Your current workspace role is not Admin. Reconnect before replacing history.');
     const replacement = window.quoteStudioCloudDemo ? makeDemoData() : makeSampleHistory(merged);
     if (window.quoteStudioCloudDemo) replacement.workspaceResetId = makeId('reset');
@@ -8612,7 +9099,7 @@ async function replaceWithSampleData() {
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', contents, 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) {
-      throw new Error('The uploaded history could not be verified. Reconnect and inspect Drive before retrying.');
+      throw new Error(storageCopy('The uploaded history could not be verified. Reconnect and inspect Drive before retrying.', 'The uploaded history could not be verified. Reconnect and inspect the cloud workspace before retrying.', 'The replacement could not be verified. Inspect the demo before retrying.'));
     }
     if (window.quoteStudioCloudDemo) {
       const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
@@ -8628,7 +9115,7 @@ async function replaceWithSampleData() {
     }
     state = verified;
     currentView = 'dashboard';
-    if (!saveState({ syncDrive: false })) throw new Error('Sample history was saved to Drive, but local history could not be cleared.');
+    if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Sample history was saved to Drive, but local history could not be cleared.', 'Sample history was saved to the cloud workspace, but local history could not be cleared.', 'Sample history was replaced, but demo settings could not be saved.'));
     success = true;
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
@@ -8651,7 +9138,7 @@ async function replaceWithSampleData() {
 
 async function clearWorkspaceHistory() {
   if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
-    showToast('Connect to Drive as an Admin and wait for sync before clearing history.', true);
+    showToast(storageCopy('Connect to Drive as an Admin and wait for sync before clearing history.', 'Sign in as an Admin and wait for saving before clearing history.', 'Wait for demo storage to be available before clearing history.'), true);
     return;
   }
   if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
@@ -8669,7 +9156,7 @@ async function clearWorkspaceHistory() {
     if (!driveHistoryReady) throw new Error('A pending save failed. Reconnect before clearing history.');
     const snapshot = hydrateState(JSON.parse(JSON.stringify(state)));
     const token = await getDriveAccessToken();
-    if (!token) throw new Error('Google Drive authorization is required.');
+    if (!token) throw new Error(storageCopy('Google Drive authorization is required.', 'Sign in to the cloud workspace first.', 'Demo storage is unavailable.'));
     const folder = await findOrCreateDriveFolder(token);
     const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
     const remote = await loadDriveBackup(token, backupFile);
@@ -8687,7 +9174,7 @@ async function clearWorkspaceHistory() {
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
-    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error('The Drive update could not be verified.');
+    if (!verified || JSON.stringify(verified) !== JSON.stringify(replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The cloud workspace update could not be verified.', 'The demo update could not be verified.'));
     const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
     const remainingInvoiceEdits = Object.fromEntries(Object.entries(invoiceEditRecovery).filter(([, edit]) => edit.account !== driveAccountEmail));
     appStorage.setItem(QUOTE_DRAFTS_KEY, JSON.stringify(remainingQuoteEdits));
@@ -8700,7 +9187,7 @@ async function clearWorkspaceHistory() {
     invoiceDraftItems = [];
     state = verified;
     currentView = 'dashboard';
-    if (!saveState({ syncDrive: false })) throw new Error('Drive was reset, but local settings could not be saved.');
+    if (!saveState({ syncDrive: false })) throw new Error(storageCopy('Drive was reset, but local settings could not be saved.', 'The cloud workspace was reset, but local settings could not be saved.', 'The demo was reset, but local settings could not be saved.'));
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
     driveHistoryReady = false;
@@ -8712,7 +9199,7 @@ async function clearWorkspaceHistory() {
   if (failure) {
     setDriveStatus('Reconnect and inspect Drive', true);
     showView(currentView, { syncDrive: false });
-    showToast(`${uploaded ? 'Reset was not confirmed; Drive may have changed.' : 'No reset was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`, true);
+    showToast(`${uploaded ? storageCopy('Reset was not confirmed; Drive may have changed.', 'Reset was not confirmed; the cloud workspace may have changed.', 'Reset was not confirmed; demo data may have changed.') : 'No reset was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`, true);
     return;
   }
   setDriveStatus('Saved in Google Drive');
@@ -9139,8 +9626,7 @@ function saveProjectFromForm() {
     showToast(error instanceof Error ? error.message : 'Project delivery could not be validated.', true);
     return;
   }
-  const status = values.get('onHold') ? 'on_hold'
-    : { P0: 'planning', P1: 'design', P2: 'materials', P3: 'installation', P4: 'installation', completed: 'completed' }[delivery.phase];
+  const status = values.get('onHold') ? 'on_hold' : projectOverallStage(delivery.phase);
   const salespersonValue = String(values.get('salesperson') || '');
   const salesperson = !salespersonValue
     || state.settings.salesExecutives.includes(salespersonValue)
@@ -9324,7 +9810,7 @@ function handleAction(button) {
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
   if (action === 'business-report-tab') {
-    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
+    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'vendors', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
       return showToast('This report is unavailable.', true);
     }
     businessReportTab = button.dataset.reportTab;
@@ -9552,6 +10038,15 @@ function handleAction(button) {
     projectSearch = invoice && hasPermission('view.invoices') ? invoice.number : project.name;
     projectStatusFilter = '';
     return showView('projects', { preserveSearch: true });
+  }
+  if (action === 'project-phase-filter') {
+    const phase = button.dataset.phase;
+    const validPhases = ['P0', 'P1', 'P2', 'P3', 'P4', ...PROJECT_STAGES.map(([id]) => id)];
+    if (!validPhases.includes(phase)) return showToast('This project phase is unavailable.', true);
+    projectStatusFilter = projectStatusFilter === phase ? '' : phase;
+    const filter = document.getElementById('projectStageFilter');
+    if (filter) filter.value = projectStatusFilter;
+    return refreshProjectList();
   }
   if (action === 'edit-project') {
     const project = state.projects.find((entry) => entry.id === button.dataset.projectId);
@@ -9784,6 +10279,8 @@ function refreshProjectList() {
   if (replacement) list.replaceWith(replacement);
   const progress = document.getElementById('projectTaskProgress');
   if (progress) progress.innerHTML = renderProjectTaskProgress(matches);
+  const overview = document.getElementById('projectOverview');
+  if (overview) overview.innerHTML = renderProjectOverview(matches);
   applyRoleUi();
   const count = document.getElementById('projectResultCount');
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'project' : 'projects'}`;
@@ -9791,6 +10288,16 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.name === 'expenseType') {
+    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change expenses.', true);
+    const category = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === target.value && entry.active);
+    if (!category) return showToast('This expense category is unavailable. Review Settings.', true);
+    for (const fields of target.closest('form').querySelectorAll('[data-expense-fields]')) {
+      fields.hidden = fields.dataset.expenseFields !== category.type;
+      for (const input of fields.querySelectorAll('input, select')) input.disabled = fields.hidden;
+    }
+    return;
+  }
   const periodForm = target.closest('[data-period-form]');
   if (periodForm && ((target instanceof HTMLSelectElement && target.name === 'preset')
     || (target instanceof HTMLInputElement && ['start', 'end'].includes(target.name)))) {
@@ -9830,6 +10337,10 @@ document.addEventListener('submit', (event) => {
   if (replacingHistory) {
     event.preventDefault();
     return;
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-expense-category-form')) {
+    event.preventDefault();
+    return saveExpenseCategory(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-period-form')) {
     event.preventDefault();

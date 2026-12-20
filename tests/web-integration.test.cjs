@@ -150,6 +150,11 @@ test('demo login seeds and reloads a persistent sample workspace without affecti
   await vm.runInContext('persistDriveHistory()', demo.context);
   assert.equal(demo.remote.data.settings.companyName, 'Edited demo studio');
   demo.context.oldDemoState = structuredClone(demo.remote.data);
+  vm.runInContext("state.settings.quotationTemplate.style = 'modern'; state.settings.quotationTemplate.updatedAt = '2026-01-01'", demo.context);
+  demo.remote.data.settings.quotationTemplate.style = 'minimal';
+  demo.remote.data.settings.quotationTemplate.updatedAt = '2026-01-01';
+  demo.context.conflictingDemo = structuredClone(demo.remote.data);
+  assert.throws(() => vm.runInContext('mergeDriveData(state, hydrateState(conflictingDemo))', demo.context), /conflicting changes/);
   demo.context.confirm = () => true;
   await vm.runInContext('replaceWithSampleData()', demo.context);
   assert.equal(demo.remote.data.settings.items.length, 16);
@@ -158,6 +163,31 @@ test('demo login seeds and reloads a persistent sample workspace without affecti
   demo.context.newDemoState = structuredClone(demo.remote.data);
   assert.throws(() => vm.runInContext('mergeDriveData(hydrateState(oldDemoState), hydrateState(newDemoState))', demo.context), /workspace was reset/);
   assert.equal(real.remote.data.settings.items.length, 0);
+});
+
+test('cloud conflict errors preserve both custom templates and never rewrite user names', async () => {
+  const {context,handlers,remote} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext("state.settings.quotationTemplate.style = 'modern'; state.settings.quotationTemplate.updatedAt = '2026-01-01'",context);
+  remote.data.settings.quotationTemplate.style = 'minimal';
+  remote.data.settings.quotationTemplate.updatedAt = '2026-01-01';
+  const revision = remote.revision;
+  await vm.runInContext('syncDrive()',context);
+  assert.equal(remote.revision,revision);
+  assert.equal(remote.data.settings.quotationTemplate.style,'minimal');
+  assert.equal(vm.runInContext('state.settings.quotationTemplate.style',context),'modern');
+  const screen = vm.runInContext('renderCloudAccess()',context);
+  assert.match(screen,/cloud workspace could not load or save history/);
+  assert.match(screen,/No local history was cleared/);
+  assert.doesNotMatch(screen,/Google Drive|\bDrive\b/);
+  const message = 'Customer Google Drive Designs at Driveway Studio saved.';
+  context.testMessage = message;
+  vm.runInContext('showToast(testMessage)',context);
+  assert.equal(vm.runInContext('toast.textContent',context),message);
 });
 
 test('a concurrent demo initialization opens the existing sample workspace instead of replacing it', async () => {

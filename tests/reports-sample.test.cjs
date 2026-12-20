@@ -40,7 +40,8 @@ test('Settings navigation shows one section and preserves master-data editing in
     showView = (view) => { shown = view; };
   `, context);
   for (const [page, content] of [
-    ['library', /data-action="add-catalog-item"/]
+    ['library', /data-action="add-catalog-item"/],
+    ['vendors', /data-ledger-vendor-form/]
   ]) {
     vm.runInContext(`handleAction({dataset:{action:'settings-section',settingsPage:${JSON.stringify(page)}}})`, context);
     assert.equal(vm.runInContext('shown', context), 'settings');
@@ -49,11 +50,11 @@ test('Settings navigation shows one section and preserves master-data editing in
     assert.match(html, new RegExp(`data-settings-page="${page}" aria-current="page"`));
     assert.match(html, /data-settings-panel hidden/);
   }
-  for (const page of ['accounts', 'vendors']) {
+  for (const page of ['accounts']) {
     vm.runInContext(`handleAction({dataset:{action:'settings-section',settingsPage:${JSON.stringify(page)}}})`, context);
     assert.match(vm.runInContext('lastMessage', context), /Settings section is not available/);
   }
-  assert.doesNotMatch(vm.runInContext('renderSettings()', context), /data-settings-page="(?:accounts|vendors)"/);
+  assert.doesNotMatch(vm.runInContext('renderSettings()', context), /data-settings-page="accounts"/);
   vm.runInContext("currentView = 'catalog'", context);
   assert.match(vm.runInContext('renderCatalog()', context), /<fieldset class="catalog-fields" disabled>/);
   assert.doesNotMatch(vm.runInContext('renderCatalog()', context), /data-action="add-catalog-item"/);

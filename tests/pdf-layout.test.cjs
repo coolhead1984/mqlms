@@ -318,6 +318,36 @@ test('document templates merge independently and reject conflicting or invalid s
   assert.throws(() => vm.runInContext("normalizeDocumentTemplate({style:'classic',hiddenFields:[],customFields:Array(9).fill({label:'x',value:'y'}),updatedAt:''})", context), /invalid/);
 });
 
+test('template merge preserves unversioned custom layouts over stripped placeholders in either direction', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const local = hydrateState(makeDefaultState()), remote = hydrateState(makeDefaultState());
+    remote.settings.quotationTemplate.customFields = [{label:'Reference',value:'CUSTOM-01'}];
+    const stripped = {...remote, settings:withoutSharedImages(remote.settings)};
+    return JSON.stringify([
+      mergeDriveData(stripped,remote).settings.quotationTemplate,
+      mergeDriveData(remote,stripped).settings.quotationTemplate
+    ]);
+  })()`, context));
+  for (const template of result) assert.deepEqual(template.customFields, [{label:'Reference',value:'CUSTOM-01'}]);
+});
+
+test('template merge accepts equivalent visibility ordering but rejects two unversioned custom copies', () => {
+  const context = appContext();
+  assert.doesNotThrow(() => vm.runInContext(`(() => {
+    const local = hydrateState(makeDefaultState()), remote = hydrateState(makeDefaultState());
+    local.settings.invoiceTemplate.hiddenFields = ['projectName','clientPhone'];
+    remote.settings.invoiceTemplate.hiddenFields = ['clientPhone','projectName'];
+    mergeDriveData(local,remote);
+  })()`, context));
+  assert.throws(() => vm.runInContext(`(() => {
+    const local = hydrateState(makeDefaultState()), remote = hydrateState(makeDefaultState());
+    local.settings.invoiceTemplate.style = 'modern';
+    remote.settings.invoiceTemplate.style = 'minimal';
+    mergeDriveData(local,remote);
+  })()`, context), /conflicting changes/);
+});
+
 test('template settings save and roll back safely, and require a connected Admin', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
