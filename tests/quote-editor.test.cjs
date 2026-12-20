@@ -157,6 +157,91 @@ test('selecting a quotation customer locks contact details without locking the p
   assert.equal(vm.runInContext('quoteEdit.quote.clientName', context), 'Ms. Alice');
 });
 
+test('deleting a customer removes linked business records and stale copies stay deleted after merge', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.customers = [{ id: 'c1', name: 'Alice', phone: '1234567890' }];
+    state.quotes = [{ id: 'q1', number: 'Q-1', customerId: 'c1', approvals: [] }];
+    state.invoices = [{ id: 'i1', quoteId: 'q1', snapshot: { customerId: 'c1' } }];
+    state.leads = [{ id: 'l1', phone: '1234567890' }];
+    state.projects = [{ id: 'p1', phone: '1234567890', sourceLeadId: 'l1', sourceInvoiceId: 'i1' }];
+    state.activityLog = [{ id: 'a1', entityId: 'c1' }, { id: 'a2', entityId: 'q1' }];
+    currentView = 'customers';
+    driveHistoryReady = false;
+    const stale = JSON.parse(JSON.stringify(state));
+    removeCustomer('c1');
+    const merged = mergeDriveData(state, stale);
+    result = {
+      counts: [state.customers.length, state.quotes.length, state.invoices.length, state.leads.length, state.projects.length],
+      tombstones: [state.deletedCustomerIds, state.deletedQuoteIds, state.deletedInvoiceIds, state.deletedLeadIds, state.deletedProjectIds],
+      activity: [state.activityLog.length, state.deletedActivityIds],
+      mergedCounts: [merged.customers.length, merged.quotes.length, merged.invoices.length, merged.leads.length, merged.projects.length],
+      message: lastMessage
+    };
+  `, context);
+  const result = JSON.parse(vm.runInContext('JSON.stringify(result)', context));
+  assert.deepEqual(result.counts, [0, 0, 0, 0, 0]);
+  assert.deepEqual(result.tombstones, [['c1'], ['q1'], ['i1'], ['l1'], ['p1', 'invoice-project-i1']]);
+  assert.deepEqual(result.activity, [0, ['a1', 'a2']]);
+  assert.deepEqual(result.mergedCounts, [0, 0, 0, 0, 0]);
+  assert.match(result.message, /linked records were deleted/);
+});
+
+test('customer deletion preserves approved quotations and invoices protected by the ledger', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.customers = [{ id: 'c1', name: 'Alice', phone: '1234567890' }];
+    state.quotes = [{ id: 'q1', number: 'Q-1', customerId: 'c1', approvals: [{}] }];
+    state.invoices = [{ id: 'i1', quoteId: 'q1', snapshot: { customerId: 'c1' } }];
+    currentView = 'customers';
+    removeCustomer('c1');
+    approvedResult = [state.customers.length, state.quotes.length, state.deletedCustomerIds.length, lastMessage];
+    state.quotes[0].approvals = [];
+    state.ledgerEnabled = true;
+    removeCustomer('c1');
+    ledgerResult = [state.customers.length, state.invoices.length, state.deletedInvoiceIds.length, lastMessage];
+  `, context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(approvedResult)', context)), [
+    1, 1, 0, 'This customer has approved quotations. Resolve or preserve the approved quotation history before deleting the customer.'
+  ]);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(ledgerResult)', context)), [
+    1, 1, 0, 'Invoices linked to this customer are protected while the financial ledger is active.'
+  ]);
+});
+
+test('canceling customer deletion leaves the customer and linked data unchanged', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.customers = [{ id: 'c1', name: 'Alice', phone: '1234567890' }];
+    state.quotes = [{ id: 'q1', number: 'Q-1', customerId: 'c1', approvals: [] }];
+    currentView = 'customers';
+    window.confirm = () => false;
+    removeCustomer('c1');
+  `, context);
+  assert.equal(vm.runInContext('state.customers.length', context), 1);
+  assert.equal(vm.runInContext('state.quotes.length', context), 1);
+  assert.equal(vm.runInContext('state.deletedCustomerIds.length', context), 0);
+});
+
+test('customer statement shows deletion only to customer editors', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.customers = [{ id: 'c1', name: 'Alice', phone: '1234567890' }];
+    currentCustomerId = 'c1';
+    customerHtml = renderCustomers();
+  `, context);
+  assert.match(vm.runInContext('customerHtml', context), /data-action="delete-customer"/);
+  vm.runInContext(`
+    hasPermission = (permission) => permission !== 'customers.edit';
+    customerHtml = renderCustomers();
+  `, context);
+  assert.doesNotMatch(vm.runInContext('customerHtml', context), /data-action="delete-customer"/);
+});
+
 test('completed quotation sections stay collapsed across editor renders and can reopen', () => {
   const context = editContext();
   vm.runInContext(`

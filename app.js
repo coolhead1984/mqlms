@@ -403,6 +403,7 @@ const ACTION_PERMISSIONS = {
   'export-invoice-statement': 'invoices.export',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
+  'delete-customer': 'customers.edit',
   'save-inline-customer': 'customers.edit',
   'open-customer': 'view.customers',
   'create-customer-quote': 'quotes.edit',
@@ -1282,7 +1283,7 @@ function workspaceHasHistory(data) {
   return data.ledgerEnabled === true || data.bookkeeping != null || [
     'quotes', 'invoices', 'customers', 'leads', 'projects', 'accountingEntries',
     'ledgerAccounts', 'ledgerJournals', 'ledgerVendors', 'hrEvents', 'activityLog',
-    'deletedQuoteIds', 'deletedInvoiceIds', 'deletedLeadIds', 'deletedProjectIds',
+    'deletedQuoteIds', 'deletedInvoiceIds', 'deletedCustomerIds', 'deletedLeadIds', 'deletedProjectIds',
     'deletedAccountingEntryIds', 'deletedActivityIds'
   ].some((key) => Array.isArray(data[key]) && data[key].length);
 }
@@ -1423,6 +1424,11 @@ function mergeDriveData(local, remote) {
     }
   }
   const projects = [...projectsById.values()].sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
+  const deletedCustomerIds = [...new Set([
+    ...(remote.deletedCustomerIds || []),
+    ...(local.deletedCustomerIds || [])
+  ])];
+  const deletedCustomers = new Set(deletedCustomerIds);
   const deletedInvoiceIds = [...new Set([
     ...(remote.deletedInvoiceIds || []),
     ...(local.deletedInvoiceIds || [])
@@ -1436,7 +1442,7 @@ function mergeDriveData(local, remote) {
   }
   const customersById = new Map();
   for (const customer of [...(remote.customers || []), ...(local.customers || [])]) {
-    if (!customer || typeof customer.id !== 'string') continue;
+    if (!customer || typeof customer.id !== 'string' || deletedCustomers.has(customer.id)) continue;
     const previous = customersById.get(customer.id);
     if (!previous || String(customer.updatedAt || '') > String(previous.updatedAt || '')) customersById.set(customer.id, customer);
   }
@@ -1523,6 +1529,7 @@ function mergeDriveData(local, remote) {
     currentInvoiceId: invoices.some((invoice) => invoice.id === local.currentInvoiceId) ? local.currentInvoiceId : '',
     deletedQuoteIds,
     deletedInvoiceIds,
+    deletedCustomerIds,
     deletedLeadIds,
     leads,
     deletedProjectIds,
@@ -1578,6 +1585,7 @@ function makeDefaultState() {
     customers: [],
     deletedQuoteIds: [],
     deletedInvoiceIds: [],
+    deletedCustomerIds: [],
     deletedLeadIds: [],
     deletedProjectIds: [],
     deletedActivityIds: [],
@@ -2153,6 +2161,9 @@ function hydrateState(value) {
       ? value.deletedQuoteIds.filter((id) => typeof id === 'string')
       : [],
     deletedInvoiceIds,
+    deletedCustomerIds: Array.isArray(value.deletedCustomerIds)
+      ? value.deletedCustomerIds.filter((id) => typeof id === 'string')
+      : [],
     deletedLeadIds: Array.isArray(value.deletedLeadIds)
       ? value.deletedLeadIds.filter((id) => typeof id === 'string')
       : [],
@@ -2363,6 +2374,7 @@ function saveState({ syncDrive = true } = {}) {
           customers: [],
           deletedQuoteIds: [],
           deletedInvoiceIds: [],
+          deletedCustomerIds: [],
           deletedLeadIds: [],
           deletedProjectIds: [],
           deletedAccountingEntryIds: [],
@@ -3829,7 +3841,7 @@ function makeSampleHistory(base) {
     ...base, sampleData: true,
     currentQuoteId: '', currentInvoiceId: '', quotes: [], invoices: [], customers: [], leads: [], projects: [],
     accountingEntries: [], bookkeeping: null, deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
-    deletedQuoteIds: [], deletedInvoiceIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
+    deletedQuoteIds: [], deletedInvoiceIds: [], deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
   };
   const packages = base.settings.packages;
   const packageId = packages[0].id;
@@ -4592,7 +4604,8 @@ function renderCustomers() {
       </form></section>` : ''}
     ${customer ? `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(customer.name || 'Customer')}</h2><p>${escapeHtml(customer.phone)}</p></div><div class="print-actions">
       ${!editingCustomerId && hasPermission('quotes.edit') ? `<button class="button button-primary" type="button" data-action="create-customer-quote" data-customer-id="${escapeHtml(customer.id)}">Create quotation</button>` : ''}
-      <button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button></div></div>
+      ${hasPermission('customers.edit') ? `<button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button>
+      <button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}</div></div>
       <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Address not provided')}</p>
         ${location ? `<p><a href="${escapeHtml(location)}" target="_blank" rel="noopener noreferrer">Open Google Maps location</a></p>` : ''}
         <h3>Sales statement</h3><p class="field-help">Quotations are proposals, not charges. Historical invoice versions are snapshots, not additional charges; payments and balances belong to the current invoice. Older documents without a customer link are matched only when their phone number uniquely matches a customer.</p>
@@ -4694,6 +4707,82 @@ function saveCustomer(container, inline = false) {
   addActivity(existing ? 'updated' : 'created', 'customer', customer.id, `Customer ${customer.name || customer.phone}`);
   saveState();
   return customer;
+}
+
+function removeCustomer(customerId) {
+  const customer = state.customers.find((entry) => entry.id === customerId);
+  if (!customer) return showToast('This customer could not be found.', true);
+  const phone = customerPhoneKey(customer.phone);
+  const linkedQuotes = state.quotes.filter((quote) => customerForDocument(quote)?.id === customer.id);
+  const quoteIds = new Set(linkedQuotes.map((quote) => quote.id));
+  const linkedInvoices = state.invoices.filter((invoice) =>
+    customerForDocument(invoice.snapshot)?.id === customer.id || quoteIds.has(invoice.quoteId));
+  const invoiceIds = new Set(linkedInvoices.map((invoice) => invoice.id));
+  const linkedLeads = state.leads.filter((lead) => customerPhoneKey(lead.phone) === phone);
+  const leadIds = new Set(linkedLeads.map((lead) => lead.id));
+  const linkedProjects = state.projects.filter((project) =>
+    customerPhoneKey(project.phone) === phone
+      || invoiceIds.has(project.sourceInvoiceId)
+      || leadIds.has(project.sourceLeadId));
+  const projectIds = new Set(linkedProjects.map((project) => project.id));
+
+  if (linkedQuotes.length && !hasPermission('quotes.edit')
+    || linkedInvoices.length && !hasPermission('invoices.edit')
+    || linkedLeads.length && !hasPermission('leads.edit')
+    || linkedProjects.length && !hasPermission('projects.edit')) {
+    return showToast('Your assigned role cannot delete all records linked to this customer.', true);
+  }
+  if (linkedQuotes.some((quote) => quote.approvals?.length)) {
+    return showToast('This customer has approved quotations. Resolve or preserve the approved quotation history before deleting the customer.', true);
+  }
+  if (linkedQuotes.some((quote) => storedQuoteEdits[quote.id] || quoteEdit?.quote.id === quote.id)) {
+    return showToast('Save or resolve quotation edits before deleting this customer.', true);
+  }
+  if (linkedInvoices.length && state.ledgerEnabled) {
+    return showToast('Invoices linked to this customer are protected while the financial ledger is active.', true);
+  }
+  if (linkedInvoices.some((invoice) => invoiceEditRecovery[invoice.id] || editingInvoiceId === invoice.id)) {
+    return showToast('Save or resolve invoice edits before deleting this customer.', true);
+  }
+  if (linkedLeads.some((lead) => editingLeadId === lead.id)
+    || linkedProjects.some((project) => editingProjectId === project.id)) {
+    return showToast('Save or cancel linked lead or project edits before deleting this customer.', true);
+  }
+  const relatedCounts = `${linkedQuotes.length} quotation(s), ${linkedInvoices.length} invoice(s), ${linkedLeads.length} lead(s), and ${linkedProjects.length} project(s)`;
+  if (!window.confirm(`Permanently delete ${customer.name || 'this customer'} and ${relatedCounts}? This cannot be undone. Financial ledger entries are retained.`)) return;
+
+  const relatedIds = new Set([customer.id, ...quoteIds, ...invoiceIds, ...leadIds, ...projectIds]);
+  const invoiceProjectIds = [...invoiceIds].map(invoiceProjectId);
+  const previousState = state;
+  state = {
+    ...state,
+    customers: state.customers.filter((entry) => entry.id !== customer.id),
+    quotes: state.quotes.filter((quote) => !quoteIds.has(quote.id)),
+    invoices: state.invoices.filter((invoice) => !invoiceIds.has(invoice.id)),
+    leads: state.leads.filter((lead) => !leadIds.has(lead.id)),
+    projects: state.projects.filter((project) => !projectIds.has(project.id)),
+    currentQuoteId: quoteIds.has(state.currentQuoteId) ? '' : state.currentQuoteId,
+    currentInvoiceId: invoiceIds.has(state.currentInvoiceId) ? '' : state.currentInvoiceId,
+    deletedCustomerIds: [...new Set([...(state.deletedCustomerIds || []), customer.id])],
+    deletedQuoteIds: [...new Set([...(state.deletedQuoteIds || []), ...quoteIds])],
+    deletedInvoiceIds: [...new Set([...(state.deletedInvoiceIds || []), ...invoiceIds])],
+    deletedLeadIds: [...new Set([...(state.deletedLeadIds || []), ...leadIds])],
+    deletedProjectIds: [...new Set([...(state.deletedProjectIds || []), ...projectIds, ...invoiceProjectIds])],
+    deletedActivityIds: [...new Set([
+      ...(state.deletedActivityIds || []),
+      ...state.activityLog.filter((entry) => relatedIds.has(entry.entityId)).map((entry) => entry.id)
+    ])],
+    activityLog: state.activityLog.filter((entry) => !relatedIds.has(entry.entityId))
+  };
+  if (!saveState()) {
+    state = previousState;
+    return;
+  }
+  currentCustomerId = '';
+  editingCustomerId = '';
+  customerStatementPeriod = { preset: 'all', start: '', end: '' };
+  showView('customers');
+  showToast(`${customer.name || 'Customer'} and linked records were deleted.`);
 }
 
 function customerDocumentFields(customer) {
@@ -8359,7 +8448,7 @@ async function clearWorkspaceHistory() {
       quotes: [], invoices: [], customers: [], leads: [], projects: [],
       accountingEntries: [], bookkeeping: null, ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
       hrEvents: [], activityLog: [], deletedQuoteIds: [], deletedInvoiceIds: [],
-      deletedLeadIds: [], deletedProjectIds: [], deletedAccountingEntryIds: [], deletedActivityIds: []
+      deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedAccountingEntryIds: [], deletedActivityIds: []
     });
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
@@ -9033,6 +9122,7 @@ function handleAction(button) {
     editingCustomerId = button.dataset.customerId;
     return showView('customers');
   }
+  if (action === 'delete-customer') return removeCustomer(button.dataset.customerId);
   if (action === 'cancel-customer-edit') {
     editingCustomerId = '';
     return showView('customers');
