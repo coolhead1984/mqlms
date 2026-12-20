@@ -259,6 +259,79 @@ test('bookkeeping reset preserves invoices and rejects stale bookkeeping after v
   assert.throws(() => vm.runInContext('mergeDriveData(hydrateState(staleWorkspace), state)', context), /Bookkeeping was reset/);
 });
 
+test('clean reconnect loads the latest bookkeeping reset instead of merging a stale session', async () => {
+  const {context,handlers,remote} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`state.bookkeeping = normalizeBookkeeping({
+    version:1,openingDate:'2025-01-01',currency:'INR',
+    accounts:[{id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],
+    entries:[]});`,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const oldState = structuredClone(remote.data);
+  remote.data.bookkeeping = null;
+  remote.data.bookkeepingResetId = 'another-session-reset';
+  await vm.runInContext('syncDrive()',context);
+  assert.match(vm.runInContext('driveConnectionError',context),/Bookkeeping was reset/);
+  remote.revision++;
+  const button = {disabled:false};
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>button},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  assert.equal(vm.runInContext('state.bookkeeping',context),null);
+  assert.equal(vm.runInContext('state.bookkeepingResetId',context),'another-session-reset');
+  assert.equal(vm.runInContext('driveConnectionError',context),'');
+  assert.equal(remote.data.bookkeeping,null);
+  assert.deepEqual(remote.data.invoices,oldState.invoices);
+  assert.deepEqual(remote.data.settings,oldState.settings);
+});
+
+test('reconnect after a bookkeeping reset preserves pending recovery and cannot restore old expenses', async () => {
+  const {context,handlers,remote,sessionStorage} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`state.bookkeeping = normalizeBookkeeping({
+    version:1,openingDate:'2025-01-01',currency:'INR',
+    accounts:[{id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],
+    entries:[bookkeepingEntry('salary',{date:'2025-01-10',accountId:'bank1',party:'Sample Employee',amountCents:2000})]});
+    scheduleDriveSave();`,context);
+  remote.data.bookkeeping = null;
+  remote.data.bookkeepingResetId = 'another-session-reset';
+  remote.revision++;
+  const revision = remote.revision;
+  const recoveryKey = vm.runInContext("'la-casa-web-recovery-v1' + WEB_STORAGE_SUFFIX",context);
+  const recovery = sessionStorage.getItem(recoveryKey);
+  vm.runInContext('driveHistoryReady = false',context);
+  await vm.runInContext('window.startQuoteStudioWeb()',context);
+  assert.equal(vm.runInContext('driveHistoryReady',context),false);
+  assert.match(vm.runInContext('driveConnectionError',context),/Unsaved local changes need review/);
+  assert.equal(sessionStorage.getItem(recoveryKey),recovery);
+  assert.equal(vm.runInContext('state.bookkeeping.entries[0].amountCents',context),2000);
+  assert.match(vm.runInContext('renderCloudAccess()',context),/data-web-recovery/);
+  assert.equal(remote.revision,revision);
+  assert.equal(remote.data.bookkeeping,null);
+  context.confirm = () => true;
+  handlers.click.find((entry) => entry.capture).handler({
+    target:{closest:(selector)=>selector === '[data-web-discard]'},preventDefault(){}
+  });
+  assert.equal(sessionStorage.getItem(recoveryKey),null);
+  await vm.runInContext('window.startQuoteStudioWeb()',context);
+  assert.equal(vm.runInContext('driveHistoryReady',context),true);
+  assert.equal(vm.runInContext('state.bookkeeping',context),null);
+  assert.equal(vm.runInContext('state.bookkeepingResetId',context),'another-session-reset');
+  assert.notEqual(sessionStorage.getItem(recoveryKey),recovery);
+  assert.equal(JSON.parse(recovery).state.bookkeeping.entries[0].amountCents,2000);
+  assert.equal(remote.data.bookkeeping,null);
+});
+
 test('cancelled or stale bookkeeping resets do not overwrite the workspace', async () => {
   const { context, handlers, remote } = harness();
   const submit = handlers.submit.find((entry) => entry.capture).handler;

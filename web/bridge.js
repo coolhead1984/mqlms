@@ -230,7 +230,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       setDriveStatus('Connected · read only');
       return;
     }
-    initialConnect = observedRevision === null;
+    // Recovery was checked above; reconnect must not replay stale workspace history.
+    observedRevision = null;
+    initialConnect = true;
     try {
       await syncDrive();
     } finally {

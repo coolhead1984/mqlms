@@ -61,6 +61,8 @@ The preview stores the workspace in Supabase rather than on the Render filesyste
 
 Cloud and demo screens describe their actual workspace storage, without rewriting user-entered names. Template sync treats hidden-field order as equivalent and preserves an unversioned custom template over an untouched local placeholder. Two genuinely different custom templates with the same revision still stop syncing rather than silently discard either copy. Download recovery before discarding unsaved edits. A confirmed whole-demo sample replacement uses the latest remote workspace and revision, so old local template conflicts do not block the explicitly requested reset.
 
+If bookkeeping was reset in another session, an old tab is blocked from restoring the deleted records. Sign in again to load the current cloud data after verifying your account. If local recovery is offered, download it and review unsaved changes first; only discard it when those changes have been preserved or are no longer needed. Reconnecting does not replay the stale bookkeeping. Normal saves still reject changed remote revisions.
+
 ## Run and test locally
 
 Install development dependencies with `npm ci`, configure the two Supabase environment variables described above, and run `npm run build:web`. Serve `dist/web-preview` with a static HTTP server, for example `python -m http.server 49583 --bind 127.0.0.1 --directory dist/web-preview`, then open `http://127.0.0.1:49583/`.
