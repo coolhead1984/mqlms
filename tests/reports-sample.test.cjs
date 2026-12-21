@@ -68,6 +68,42 @@ test('Settings navigation shows one section and preserves master-data editing in
   assert.match(viewerCatalog, /<fieldset class="catalog-fields" disabled>/);
   assert.doesNotMatch(viewerCatalog, /data-action="add-catalog-item"/);
   assert.doesNotMatch(viewerCatalog, /data-action="choose-catalog-csv"/);
+  assert.match(viewerCatalog, /data-action="export-catalog-csv"/);
+});
+
+test('export all library items preserves CSV text and all configured package rates', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    driveHistoryReady = true;
+    driveAccountEmail = 'viewer@example.test';
+    state.settings.roleAssignments = [{email:driveAccountEmail,role:'viewer'}];
+    state.settings.packages = [{id:'silver',name:'Silver'}, {id:'custom',name:'Custom'}];
+    state.settings.items = [
+      {id:'one',name:'Oak, "wardrobe"',description:'First line\\nSecond line',rates:{silver:1234.56,custom:9876.54}},
+      {id:'two',name:'Shelf',description:'',rates:{silver:0,custom:50}}
+    ];
+    const before = JSON.stringify(state.settings.items);
+    globalThis.Blob = class { constructor(parts) { this.text = parts.join(''); } };
+    globalThis.URL = { createObjectURL: (blob) => { window.csv = blob.text; return 'blob:export'; }, revokeObjectURL() {} };
+    document.createElement = () => ({click() {window.downloadName = this.download;}});
+    handleAction({dataset:{action:'export-catalog-csv'}});
+    const csv = window.csv;
+    const imported = catalogItemsFromCsv(csv, state.settings.packages, []);
+    const unchanged = JSON.stringify(state.settings.items) === before;
+    state.settings.items = [];
+    handleAction({dataset:{action:'export-catalog-csv'}});
+    return JSON.stringify({csv,imported,unchanged,filename:window.downloadName,empty:catalogCsvRows(window.csv)});
+  })()`, context));
+  assert.equal(result.filename, 'line-item-library.csv');
+  assert.equal(result.unchanged, true);
+  assert.equal(result.imported.length, 2);
+  assert.equal(result.imported[0].name, 'Oak, "wardrobe"');
+  assert.equal(result.imported[0].description, 'First line\nSecond line');
+  assert.deepEqual(result.imported.map((item) => item.rates), [
+    { silver: 1234.56, custom: 9876.54 }, { silver: 0, custom: 50 }
+  ]);
+  assert.deepEqual(result.empty, [['name', 'description', 'rate_silver', 'rate_custom']]);
 });
 
 test('line item CSV sample uses configured packages and import rejects invalid or duplicate rows', () => {

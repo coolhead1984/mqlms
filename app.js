@@ -434,6 +434,7 @@ const ACTION_PERMISSIONS = {
   'done-catalog-item': 'catalog.edit',
   'choose-catalog-csv': 'catalog.edit',
   'download-catalog-sample': 'catalog.edit',
+  'export-catalog-csv': 'view.catalog',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'convert-lead': 'leads.edit',
@@ -6779,11 +6780,14 @@ function renderCatalog() {
     </div>
     <div class="toolbar">
       <span class="field-help">${state.settings.items.length} ${state.settings.items.length === 1 ? 'saved item' : 'saved items'} · price for each finish can be changed on a quotation</span>
-      ${editable ? `<div class="catalog-toolbar-actions">
+      <div class="catalog-toolbar-actions">
+        <button class="button button-secondary button-small" type="button" data-action="export-catalog-csv">Export all CSV</button>
+        ${editable ? `
         <button class="button button-secondary button-small" type="button" data-action="download-catalog-sample">Download sample CSV</button>
         <button class="button button-secondary button-small" type="button" data-action="choose-catalog-csv">Import CSV</button>
         <input id="catalogCsvInput" type="file" accept=".csv,text/csv" data-library-import hidden>
-      </div>` : ''}
+        ` : ''}
+      </div>
     </div>
     <section class="panel">
       <div class="panel-heading"><div><h2>Your line items</h2><div class="panel-subtitle">All package rates are per square foot. Quotation edits stay with that client; save the updated price here when you want it in the library too.</div></div></div>
@@ -8849,15 +8853,27 @@ function catalogItemsFromCsv(text, packages = state.settings.packages, existingI
 }
 
 function downloadCatalogSampleCsv() {
-  const headers = ['name', 'description', ...state.settings.packages.map((entry) => `rate_${entry.id}`)];
   const sample = ['Sample wardrobe', 'Bedroom storage', ...state.settings.packages.map((_, index) =>
     String(1200 + index * 400))];
-  const csv = [headers, sample].map((row) => row.map((value) =>
+  downloadCatalogCsv([sample], 'line-item-library-sample.csv');
+}
+
+function exportCatalogCsv() {
+  const rows = state.settings.items.map((item) => [
+    item.name, item.description,
+    ...state.settings.packages.map((entry) => item.rates?.[entry.id] ?? 0)
+  ]);
+  downloadCatalogCsv(rows, 'line-item-library.csv');
+}
+
+function downloadCatalogCsv(rows, filename) {
+  const headers = ['name', 'description', ...state.settings.packages.map((entry) => `rate_${entry.id}`)];
+  const csv = [headers, ...rows].map((row) => row.map((value) =>
     `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([`\uFEFF${csv}\r\n`], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'line-item-library-sample.csv';
+  link.download = filename;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -10508,6 +10524,7 @@ function handleAction(button) {
   }
   if (action === 'choose-catalog-csv') return document.getElementById('catalogCsvInput')?.click();
   if (action === 'download-catalog-sample') return downloadCatalogSampleCsv();
+  if (action === 'export-catalog-csv') return exportCatalogCsv();
   if (action === 'add-catalog-item') return addCatalogItem();
   if (action === 'remove-catalog-item') {
     const item = state.settings.items.find((entry) => entry.id === button.dataset.catalogId);
