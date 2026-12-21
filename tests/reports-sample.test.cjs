@@ -56,10 +56,68 @@ test('Settings navigation shows one section and preserves master-data editing in
   }
   assert.doesNotMatch(vm.runInContext('renderSettings()', context), /data-settings-page="accounts"/);
   vm.runInContext("currentView = 'catalog'", context);
-  assert.match(vm.runInContext('renderCatalog()', context), /<fieldset class="catalog-fields" disabled>/);
-  assert.doesNotMatch(vm.runInContext('renderCatalog()', context), /data-action="add-catalog-item"/);
+  const adminCatalog = vm.runInContext('renderCatalog()', context);
+  assert.match(adminCatalog, /data-action="add-catalog-item"/);
+  assert.match(adminCatalog, /data-action="choose-catalog-csv"/);
+  assert.match(adminCatalog, /data-action="download-catalog-sample"/);
+  assert.doesNotMatch(adminCatalog, /<fieldset class="catalog-fields" disabled>/);
   vm.runInContext("driveHistoryReady = false; handleAction({dataset:{action:'settings-section',settingsPage:'drive'}})", context);
   assert.equal(vm.runInContext('settingsPage', context), 'drive');
+  vm.runInContext("state.settings.roleAssignments = [{email:'admin@example.test',role:'viewer'}]", context);
+  const viewerCatalog = vm.runInContext('renderCatalog()', context);
+  assert.match(viewerCatalog, /<fieldset class="catalog-fields" disabled>/);
+  assert.doesNotMatch(viewerCatalog, /data-action="add-catalog-item"/);
+  assert.doesNotMatch(viewerCatalog, /data-action="choose-catalog-csv"/);
+});
+
+test('line item CSV sample uses configured packages and import rejects invalid or duplicate rows', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    globalThis.Blob = class { constructor(parts) { this.text = parts.join(''); } };
+    globalThis.URL = { createObjectURL: (blob) => { window.sampleCsv = blob.text; return 'blob:sample'; }, revokeObjectURL() {} };
+    document.createElement = () => ({ click() {} });
+    downloadCatalogSampleCsv();
+    const packages = state.settings.packages;
+    const headers = ['name', 'description', ...packages.map((entry) => 'rate_' + entry.id)];
+    const row = ['Oak, bedroom', 'Built-in "wardrobe"', ...packages.map(() => '1200')];
+    const toCsvRow = (cells) => cells.map((cell) => '"' + cell.replace(/"/g, '""') + '"').join(',');
+    const imported = catalogItemsFromCsv([headers, row].map(toCsvRow).join('\\r\\n'), packages, []);
+    let duplicateError = '';
+    let missingRateError = '';
+    try { catalogItemsFromCsv([headers, row, row].map(toCsvRow).join('\\n'), packages, []); }
+    catch (error) { duplicateError = error.message; }
+    try { catalogItemsFromCsv([headers, ['Missing price', '', ...packages.map(() => '')]].map(toCsvRow).join('\\n'), packages, []); }
+    catch (error) { missingRateError = error.message; }
+    return JSON.stringify({ sample: window.sampleCsv, headers, imported, duplicateError, missingRateError });
+  })()`, context));
+  assert.ok(result.headers.every((header) => result.sample.includes(header)));
+  assert.equal(result.imported[0].name, 'Oak, bedroom');
+  assert.equal(result.imported[0].description, 'Built-in "wardrobe"');
+  assert.ok(result.imported[0].rates && Object.keys(result.imported[0].rates).length === result.headers.length - 2);
+  assert.match(result.duplicateError, /duplicates an existing or imported item/);
+  assert.match(result.missingRateError, /valid non-negative price/);
+});
+
+test('line item library supports adding and toggling a row into edit mode', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    currentView = 'catalog';
+    pageContent.querySelector = () => null;
+    globalThis.CSS = { escape: (value) => value };
+    showView = () => {};
+    handleAction({dataset:{action:'add-catalog-item'}});
+    const item = state.settings.items.find((entry) => entry.name === 'New line item');
+    const editMarkup = renderCatalog();
+    handleAction({dataset:{action:'done-catalog-item',catalogId:item.id}});
+    const doneMarkup = renderCatalog();
+    return JSON.stringify({item, editMarkup, doneMarkup});
+  })()`, context));
+  assert.ok(result.item);
+  assert.match(result.editMarkup, new RegExp(`data-library-id="${result.item.id}"[^>]*value="New line item"[^>]*maxlength="120"[^>]*aria-label="Line item name"`));
+  assert.doesNotMatch(result.editMarkup, new RegExp(`data-library-id="${result.item.id}"[^>]*readonly`));
+  assert.match(result.doneMarkup, new RegExp(`data-library-id="${result.item.id}"[^>]*readonly`));
 });
 
 test('added lead stages survive reload and appear in the pipeline, filters and dashboard', () => {

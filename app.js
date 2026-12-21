@@ -430,6 +430,10 @@ const ACTION_PERMISSIONS = {
   'remove-line': 'quotes.edit',
   'save-library': 'catalog.edit',
   'update-library': 'catalog.edit',
+  'edit-catalog-item': 'catalog.edit',
+  'done-catalog-item': 'catalog.edit',
+  'choose-catalog-csv': 'catalog.edit',
+  'download-catalog-sample': 'catalog.edit',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'convert-lead': 'leads.edit',
@@ -483,7 +487,9 @@ const ACTION_PERMISSIONS = {
   'ledger-remove-line': 'accounting.edit',
   'remove-authorized-signature': 'settings.edit',
   'remove-quotation-qr': 'settings.edit',
-  'delete-invoice-payment': 'invoices.edit'
+  'delete-invoice-payment': 'invoices.edit',
+  'edit-invoice-payment': 'invoices.edit',
+  'cancel-invoice-payment-edit': 'invoices.edit'
 };
 
 function permissionForInput(target) {
@@ -502,7 +508,7 @@ function permissionForInput(target) {
   if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
   if (target.closest('#projectMilestoneSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
-  if (target.closest('[data-invoice-payment-date-form]')) return 'invoices.edit';
+  if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
   if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined) return 'invoices.edit';
@@ -519,6 +525,7 @@ function permissionForInput(target) {
     || target.id === 'authorizedSignatureInput'
     || target.dataset.quotationQrInput !== undefined) return 'settings.edit';
   if (target.dataset.libraryId || target.dataset.libraryRate) return 'catalog.edit';
+  if (target.dataset.libraryImport !== undefined) return 'catalog.edit';
   if (target.dataset.quoteField || target.dataset.personTitle !== undefined || target.dataset.itemId || target.dataset.catalogSearch
     || target.dataset.itemPricingBasis || target.dataset.packageFinish) return 'quotes.edit';
   return '';
@@ -1962,7 +1969,9 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     packageId,
     presentationPackageId,
     packageFinishes,
+    discountType: raw.discountType === 'amount' ? 'amount' : 'percent',
     discountPercent: Math.min(100, Math.max(0, Number(raw.discountPercent) || 0)),
+    discountAmount: Math.min(ACCOUNTING_MAX_CENTS / 100, Math.max(0, Number(raw.discountAmount) || 0)),
     taxRate: Math.min(100, Math.max(0, Number(raw.taxRate) || 0)),
     terms: String(raw.terms ?? defaultTerms),
     packageDefinitions: snapshotPackages,
@@ -2041,6 +2050,7 @@ let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
 let quoteSearch = '';
 let sidebarCollapsed = true;
+let editingCatalogItemId = '';
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
 let storedQuoteEdits = {};
@@ -2058,6 +2068,7 @@ let projectDraftTasks = [];
 let projectDraftPayments = [];
 let projectDraftProgress = [];
 let editingInvoiceId = '';
+let editingInvoicePaymentId = '';
 let invoiceDraftSnapshot = null;
 let invoiceDraftItems = [];
 let invoiceEditBaseline = null;
@@ -2203,7 +2214,9 @@ function hydrateState(value) {
           || options.find((option) => option.name === selected);
         return [entry.id, selectedOption?.id || options[0]?.id || ''];
       })),
+      discountType: quote.discountType === 'amount' ? 'amount' : 'percent',
       discountPercent: Math.min(100, Math.max(0, Number(quote.discountPercent) || 0)),
+      discountAmount: Math.min(ACCOUNTING_MAX_CENTS / 100, Math.max(0, Number(quote.discountAmount) || 0)),
       taxRate: Math.min(100, Math.max(0, Number(quote.taxRate) || 0)),
       presentationPackageId: packages.some((entry) => entry.id === quote.presentationPackageId)
         ? quote.presentationPackageId
@@ -2338,11 +2351,12 @@ function hydrateState(value) {
     if (entry.deletedPayments !== undefined && (!Array.isArray(entry.deletedPayments)
       || entry.deletedPayments.some((payment) => !payment || typeof payment.id !== 'string' || !payment.id
         || typeof payment.amount !== 'number' || !Number.isFinite(payment.amount) || payment.amount <= 0
-        || typeof payment.date !== 'string' || typeof payment.mode !== 'string')
+        || typeof payment.date !== 'string' || typeof payment.mode !== 'string'
+        || (payment.note !== undefined && typeof payment.note !== 'string'))
       || new Set(entry.deletedPayments.map((payment) => payment.id)).size !== entry.deletedPayments.length)) {
       throw new Error(`Invoice ${entry.number} has invalid deleted payment history.`);
     }
-    const deletedPayments = (entry.deletedPayments || []).map(({ id, amount, date, mode }) => ({ id, amount, date, mode }));
+    const deletedPayments = (entry.deletedPayments || []).map(({ id, amount, date, mode, note }) => ({ id, amount, date, mode, note: String(note || '') }));
     if (entry.versions !== undefined && !Array.isArray(entry.versions)) {
       throw new Error(`Invoice ${entry.number} has invalid version history.`);
     }
@@ -2373,7 +2387,8 @@ function hydrateState(value) {
         id: String(payment.id || `${entry.id}-payment-${index + 1}`),
         amount: Math.round(Math.max(0, Number(payment.amount) || 0) * 100) / 100,
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(payment.date || '')) ? payment.date : '',
-        mode: String(payment.mode || '').trim()
+        mode: String(payment.mode || '').trim(),
+        note: String(payment.note || '')
       }))
       .filter((payment) => payment.amount > 0);
     for (const payment of payments) {
@@ -3013,7 +3028,9 @@ function packageQuoteTotals(quote, packageId) {
       : item.rate;
     return total + quoteLineAmountUnits(item) * Math.max(0, Number(rate) || 0);
   }, 0);
-  const discount = subtotal * Math.min(100, Math.max(0, Number(quote.discountPercent) || 0)) / 100;
+  const discount = quote.discountType === 'amount'
+    ? Math.min(subtotal, Math.max(0, Number(quote.discountAmount) || 0))
+    : subtotal * Math.min(100, Math.max(0, Number(quote.discountPercent) || 0)) / 100;
   const taxableAmount = Math.max(0, subtotal - discount);
   const tax = taxableAmount * Math.min(100, Math.max(0, Number(quote.taxRate) || 0)) / 100;
   return { subtotal, discount, taxableAmount, tax, grandTotal: taxableAmount + tax };
@@ -3033,7 +3050,7 @@ function quoteGroupId(quote) {
 
 function sameApprovedQuoteContent(first, second) {
   const fields = ['id', 'number', 'issueDate', 'validityDays', 'customerId', 'clientName', 'clientPhone',
-    'clientEmail', 'clientAddress', 'projectName', 'packageId', 'packageFinishes', 'discountPercent',
+    'clientEmail', 'clientAddress', 'projectName', 'packageId', 'packageFinishes', 'discountType', 'discountPercent', 'discountAmount',
     'taxRate', 'presentationPackageId', 'terms', 'items'];
   return sameJsonData(fields.map((field) => first[field]),fields.map((field) => second[field]));
 }
@@ -3134,6 +3151,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     else if (!beginQuoteEdit(state.currentQuoteId)) currentView = 'quotes';
   }
   if (currentView !== 'invoice') {
+    editingInvoicePaymentId = '';
     editingInvoiceId = '';
     invoiceDraftSnapshot = null;
     invoiceDraftItems = [];
@@ -4464,7 +4482,8 @@ function makeSampleHistory(base) {
     const quote = {
       id: quoteId, number: `DEMO-${suffix}`, issueDate: quoteDate, validityDays: 30,
       ...customerDocumentFields(customer), projectName: `Sample Project ${suffix}`, packageId, presentationPackageId: packageId,
-      packageFinishes: finishes, discountPercent: 0, taxRate: 0, terms: base.settings.terms, status: 'saved', createdAt: quoteTime, updatedAt: quoteTime,
+      packageFinishes: finishes, discountType: 'percent', discountPercent: 0, discountAmount: 0,
+      taxRate: 0, terms: base.settings.terms, status: 'saved', createdAt: quoteTime, updatedAt: quoteTime,
       items: [{ id: makeId('sample-line'), type: 'item', catalogId: '', name: 'Sample interior work', description: 'Fictional example', quantity: 1, pricingBasis: 'piece', sft: 1,
         rate, rates: Object.fromEntries(packages.map((entry) => [entry.id, rate])) }]
     };
@@ -5061,7 +5080,9 @@ function renderInvoiceEditor(invoice) {
           <label class="field-group"><span class="field-label">Email address</span><input class="form-control" name="clientEmail" type="email" maxlength="180" value="${escapeHtml(snapshot.clientEmail)}"></label>
           <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" name="clientAddress" maxlength="260" value="${escapeHtml(snapshot.clientAddress)}"></label>
           <label class="field-group"><span class="field-label">Invoice date (DD/MM/YYYY)</span><input class="form-control" name="issueDate" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${escapeHtml(snapshot.issueDateInput ?? dateInputValue(snapshot.issueDate))}"></label>
-          <label class="field-group"><span class="field-label">Discount (%)</span><input class="form-control" name="discountPercent" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.discountPercent)}"></label>
+          <label class="field-group"><span class="field-label">Discount type</span><select class="form-control" name="discountType" data-invoice-discount-type><option value="percent" ${snapshot.discountType !== 'amount' ? 'selected' : ''}>Percentage</option><option value="amount" ${snapshot.discountType === 'amount' ? 'selected' : ''}>Fixed amount</option></select></label>
+          <label class="field-group" data-invoice-discount-value="percent" ${snapshot.discountType === 'amount' ? 'hidden' : ''}><span class="field-label">Discount (%)</span><input class="form-control" name="discountPercent" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.discountPercent)}"></label>
+          <label class="field-group" data-invoice-discount-value="amount" ${snapshot.discountType !== 'amount' ? 'hidden' : ''}><span class="field-label">Discount amount (${escapeHtml(snapshot.companyDetails.currency)})</span><input class="form-control" name="discountAmount" type="number" min="0" max="${ACCOUNTING_MAX_CENTS / 100}" step="0.01" value="${escapeHtml(snapshot.discountAmount)}"></label>
           <label class="field-group"><span class="field-label">Tax (%)</span><input class="form-control" name="taxRate" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.taxRate)}"></label>
           ${finishOptions.length ? `<label class="field-group form-span-2"><span class="field-label">Material finish</span><select class="form-control" name="packageFinish">${finishOptions.map((option) =>
             `<option value="${escapeHtml(option.id)}" ${snapshot.packageFinishes[packageEntry.id] === option.id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`
@@ -5117,11 +5138,27 @@ function renderInvoiceEditLine(line, invoice, index) {
 
 function renderInvoicePayments(invoice) {
   const totals = invoicePaymentTotals(invoice);
-  const canDelete = editingInvoiceId !== invoice.id && hasPermission('invoices.edit');
+  const canManage = editingInvoiceId !== invoice.id && hasPermission('invoices.edit');
   const rows = [...invoice.payments].sort((first, second) => second.date.localeCompare(first.date))
-    .map((payment) => `<tr><td>${editingInvoiceId !== invoice.id && hasPermission('invoices.edit')
-      ? `<form data-invoice-payment-date-form data-payment-id="${escapeHtml(payment.id)}" class="ledger-payment-date"><label><span class="field-help">Payment date</span><input class="form-control" type="date" name="date" value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}" required></label><button class="button button-secondary button-small" type="submit">Save date</button></form>`
-      : payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td><td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td>${canDelete ? `<td><button class="table-action table-action-danger" type="button" data-action="delete-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" aria-label="Delete ${escapeHtml(money(payment.amount, invoice.snapshot.companyDetails.currency))} payment">Delete</button></td>` : ''}</tr>`)
+    .map((payment) => {
+      const editingThisPayment = editingInvoicePaymentId === payment.id;
+      const canManagePayment = canManage && (!editingInvoicePaymentId || editingThisPayment);
+      return `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td>
+      <td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td>
+      <td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td>
+      ${canManage ? `<td>${canManagePayment ? `<button class="table-action" type="button" data-action="edit-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" ${editingThisPayment ? 'disabled' : ''}>${editingThisPayment ? 'Editing' : 'Edit'}</button>
+        ${editingThisPayment ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" aria-label="Delete ${escapeHtml(money(payment.amount, invoice.snapshot.companyDetails.currency))} payment">Delete</button>`}` : '—'}</td>` : ''}
+    </tr>${canManage && editingThisPayment ? `<tr><td colspan="5"><form data-invoice-payment-edit data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" class="invoice-payment-edit">
+      <label class="field-group"><span class="field-label">Amount received (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required value="${escapeHtml(payment.amount)}"></label>
+      <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" name="date" type="date" required value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}"></label>
+      <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required>
+        ${['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', ...(payment.mode && !['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque'].includes(payment.mode) ? [payment.mode] : [])]
+          .map((mode) => `<option value="${escapeHtml(mode)}" ${payment.mode === mode ? 'selected' : ''}>${escapeHtml(mode)}</option>`).join('')}
+      </select></label>
+      <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt">${escapeHtml(payment.note || '')}</textarea></label>
+      <div class="lead-form-actions"><button class="button button-secondary button-small" type="submit">Save receipt</button><button class="button button-small" type="button" data-action="cancel-invoice-payment-edit">Cancel</button></div>
+    </form></td></tr>` : ''}`;
+    })
     .join('');
   return `<section class="section-card invoice-payment-panel">
     <div class="section-card-heading"><div><h2>Payments</h2><p>Record payments received against ${escapeHtml(invoice.number)}.</p></div>
@@ -5138,12 +5175,13 @@ function renderInvoicePayments(invoice) {
         <label class="field-group"><span class="field-label">Received amount (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
         <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(localDateString())}"></label>
         <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required><option value="">Select mode</option><option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></label>
+        <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt"></textarea></label>
         <button class="button button-secondary" type="submit">Add payment</button>
       </form>`}
       <div class="quote-table-wrap invoice-payment-table-wrap">
         <table class="project-invoice-table invoice-payment-table">
-          <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th>${canDelete ? '<th>Action</th>' : ''}</tr></thead>
-          <tbody>${rows || `<tr><td colspan="${canDelete ? 4 : 3}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
+          <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th><th>Receipt note</th>${canManage ? '<th>Action</th>' : ''}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="${canManage ? 5 : 4}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -5790,12 +5828,12 @@ function renderPaymentHistory(payments, received, currency) {
   const history = [...payments].sort((first, second) =>
     String(first.date || '').localeCompare(String(second.date || '')));
   const rows = history.length
-    ? history.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td class="project-invoice-amount">${money(payment.amount, currency)}</td></tr>`).join('')
-    : '<tr><td colspan="3" class="project-invoice-empty">No payments recorded.</td></tr>';
+    ? history.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td class="project-invoice-amount">${money(payment.amount, currency)}</td><td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="project-invoice-empty">No payments recorded.</td></tr>';
   return `<table class="project-invoice-table">
-    <thead><tr><th>Date</th><th>Mode</th><th>Amount</th></tr></thead>
+    <thead><tr><th>Date</th><th>Mode</th><th>Amount</th><th>Note</th></tr></thead>
     <tbody>${rows}</tbody>
-    ${history.length ? `<tfoot><tr><td colspan="2">Total received</td><td class="project-invoice-amount">${money(received, currency)}</td></tr></tfoot>` : ''}
+    ${history.length ? `<tfoot><tr><td colspan="2">Total received</td><td class="project-invoice-amount">${money(received, currency)}</td><td></td></tr></tfoot>` : ''}
   </table>`;
 }
 
@@ -6495,9 +6533,14 @@ function renderBuilder(quote) {
           <div class="section-card-body">
             <div class="builder-package-totals">${renderBuilderPackageTotals(quote)}</div>
             <div class="summary-line summary-discount">
-              <label class="summary-percent">Discount <input class="form-control" type="number" data-quote-field="discountPercent" min="0" max="100" step="any" value="${escapeHtml(quote.discountPercent)}" inputmode="decimal"> %</label>
+              <label class="field-group"><span class="field-label">Discount type</span><select class="form-control" data-quote-field="discountType" data-discount-type>
+                <option value="percent" ${quote.discountType !== 'amount' ? 'selected' : ''}>Percentage</option>
+                <option value="amount" ${quote.discountType === 'amount' ? 'selected' : ''}>Fixed amount</option>
+              </select></label>
+              <label class="field-group" data-discount-value="percent" ${quote.discountType === 'amount' ? 'hidden' : ''}><span class="field-label">Discount (%)</span><input class="form-control" type="number" data-quote-field="discountPercent" min="0" max="100" step="any" value="${escapeHtml(quote.discountPercent)}" inputmode="decimal"></label>
+              <label class="field-group" data-discount-value="amount" ${quote.discountType !== 'amount' ? 'hidden' : ''}><span class="field-label">Discount amount (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="number" data-quote-field="discountAmount" min="0" max="${ACCOUNTING_MAX_CENTS / 100}" step="0.01" value="${escapeHtml(quote.discountAmount)}" inputmode="decimal"></label>
             </div>
-            <p class="field-help field-grid-gap">Set tax to 0% if it does not apply. Confirm rates and tax treatment before sending.</p>
+            <p class="field-help field-grid-gap">A fixed discount applies to each package alternative and cannot reduce it below zero. Set tax to 0% if it does not apply.</p>
           </div>
         </section>
 
@@ -6640,9 +6683,9 @@ function renderInvoicePaperPayments(invoice) {
   return `<div class="quote-section-label">Payments received to ${formatDate(localDateString())}</div>
     <section class="quote-payments" aria-label="Payments received and balance due">
       <table class="quote-payments-table">
-        <thead><tr><th>Date</th><th>Mode</th><th>Amount received</th></tr></thead>
-        <tbody>${payments.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td>${money(payment.amount, currency)}</td></tr>`).join('')
-          || '<tr><td colspan="3">No payments received yet.</td></tr>'}</tbody>
+        <thead><tr><th>Date</th><th>Mode</th><th>Amount received</th><th>Note</th></tr></thead>
+        <tbody>${payments.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td>${money(payment.amount, currency)}</td><td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td></tr>`).join('')
+          || '<tr><td colspan="4">No payments received yet.</td></tr>'}</tbody>
       </table>
       <div class="quote-totals">
         <div class="quote-total-line"><span>Invoice total</span><strong>${money(totals.invoiceTotal, currency)}</strong></div>
@@ -6700,7 +6743,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
           <div class="quote-totals">
             <strong class="quote-totals-package">${escapeHtml(entry.name)}</strong>
             <div class="quote-total-line"><span>Subtotal</span><strong>${formatPaperMoney(finishTotals.subtotal)}</strong></div>
-            ${quote.discountPercent > 0 ? `<div class="quote-total-line"><span>Discount (${escapeHtml(quote.discountPercent)}%)</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
+            ${finishTotals.discount > 0 ? `<div class="quote-total-line"><span>${quote.discountType === 'amount' ? 'Discount' : `Discount (${escapeHtml(quote.discountPercent)}%)`}</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
             ${quote.taxRate > 0 ? `<div class="quote-total-line"><span>Tax (${escapeHtml(quote.taxRate)}%)</span><strong>${formatPaperMoney(finishTotals.tax)}</strong></div>` : ''}
             <div class="quote-total-line quote-total-grand"><span>${escapeHtml(entry.name)} total</span><strong>${formatPaperMoney(finishTotals.grandTotal)}</strong></div>
           </div>
@@ -6723,7 +6766,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
 }
 
 function renderCatalog() {
-  const editable = currentView === 'settings' && hasPermission('settings.edit');
+  const editable = hasPermission('catalog.edit');
   const packageHeaders = state.settings.packages.map((entry) => `<span>${escapeHtml(entry.name)} price / sft</span>`).join('');
   const rows = state.settings.items.length
     ? state.settings.items.map((item) => renderCatalogRow(item, editable)).join('')
@@ -6734,17 +6777,21 @@ function renderCatalog() {
       <div><p class="eyebrow">The details that make a home</p><h1>Line item library</h1><p>Choose a pricing basis, then set the rate for each finish.</p></div>
       ${editable ? '<button class="button button-primary" type="button" data-action="add-catalog-item">+ Add a line item</button>' : ''}
     </div>
-    <div class="toolbar"><span class="field-help">${state.settings.items.length} ${state.settings.items.length === 1 ? 'saved item' : 'saved items'} · price for each finish can be changed on a quotation</span></div>
+    <div class="toolbar">
+      <span class="field-help">${state.settings.items.length} ${state.settings.items.length === 1 ? 'saved item' : 'saved items'} · price for each finish can be changed on a quotation</span>
+      ${editable ? `<div class="catalog-toolbar-actions">
+        <button class="button button-secondary button-small" type="button" data-action="download-catalog-sample">Download sample CSV</button>
+        <button class="button button-secondary button-small" type="button" data-action="choose-catalog-csv">Import CSV</button>
+        <input id="catalogCsvInput" type="file" accept=".csv,text/csv" data-library-import hidden>
+      </div>` : ''}
+    </div>
     <section class="panel">
       <div class="panel-heading"><div><h2>Your line items</h2><div class="panel-subtitle">All package rates are per square foot. Quotation edits stay with that client; save the updated price here when you want it in the library too.</div></div></div>
       <div class="panel-body">
-        ${editable ? '' : '<p class="field-help">An Admin can manage library items in Settings → Line item library.</p>'}
+        ${editable ? '<p class="field-help">Choose Edit to change an item. Changes save automatically as you edit.</p>' : '<p class="field-help">An Admin can manage library items in Settings → Line item library.</p>'}
         <fieldset class="catalog-fields" ${editable ? '' : 'disabled'}>
         <div class="catalog-headings" aria-hidden="true"><span>Line item</span><span>Short description</span>${packageHeaders}<span></span></div>
         <div id="catalogRows">${rows}</div>
-        ${editable ? `<div class="editor-add-actions editor-add-actions-top">
-          <button class="button button-secondary" type="button" data-action="add-catalog-item">+ Add to library</button>
-        </div>` : ''}
         </fieldset>
       </div>
     </section>
@@ -7031,20 +7078,24 @@ async function uploadQuotationQrCode(code, file) {
 }
 
 function renderCatalogRow(item, editable) {
+  const editing = editable && editingCatalogItemId === item.id;
   const packagePrices = state.settings.packages.map((entry) => {
     const rate = Math.max(0, Number(item.rates?.[entry.id]) || 0);
     return `
       <label class="field-group"><span class="field-label" hidden>${escapeHtml(entry.name)} price</span>
-        <input class="form-control" type="number" data-library-rate="${escapeHtml(item.id)}" data-package-id="${escapeHtml(entry.id)}" min="${rateStepBase(rate)}" step="100" value="${escapeHtml(rate)}" aria-label="${escapeHtml(item.name || 'Line item')} ${escapeHtml(entry.name)} price per square foot" inputmode="decimal">
+        <input class="form-control" type="number" data-library-rate="${escapeHtml(item.id)}" data-package-id="${escapeHtml(entry.id)}" min="${rateStepBase(rate)}" step="100" value="${escapeHtml(rate)}" aria-label="${escapeHtml(item.name || 'Line item')} ${escapeHtml(entry.name)} price per square foot" inputmode="decimal" ${editing ? '' : 'readonly'}>
       </label>`;
   }).join('');
 
   return `
     <div class="catalog-item-row" data-catalog-row="${escapeHtml(item.id)}">
-      <label class="field-group"><span class="field-label" hidden>Line item name</span><input class="form-control" data-library-field="name" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.name)}" placeholder="Line item name" maxlength="120" aria-label="Line item name"></label>
-      <label class="field-group"><span class="field-label" hidden>Description</span><input class="form-control" data-library-field="description" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.description)}" placeholder="Room or detail" maxlength="160" aria-label="Line item description"></label>
+      <label class="field-group"><span class="field-label" hidden>Line item name</span><input class="form-control" data-library-field="name" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.name)}" placeholder="Line item name" maxlength="120" aria-label="Line item name" ${editing ? '' : 'readonly'}></label>
+      <label class="field-group"><span class="field-label" hidden>Description</span><input class="form-control" data-library-field="description" data-library-id="${escapeHtml(item.id)}" value="${escapeHtml(item.description)}" placeholder="Room or detail" maxlength="160" aria-label="Line item description" ${editing ? '' : 'readonly'}></label>
       ${packagePrices}
-      ${editable ? `<button class="icon-button icon-button-danger catalog-remove" type="button" data-action="remove-catalog-item" data-catalog-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name || 'line item')}">×</button>` : ''}
+      ${editable ? `<div class="catalog-row-actions">
+        <button class="button button-secondary button-small" type="button" data-action="${editing ? 'done-catalog-item' : 'edit-catalog-item'}" data-catalog-id="${escapeHtml(item.id)}">${editing ? 'Done' : 'Edit'}</button>
+        <button class="icon-button icon-button-danger catalog-remove" type="button" data-action="remove-catalog-item" data-catalog-id="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name || 'line item')}">×</button>
+      </div>` : ''}
     </div>
   `;
 }
@@ -7349,7 +7400,9 @@ function createQuote(copyQuote = null, customer = null) {
       entry.id,
       packageFinishOptions(entry)[0]?.id || ''
     ])),
+    discountType: 'percent',
     discountPercent: 0,
+    discountAmount: 0,
     taxRate: state.settings.defaultTax,
     terms: state.settings.terms,
     status: 'draft',
@@ -7379,7 +7432,9 @@ function createQuote(copyQuote = null, customer = null) {
       const selected = copyQuote.packageFinishes?.[entry.id];
       return [entry.id, options.some((option) => option.id === selected) ? selected : options[0]?.id || ''];
     }));
+    quote.discountType = copyQuote.discountType === 'amount' ? 'amount' : 'percent';
     quote.discountPercent = copyQuote.discountPercent;
+    quote.discountAmount = copyQuote.discountAmount;
     quote.taxRate = copyQuote.taxRate;
     quote.terms = copyQuote.terms;
     quote.items = copyQuote.items.map((item) => {
@@ -7487,6 +7542,10 @@ function approveQuote(quoteId) {
 function updateQuote(quote, key, value) {
   if (key === 'discountPercent' || key === 'taxRate') {
     quote[key] = Math.min(100, Math.max(0, Number(value) || 0));
+  } else if (key === 'discountAmount') {
+    quote[key] = Math.min(ACCOUNTING_MAX_CENTS / 100, Math.max(0, Number(value) || 0));
+  } else if (key === 'discountType') {
+    quote[key] = value === 'amount' ? 'amount' : 'percent';
   } else if (key === 'validityDays') {
     quote[key] = Math.min(365, Math.max(1, Number(value) || 1));
   } else if (key === 'issueDate') {
@@ -7929,7 +7988,9 @@ function readInvoiceDraftSnapshot() {
     clientAddress: String(values.get('clientAddress') || ''),
     issueDate: parseDisplayDate(values.get('issueDate')) || '',
     issueDateInput: String(values.get('issueDate') || ''),
+    discountType: String(values.get('discountType') || 'percent') === 'amount' ? 'amount' : 'percent',
     discountPercent: String(values.get('discountPercent') ?? ''),
+    discountAmount: String(values.get('discountAmount') ?? ''),
     taxRate: String(values.get('taxRate') ?? ''),
     packageFinishes,
     terms: String(values.get('terms') || ''),
@@ -8243,14 +8304,16 @@ function addInvoicePayment() {
   const amount = Number.isFinite(amountValue) ? Math.round(amountValue * 100) / 100 : 0;
   const date = parseDisplayDate(values.get('date')) || '';
   const mode = String(values.get('mode') || '').trim();
-  if (!Number.isSafeInteger(Math.round(amount * 100)) || amount <= 0 || amount > ACCOUNTING_MAX_CENTS / 100 || !validAccountingDate(date) || !mode) {
+  const note = String(values.get('note') || '');
+  if (!Number.isSafeInteger(Math.round(amount * 100)) || amount <= 0 || amount > ACCOUNTING_MAX_CENTS / 100
+    || !validAccountingDate(date) || !mode || note.length > 2000) {
     showToast('Enter a valid payment amount up to 1,000,000,000, date and payment mode.', true);
     return;
   }
   const previousPayments = invoice.payments.slice();
   const previousUpdatedAt = invoice.updatedAt;
   const previousActivity = state.activityLog;
-  invoice.payments.push({ id: makeId('payment'), amount, date, mode });
+  invoice.payments.push({ id: makeId('payment'), amount, date, mode, note });
   invoice.updatedAt = new Date().toISOString();
   addActivity('payment-recorded', 'invoice', invoice.id, `Payment recorded for invoice ${invoice.number}`);
   if (!saveState()) {
@@ -8263,34 +8326,54 @@ function addInvoicePayment() {
   showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
-function updateInvoicePaymentDate(form) {
-  const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
-  const payment = invoice?.payments.find((entry) => entry.id === form.dataset.paymentId);
-  const date = String(new FormData(form).get('date') || '');
-  if (!driveHistoryReady || !navigator.onLine || !payment || !validAccountingDate(date)) {
-    return showToast(storageCopy('Connect to Drive and enter a valid date for an existing payment.', 'Connect to the workspace and enter a valid date for an existing payment.', 'Demo storage must be available; enter a valid date for an existing payment.'), true);
+function updateInvoicePayment(form) {
+  const invoiceId = form.dataset.invoiceId;
+  const invoice = state.invoices.find((entry) => entry.id === invoiceId);
+  const matches = invoice?.payments.filter((entry) => entry.id === form.dataset.paymentId) || [];
+  if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot edit invoice payments.', true);
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || editingInvoiceId || matches.length !== 1) {
+    return showToast(storageCopy('Finish invoice editing, connect to Drive, and wait for sync before editing a receipt.', 'Finish invoice editing, connect to the workspace, and wait for saving before editing a receipt.', 'Finish invoice editing and ensure demo storage is available before editing a receipt.'), true);
   }
-  if (date === payment.date) return showToast('The payment date is unchanged.');
-  if (!window.confirm('Changing the payment date restates financial reports. Save this correction?')) return;
-  const oldDate = payment.date;
+  const payment = matches[0];
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const rawAmount = Number(values.get('amount'));
+  const amount = Number.isFinite(rawAmount) ? Math.round(rawAmount * 100) / 100 : 0;
+  const date = String(values.get('date') || '');
+  const mode = String(values.get('mode') || '').trim();
+  const note = String(values.get('note') || '');
+  if (!Number.isSafeInteger(Math.round(amount * 100)) || amount <= 0 || amount > ACCOUNTING_MAX_CENTS / 100
+    || !validAccountingDate(date) || !mode || note.length > 2000) {
+    return showToast('Enter a valid amount, date, payment mode, and a note no longer than 2,000 characters.', true);
+  }
+  const updatedPayment = { ...payment, amount, date, mode, note };
+  if (sameJsonData(payment, updatedPayment)) {
+    editingInvoicePaymentId = '';
+    showView('invoice', { syncDrive: false });
+    return showToast('The payment receipt is unchanged.');
+  }
+  if ((payment.amount !== amount || payment.date !== date)
+    && !window.confirm('Changing the amount or date changes the invoice balance and restates financial reports. Save this correction?')) return;
+  const previousPayment = { ...payment };
   const oldUpdatedAt = invoice.updatedAt;
   const oldActivity = state.activityLog;
-  payment.date = date;
+  Object.assign(payment, updatedPayment);
   invoice.updatedAt = new Date().toISOString();
-  addActivity('updated', 'invoice', invoice.id, `Payment date corrected for invoice ${invoice.number}`);
+  addActivity('updated', 'invoice', invoice.id, `Payment receipt updated for invoice ${invoice.number}`);
   if (!saveState()) {
-    payment.date = oldDate;
+    Object.assign(payment, previousPayment);
     invoice.updatedAt = oldUpdatedAt;
     state.activityLog = oldActivity;
     return;
   }
+  editingInvoicePaymentId = '';
   showView('invoice', { syncDrive: false });
-  showToast(`Payment date updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  showToast(`Payment receipt updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
 async function deleteInvoicePayment(invoiceId, paymentId) {
   if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot delete invoice payments.', true);
-  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || editingInvoiceId) {
+  if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || editingInvoiceId || editingInvoicePaymentId) {
     return showToast(storageCopy('Connect to Drive, finish editing the invoice, and wait for any sync to finish before deleting a payment.', 'Connect to the workspace, finish editing the invoice, and wait for saving before deleting a payment.', 'Finish editing the invoice and ensure demo storage is available before deleting a payment.'), true);
   }
   const invoice = state.invoices.find((entry) => entry.id === invoiceId);
@@ -8661,11 +8744,153 @@ function addCatalogItem() {
   };
   state.settings.items.push(item);
   state.settings.updatedAt = item.updatedAt;
-  saveState();
-  showView('settings');
+  editingCatalogItemId = item.id;
+  const view = currentView;
+  if (!saveState()) {
+    state.settings.items = state.settings.items.filter((entry) => entry.id !== item.id);
+    editingCatalogItemId = '';
+    return;
+  }
+  showView(view, { syncDrive: false });
   const itemInput = pageContent.querySelector(`[data-library-id="${CSS.escape(item.id)}"][data-library-field="name"]`);
   itemInput?.focus();
   itemInput?.select();
+}
+
+function catalogCsvRows(text) {
+  if (typeof text !== 'string' || text.length > 2 * 1024 * 1024) throw new Error('CSV files must be smaller than 2 MB.');
+  const source = text.replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  let closedQuote = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (quoted) {
+      if (character === '"' && source[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+        closedQuote = true;
+      } else {
+        field += character;
+      }
+      continue;
+    }
+    if (character === ',' || character === '\n' || character === '\r') {
+      row.push(field.trim());
+      field = '';
+      closedQuote = false;
+      if (character === ',') continue;
+      if (character === '\r' && source[index + 1] === '\n') index += 1;
+      if (row.some((cell) => cell !== '')) rows.push(row);
+      row = [];
+      continue;
+    }
+    if (character === '"' && field === '' && !closedQuote) {
+      quoted = true;
+      continue;
+    }
+    if (closedQuote && !/\s/.test(character)) throw new Error('CSV contains unexpected text after a quoted value.');
+    if (!closedQuote) field += character;
+  }
+  if (quoted) throw new Error('CSV has an unclosed quoted value.');
+  row.push(field.trim());
+  if (row.some((cell) => cell !== '')) rows.push(row);
+  if (!rows.length) throw new Error('CSV is empty.');
+  return rows;
+}
+
+function catalogItemsFromCsv(text, packages = state.settings.packages, existingItems = state.settings.items) {
+  const rows = catalogCsvRows(text);
+  const headers = rows[0].map((header) => normalizeCatalogSearch(header));
+  const nameColumn = headers.findIndex((header) => ['name', 'item name', 'line item'].includes(header));
+  const descriptionColumn = headers.findIndex((header) => ['description', 'short description'].includes(header));
+  if (nameColumn < 0) throw new Error('CSV needs a name column. Download the sample CSV for the required format.');
+  const packageColumns = packages.map((entry) => {
+    const id = normalizeCatalogSearch(entry.id);
+    const name = normalizeCatalogSearch(entry.name);
+    const matches = headers.flatMap((header, index) =>
+      header === id || header === `rate ${id}` || header === name || header === `${name} rate` || header === `${name} price`
+        ? [index] : []);
+    if (matches.length !== 1) throw new Error(`CSV needs exactly one price column for ${entry.name}. Download the current sample CSV.`);
+    return [entry.id, matches[0], entry.name];
+  });
+  if (rows.length - 1 > 2000) throw new Error('Import no more than 2,000 line items at a time.');
+  const names = new Set(existingItems.map((item) => normalizeCatalogSearch(item.name)));
+  const imported = [];
+  for (const [index, row] of rows.slice(1).entries()) {
+    if (row.length !== headers.length && row.slice(headers.length).some(Boolean)) {
+      throw new Error(`CSV row ${index + 2} has more columns than the header.`);
+    }
+    if (row.length < headers.length) throw new Error(`CSV row ${index + 2} is missing one or more columns.`);
+    const name = String(row[nameColumn] || '').trim();
+    const description = descriptionColumn < 0 ? '' : String(row[descriptionColumn] || '').trim();
+    if (!name || name.length > 120) throw new Error(`CSV row ${index + 2} needs an item name of 1–120 characters.`);
+    if (description.length > 160) throw new Error(`CSV row ${index + 2} description must be 160 characters or fewer.`);
+    const key = normalizeCatalogSearch(name);
+    if (names.has(key)) throw new Error(`CSV row ${index + 2} duplicates an existing or imported item: ${name}.`);
+    names.add(key);
+    const rates = {};
+    for (const [packageId, column, packageName] of packageColumns) {
+      const rawRate = String(row[column] || '').trim();
+      const rate = Number(rawRate);
+      if (!rawRate || !Number.isFinite(rate) || rate < 0 || rate > ACCOUNTING_MAX_CENTS / 100) {
+        throw new Error(`CSV row ${index + 2} needs a valid non-negative price for ${packageName}.`);
+      }
+      rates[packageId] = Math.round(rate * 100) / 100;
+    }
+    imported.push({ id: makeId('catalog'), name, description, rates });
+  }
+  if (!imported.length) throw new Error('CSV has a header but no line items.');
+  return imported;
+}
+
+function downloadCatalogSampleCsv() {
+  const headers = ['name', 'description', ...state.settings.packages.map((entry) => `rate_${entry.id}`)];
+  const sample = ['Sample wardrobe', 'Bedroom storage', ...state.settings.packages.map((_, index) =>
+    String(1200 + index * 400))];
+  const csv = [headers, sample].map((row) => row.map((value) =>
+    `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([`\uFEFF${csv}\r\n`], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'line-item-library-sample.csv';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function importCatalogCsv(file) {
+  if (!file || !hasPermission('catalog.edit')) return;
+  if (!/\.csv$/i.test(file.name)) return showToast('Choose a .csv file to import.', true);
+  if (file.size > 2 * 1024 * 1024) return showToast('CSV files must be smaller than 2 MB.', true);
+  const workspace = state;
+  const account = driveAccountEmail;
+  const settingsUpdatedAt = state.settings.updatedAt;
+  try {
+    const text = await file.text();
+    if (state !== workspace || driveAccountEmail !== account || !hasPermission('catalog.edit')
+      || state.settings.updatedAt !== settingsUpdatedAt) {
+      throw new Error('The workspace changed while the CSV was loading. Review the current library and try again.');
+    }
+    const imported = catalogItemsFromCsv(text);
+    const previousItems = state.settings.items;
+    const previousUpdatedAt = state.settings.updatedAt;
+    const now = new Date().toISOString();
+    state.settings.items = [...previousItems, ...imported.map((item) => ({ ...item, updatedAt: now }))];
+    state.settings.updatedAt = now;
+    if (!saveState()) {
+      state.settings.items = previousItems;
+      state.settings.updatedAt = previousUpdatedAt;
+      return;
+    }
+    showView(currentView, { syncDrive: false });
+    showToast(`${imported.length} line item${imported.length === 1 ? '' : 's'} imported.`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The CSV could not be imported.', true);
+  }
 }
 
 function addPackage() {
@@ -9831,6 +10056,21 @@ function handleAction(button) {
     if (code && window.confirm(`Remove the ${code.label} QR code from future quotations?`)) saveQuotationQrCode(code, '');
     return;
   }
+  if (action === 'edit-invoice-payment') {
+    const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
+    if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || editingInvoiceId
+      || (editingInvoicePaymentId && editingInvoicePaymentId !== button.dataset.paymentId)
+      || invoice?.payments.filter((entry) => entry.id === button.dataset.paymentId).length !== 1) {
+      return showToast('Reconnect and finish invoice editing before opening this payment receipt.', true);
+    }
+    state.currentInvoiceId = invoice.id;
+    editingInvoicePaymentId = button.dataset.paymentId;
+    return showView('invoice', { syncDrive: false });
+  }
+  if (action === 'cancel-invoice-payment-edit') {
+    editingInvoicePaymentId = '';
+    return showView('invoice', { syncDrive: false });
+  }
   if (action === 'delete-invoice-payment') {
     void deleteInvoicePayment(button.dataset.invoiceId, button.dataset.paymentId);
     return;
@@ -9863,6 +10103,10 @@ function handleAction(button) {
   const settingsActions = [
     'add-catalog-item',
     'remove-catalog-item',
+    'edit-catalog-item',
+    'done-catalog-item',
+    'choose-catalog-csv',
+    'download-catalog-sample',
     'add-package',
     'remove-package',
     'add-package-finish-option',
@@ -10256,6 +10500,14 @@ function handleAction(button) {
       return showToast(`${line.name} and its package prices were updated in the line item library.`);
     }
   }
+  if (action === 'edit-catalog-item' || action === 'done-catalog-item') {
+    const item = state.settings.items.find((entry) => entry.id === button.dataset.catalogId);
+    if (!item) return showToast('This line item could not be found.', true);
+    editingCatalogItemId = action === 'edit-catalog-item' ? item.id : '';
+    return showView(currentView, { syncDrive: false });
+  }
+  if (action === 'choose-catalog-csv') return document.getElementById('catalogCsvInput')?.click();
+  if (action === 'download-catalog-sample') return downloadCatalogSampleCsv();
   if (action === 'add-catalog-item') return addCatalogItem();
   if (action === 'remove-catalog-item') {
     const item = state.settings.items.find((entry) => entry.id === button.dataset.catalogId);
@@ -10265,7 +10517,7 @@ function handleAction(button) {
     state.deletedCatalogItemIds = [...new Set([...(state.deletedCatalogItemIds || []), item.id])];
     state.settings.updatedAt = new Date().toISOString();
     saveState();
-    showView('settings');
+    showView(currentView, { syncDrive: false });
     return showToast(`${item.name || 'Line item'} was removed from the library.`);
   }
   if (action === 'add-package') return addPackage();
@@ -10502,10 +10754,10 @@ document.addEventListener('submit', (event) => {
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
     addInvoicePayment();
   }
-  if (event.target instanceof HTMLFormElement && event.target.dataset.invoicePaymentDateForm !== undefined) {
+  if (event.target instanceof HTMLFormElement && event.target.dataset.invoicePaymentEdit !== undefined) {
     event.preventDefault();
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot edit invoice payments.', true);
-    updateInvoicePaymentDate(event.target);
+    updateInvoicePayment(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'leadForm') {
     event.preventDefault();
@@ -10908,6 +11160,13 @@ document.addEventListener('change', (event) => {
     return;
   }
 
+  if (target instanceof HTMLInputElement && target.dataset.libraryImport !== undefined) {
+    const file = target.files?.[0];
+    target.value = '';
+    if (file) void importCatalogCsv(file);
+    return;
+  }
+
   if (target instanceof HTMLInputElement && target.dataset.termsColor !== undefined) {
     applyTermsFormatting('foreColor', target.value);
     return;
@@ -10949,6 +11208,25 @@ document.addEventListener('change', (event) => {
     selectedQuoteApprovalId = target.value;
     selectedQuoteApprovalQuoteId = state.currentQuoteId;
     showView('builder', { syncDrive: false });
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.discountType !== undefined) {
+    const quote = findQuote();
+    if (!quote) return;
+    updateQuote(quote, 'discountType', target.value);
+    for (const control of pageContent.querySelectorAll('[data-discount-value]')) {
+      control.hidden = control.dataset.discountValue !== target.value;
+    }
+    refreshQuoteEditor(quote);
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.invoiceDiscountType !== undefined) {
+    for (const control of pageContent.querySelectorAll('[data-invoice-discount-value]')) {
+      control.hidden = control.dataset.invoiceDiscountValue !== target.value;
+    }
+    if (editingInvoiceId) backupInvoiceEdit();
     return;
   }
 

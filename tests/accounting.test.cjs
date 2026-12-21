@@ -465,7 +465,55 @@ test('adding a payment updates cashbook and ledger after reload, and failed save
   assert.equal(result.afterFailure, result.count);
   assert.equal(result.activityAfterFailure, result.activityCount);
   assert.equal(result.unchangedTimestamp, true);
-  assert.match(result.paymentHtml, /data-invoice-payment-date-form/);
+  assert.match(result.paymentHtml, /Receipt note/);
+  assert.match(result.paymentHtml, /data-action="edit-invoice-payment"/);
+});
+
+test('editing an invoice receipt saves amount, date, mode and note for the statement', () => {
+  const context = appContext();
+  context.FormData = class {
+    get(key) { return { amount: '25.50', date: '2026-03-16', mode: 'Card', note: 'Corrected at customer request' }[key] ?? null; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    const invoice = state.invoices[0];
+    invoice.payments = [{id:'payment-edit', amount:20, date:'2026-03-15', mode:'UPI', note:'Old note'}];
+    invoice.snapshot.companyDetails.currency = 'INR';
+    driveHistoryReady = true;
+    driveSyncInProgress = false;
+    replacingHistory = false;
+    editingInvoiceId = '';
+    editingInvoicePaymentId = 'payment-edit';
+    showView = () => {};
+    showToast = () => {};
+    saveState = () => true;
+    const editHtml = renderInvoicePayments(invoice);
+    updateInvoicePayment({
+      dataset:{invoiceId:invoice.id,paymentId:'payment-edit'},
+      reportValidity:() => true
+    });
+    const reloaded = hydrateState(JSON.parse(JSON.stringify(state)));
+    const savedInvoice = reloaded.invoices.find((entry) => entry.id === invoice.id);
+    return JSON.stringify({
+      amountInput:editHtml.includes('name="amount"'),
+      dateInput:editHtml.includes('name="date"'),
+      modeInput:editHtml.includes('name="mode"'),
+      noteInput:editHtml.includes('name="note"'),
+      payment:savedInvoice.payments[0],
+      paymentHtml:renderInvoicePayments(savedInvoice),
+      statementHtml:renderInvoicePaymentStatement(savedInvoice)
+    });
+  })()`, context));
+  assert.equal(result.amountInput, true);
+  assert.equal(result.dateInput, true);
+  assert.equal(result.modeInput, true);
+  assert.equal(result.noteInput, true);
+  assert.equal(result.payment.amount, 25.5);
+  assert.equal(result.payment.date, '2026-03-16');
+  assert.equal(result.payment.mode, 'Card');
+  assert.equal(result.payment.note, 'Corrected at customer request');
+  assert.match(result.paymentHtml, /Corrected at customer request/);
+  assert.match(result.statementHtml, /Corrected at customer request/);
 });
 
 test('cashbook and ledger expose receipt and activation information according to role', () => {

@@ -850,6 +850,32 @@ test('catalog picker sorts names alphabetically without changing the library', (
   assert.deepEqual(result.library, ['wardrobe', 'kitchen', 'wall', 'cafe']);
 });
 
+test('fixed quotation discounts are capped per package option and legacy quotes remain percentage based', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const raw = makeDefaultState();
+    const [silver, gold] = raw.settings.packages;
+    const item = { type:'item', quantity:1, sft:1, pricingBasis:'piece',
+      rates:{[silver.id]:100,[gold.id]:300} };
+    raw.quotes = [{id:'legacy', number:'Q-1', packageId:silver.id, discountPercent:10, taxRate:0, items:[item]}];
+    state = hydrateState(raw);
+    const legacy = state.quotes[0];
+    const fixed = { items:[item], discountType:'amount', discountAmount:150, discountPercent:0, taxRate:10 };
+    return JSON.stringify({
+      legacyType: legacy.discountType,
+      legacyTotal: packageQuoteTotals(legacy, silver.id).grandTotal,
+      capped: packageQuoteTotals(fixed, silver.id),
+      largerOption: packageQuoteTotals(fixed, gold.id)
+    });
+  })()`, context));
+  assert.equal(result.legacyType, 'percent');
+  assert.equal(result.legacyTotal, 90);
+  assert.equal(result.capped.discount, 100);
+  assert.equal(result.capped.grandTotal, 0);
+  assert.equal(result.largerOption.discount, 150);
+  assert.equal(result.largerOption.grandTotal, 165);
+});
+
 test('search matches name fragments in any order, ignoring accents and punctuation', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

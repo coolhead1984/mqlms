@@ -2623,6 +2623,18 @@ textarea.form-control {
   min-width: 0;
 }
 
+.catalog-toolbar-actions,
+.catalog-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.catalog-item-row [readonly] {
+  background: #faf9f6;
+  color: #777064;
+}
+
 .catalog-package-card {
   overflow: hidden;
   margin-bottom: 12px;
@@ -2657,7 +2669,7 @@ textarea.form-control {
   display: flex;
   align-items: end;
   gap: 8px;
-  min-width: 660px;
+  min-width: 720px;
   padding: 10px;
   border-top: 1px solid #f0ece5;
 }
@@ -2677,8 +2689,9 @@ textarea.form-control {
   flex: .85 1 75px;
 }
 
-.catalog-item-row > .icon-button {
-  flex: 0 0 30px;
+.catalog-row-actions {
+  flex: 0 0 auto;
+  align-self: end;
 }
 
 .catalog-item-row:first-of-type {
@@ -2698,7 +2711,7 @@ textarea.form-control {
 .catalog-headings {
   display: flex;
   gap: 8px;
-  min-width: 660px;
+  min-width: 720px;
   padding: 7px 10px;
   background: #faf9f6;
   color: #8b8477;
@@ -2721,7 +2734,7 @@ textarea.form-control {
 }
 
 .catalog-headings span:last-child {
-  flex: 0 0 30px;
+  flex: 0 0 80px;
 }
 
 .catalog-remove {
@@ -3495,6 +3508,40 @@ textarea.form-control {
   margin-bottom: 1px;
 }
 
+.invoice-payment-entry {
+  grid-template-columns: minmax(110px, .7fr) minmax(130px, .8fr) minmax(150px, .8fr) auto;
+}
+
+.invoice-payment-entry textarea,
+.invoice-payment-edit textarea {
+  min-height: 58px;
+  resize: vertical;
+}
+
+.invoice-payment-entry > .field-group.form-span-2 {
+  grid-column: 1 / -1;
+}
+
+.invoice-payment-edit {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(130px, 1fr));
+  align-items: end;
+  gap: 9px;
+  padding: 12px;
+  background: #faf9f6;
+}
+
+.invoice-payment-edit > .field-group.form-span-2,
+.invoice-payment-edit > .lead-form-actions {
+  grid-column: 1 / -1;
+}
+
+.invoice-payment-note {
+  max-width: 280px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .project-payment-list {
   border-top: 1px solid #f0ece5;
 }
@@ -4047,7 +4094,7 @@ textarea.form-control {
   .catalog-package-heading,
   .catalog-item-row,
   .catalog-headings {
-    min-width: 660px;
+    min-width: 720px;
   }
 
   .lead-stage-grid {
@@ -4372,6 +4419,15 @@ textarea.form-control {
 
   .project-payment-entry {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .invoice-payment-edit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .invoice-payment-edit > .field-group.form-span-2,
+  .invoice-payment-edit > .lead-form-actions {
+    grid-column: auto;
   }
 
   .project-payment-row {
