@@ -128,7 +128,7 @@ The **Separate cashbook** combines manual entries with automatically calculated 
 
 ## Create and print a quotation
 
-On desktop, the sidebar starts as a compact icon rail. Use its menu button to expand or collapse it; the choice is remembered on this computer.
+On desktop, the sidebar starts as a compact icon rail. Hover over it to temporarily show module names; moving away collapses it again without shifting the page or changing your saved preference. Click its menu button while expanded on hover to keep it open, or click again to collapse it; the choice is remembered on this computer. Touch navigation continues to use the menu button. The signed-in user name appears in the top-right header, immediately before the workspace save status.
 The quotation editor shares the available width approximately equally with the live preview, stacking above it on narrower screens. The preview scales the A4 page uniformly using PDF typography; its heading shows the viewing percentage. On desktop it stays alongside the editor and scrolls independently for long quotations. Printing and PDF exports remain full size.
 
 1. Choose **New quotation** and select an existing customer or add one on the fly. The selected customer's name, phone, email and address are read-only in the quotation; edit the customer record and reselect it to refresh those details. Choose **No customer selected** to enter client details directly. Project and quotation details remain editable. A name and a phone number of exactly 10 digits are required to save or output a quotation; a title is optional. Choose **Done** to collapse the client section, and **Edit** to reopen it.

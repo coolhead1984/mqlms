@@ -311,6 +311,16 @@ select:focus-visible {
   gap: 18px;
 }
 
+.account-name {
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .local-badge {
   display: inline-flex;
   align-items: center;
@@ -4036,7 +4046,7 @@ textarea.form-control {
     display: flex;
   }
 
-  .sidebar-collapsed .sidebar {
+  .sidebar-collapsed:not(.sidebar-hover-open) .sidebar {
     width: 72px;
     padding-right: 10px;
     padding-left: 10px;
@@ -4046,35 +4056,35 @@ textarea.form-control {
     margin-left: 72px;
   }
 
-  .sidebar-collapsed .brand-caption,
-  .sidebar-collapsed .sidebar-label,
-  .sidebar-collapsed .sidebar-footer,
-  .sidebar-collapsed .nav-count {
+  .sidebar-collapsed:not(.sidebar-hover-open) .brand-caption,
+  .sidebar-collapsed:not(.sidebar-hover-open) .sidebar-label,
+  .sidebar-collapsed:not(.sidebar-hover-open) .sidebar-footer,
+  .sidebar-collapsed:not(.sidebar-hover-open) .nav-count {
     display: none;
   }
 
-  .sidebar-collapsed .brand {
+  .sidebar-collapsed:not(.sidebar-hover-open) .brand {
     min-height: 74px;
     flex: none;
     padding: 8px 0;
   }
 
-  .sidebar-collapsed .sidebar-header {
+  .sidebar-collapsed:not(.sidebar-hover-open) .sidebar-header {
     flex-direction: column;
     align-items: center;
   }
 
-  .sidebar-collapsed .brand-logo {
+  .sidebar-collapsed:not(.sidebar-hover-open) .brand-logo {
     width: 50px;
     height: 54px;
   }
 
-  .sidebar-collapsed .nav-link {
+  .sidebar-collapsed:not(.sidebar-hover-open) .nav-link {
     justify-content: center;
     padding: 0;
   }
 
-  .sidebar-collapsed .nav-link span:nth-child(2) {
+  .sidebar-collapsed:not(.sidebar-hover-open) .nav-link span:nth-child(2) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -4083,7 +4093,7 @@ textarea.form-control {
     white-space: nowrap;
   }
 
-  .sidebar-collapsed .nav-link.is-active::before {
+  .sidebar-collapsed:not(.sidebar-hover-open) .nav-link.is-active::before {
     left: -10px;
   }
 }
@@ -4238,6 +4248,11 @@ textarea.form-control {
 
   .local-badge {
     display: none;
+  }
+
+  .account-name {
+    max-width: 90px;
+    font-size: 11px;
   }
 
   .page-content {

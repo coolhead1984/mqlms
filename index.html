@@ -12,7 +12,7 @@
 </head>
 <body class="sidebar-collapsed">
   <div class="application">
-    <aside class="sidebar">
+    <aside class="sidebar" id="mainSidebar">
       <div class="sidebar-header">
         <div class="brand">
           <img class="brand-logo" src="assets/la-casa-logo.png" alt="La Casa Interiors">
@@ -88,6 +88,7 @@
         </button>
         <div class="breadcrumb" id="breadcrumb"></div>
         <div class="topbar-right">
+          <span class="account-name" id="accountName" aria-label="Signed-in user" hidden></span>
           <span class="local-badge" id="storageStatus"><span class="local-dot"></span>Google Drive required</span>
           <button class="button button-primary button-small" id="newLeadAction" type="button" data-action="new-lead" hidden>
             <span class="plus-sign" aria-hidden="true">+</span> Add lead

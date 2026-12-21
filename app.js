@@ -2051,6 +2051,7 @@ let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
 let quoteSearch = '';
 let sidebarCollapsed = true;
+let sidebarHoverOpen = false;
 let editingCatalogItemId = '';
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
@@ -2597,6 +2598,7 @@ function storageCopy(desktop, web, demo) {
 }
 
 function setSidebarCollapsed(collapsed, persist = true) {
+  setSidebarHover(false);
   sidebarCollapsed = collapsed;
   document.body?.classList?.toggle('sidebar-collapsed', collapsed);
   document.body?.classList?.toggle('mobile-sidebar-open', !collapsed && window.matchMedia('(max-width: 820px)').matches);
@@ -2617,7 +2619,35 @@ function setSidebarCollapsed(collapsed, persist = true) {
   }
 }
 
+function setSidebarHover(open) {
+  sidebarHoverOpen = open && sidebarCollapsed
+    && window.matchMedia('(min-width: 821px) and (hover: hover)').matches;
+  document.body?.classList?.toggle('sidebar-hover-open', sidebarHoverOpen);
+  const button = document.getElementById('sidebarToggle');
+  if (typeof button?.setAttribute === 'function') {
+    const expanded = !sidebarCollapsed || sidebarHoverOpen;
+    const label = sidebarHoverOpen ? 'Keep sidebar expanded' : expanded ? 'Collapse sidebar' : 'Expand sidebar';
+    button.setAttribute('aria-expanded', String(expanded));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+}
+
+document.getElementById('mainSidebar')?.addEventListener?.('pointerenter', () => setSidebarHover(true));
+document.getElementById('mainSidebar')?.addEventListener?.('pointerleave', () => setSidebarHover(false));
+window.addEventListener('resize', () => setSidebarHover(false));
+
+function updateAccountName() {
+  const label = document.getElementById('accountName');
+  if (!label) return;
+  const name = driveAccountEmail ? String(driveAccountName || driveAccountEmail) : '';
+  label.textContent = name;
+  label.title = name;
+  label.hidden = !name;
+}
+
 function setDriveStatus(message, isError = false) {
+  updateAccountName();
   const storageStatuses = {
     'Saving to Google Drive…': storageCopy(message, 'Saving to the cloud workspace…', 'Saving in this demo tab…'),
     'Saving ledger to Google Drive…': storageCopy(message, 'Saving ledger to the cloud workspace…', 'Saving ledger in this demo tab…'),
@@ -3082,6 +3112,7 @@ function breadcrumbMarkup(title) {
 }
 
 function updateNavigation() {
+  updateAccountName();
   const activeNavigation = currentView === 'invoice-conversion' ? 'quotes' : currentView;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const historyAvailable = driveHistoryReady && navigator.onLine;
