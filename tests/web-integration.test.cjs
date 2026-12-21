@@ -80,6 +80,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
           body = { code: '40001' };
         } else {
           remote.data = [true,'admin'].includes(authorized) ? structuredClone(request.workspace_data) : {...remote.data,...structuredClone(request.workspace_data)};
+          if (remote.transformData) remote.data = await remote.transformData(remote.data);
           body = ++remote.revision;
         }
       } else {
@@ -658,4 +659,114 @@ test('simultaneous first logins initialize an empty workspace once and both conn
   for (const {context} of [first,second]) assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('driveConnectionError',context));
   assert.equal(first.remote.revision,1);
   assert.equal(first.remote.calls.filter((url)=>url.endsWith('/quote_studio_save_workspace')).length,2);
+});
+
+test('DEMO-10 approval and subsequent saves survive PostgreSQL JSONB round trips',async (t) => {
+  const {PGlite} = require('@electric-sql/pglite');
+  const db = new PGlite();
+  t.after(()=>db.close());
+  const {context,handlers,remote} = harness();
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeSampleHistory(makeDefaultState()))',context));
+  remote.revision = 1;
+  remote.transformData = async (data)=>(await db.query('select $1::jsonb as data',[JSON.stringify(data)])).rows[0].data;
+  context.confirm = ()=>true;
+  handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`validateForPrint=()=>true; sanitizeTermsHtml=(html)=>html;
+    var approvedId=state.quotes.find((quote)=>quote.number==='DEMO-10').id;
+    var quotation=state.quotes.find((quote)=>quote.id===approvedId);
+    quotation.items.push({...quotation.items[0],id:'second-line',name:'Second item'});
+    state.currentQuoteId=approvedId; currentView='builder'; beginQuoteEdit(approvedId); approveQuote(approvedId)`,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const approved = remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0];
+  assert.ok(approved);
+  vm.runInContext("state.settings.companyName='Updated studio'; state.settings.updatedAt='9999-12-31T23:59:59.999Z'; scheduleDriveSave()",context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.deepEqual(remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0],approved);
+  assert.equal(remote.data.settings.companyName,'Updated studio');
+  assert.equal(vm.runInContext('driveHistoryReady',context),true);
+  assert.equal(vm.runInContext('Object.keys(storedQuoteEdits).length',context),0);
+  context.serverState = structuredClone(remote.data);
+  vm.runInContext('state=hydrateState(serverState); scheduleDriveSave()',context);
+  assert.equal(vm.runInContext("appStorage.getItem('la-casa-web-recovery-v1'+WEB_STORAGE_SUFFIX)",context),null);
+  remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0].snapshot.items.reverse();
+  await assert.rejects(vm.runInContext('persistDriveHistory()',context),/Quotation DEMO-10 has conflicting approval history/);
+  remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0].snapshot.items.reverse();
+  remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0].snapshot.clientName='Conflicting customer';
+  await assert.rejects(vm.runInContext('persistDriveHistory()',context),/Quotation DEMO-10 has conflicting approval history/);
+});
+
+test('retrying recovery saves equivalent approval history but cannot replay a bookkeeping reset',async (t) => {
+  const {PGlite} = require('@electric-sql/pglite');
+  const db = new PGlite();
+  t.after(()=>db.close());
+  const device = harness();
+  const {context,handlers,remote,sessionStorage} = device;
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeSampleHistory(makeDefaultState()))',context));
+  remote.revision = 1;
+  remote.transformData = async (data)=>(await db.query('select $1::jsonb as data',[JSON.stringify(data)])).rows[0].data;
+  context.confirm = ()=>true;
+  handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`validateForPrint=()=>true; sanitizeTermsHtml=(html)=>html;
+    var approvedId=state.quotes.find((quote)=>quote.number==='DEMO-10').id;
+    state.currentQuoteId=approvedId; currentView='builder'; beginQuoteEdit(approvedId); approveQuote(approvedId)`,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const approval = structuredClone(remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0]);
+  vm.runInContext(`state.settings.companyName='Recovered studio'; state.settings.updatedAt='9999-12-31T23:59:59.999Z';
+    scheduleDriveSave(); var compareJson=sameJsonData;
+    sameJsonData=(first,second)=>JSON.stringify(first)===JSON.stringify(second)`,context);
+  await assert.rejects(vm.runInContext('persistDriveHistory()',context),/DEMO-10 has conflicting approval history/);
+  vm.runInContext('sameJsonData=compareJson; driveHistoryReady=false',context);
+  await vm.runInContext('window.startQuoteStudioWeb()',context);
+  const recoveryKey = vm.runInContext("'la-casa-web-recovery-v1'+WEB_STORAGE_SUFFIX",context);
+  assert.ok(sessionStorage.getItem(recoveryKey));
+  assert.match(vm.runInContext('renderCloudAccess()',context),/data-web-retry/);
+  const retry = ()=>handlers.click.find((entry)=>entry.capture).handler({
+    target:{closest:(selector)=>selector==='[data-web-retry]'},preventDefault(){}
+  });
+  retry();
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  assert.equal(remote.data.settings.companyName,'Recovered studio');
+  assert.deepEqual(remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0],approval);
+  assert.equal(sessionStorage.getItem(recoveryKey),null);
+  vm.runInContext("state.settings.companyName='Still unsaved'; scheduleDriveSave(); driveHistoryReady=false",context);
+  const recovery = sessionStorage.getItem(recoveryKey);
+  remote.data.bookkeeping=null;
+  remote.data.bookkeepingResetId='another-session-reset';
+  remote.revision++;
+  await vm.runInContext('window.startQuoteStudioWeb()',context);
+  retry();
+  await waitFor(()=>vm.runInContext("driveConnectionError.includes('Bookkeeping was reset')",context));
+  assert.equal(vm.runInContext('driveHistoryReady',context),false);
+  assert.equal(sessionStorage.getItem(recoveryKey),recovery);
+  assert.equal(remote.data.bookkeeping,null);
+  assert.equal(remote.data.settings.companyName,'Recovered studio');
+});
+
+test('recovery retry preserves changes when the user permissions no longer cover them',async () => {
+  const {context,handlers,remote,sessionStorage} = harness(storage(),'designer');
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+  remote.revision = 1;
+  context.confirm = ()=>true;
+  handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.design',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  vm.runInContext('state.nextSequence=2; scheduleDriveSave(); driveHistoryReady=false',context);
+  const key = vm.runInContext("'la-casa-web-recovery-v1'+WEB_STORAGE_SUFFIX",context);
+  const recovery = sessionStorage.getItem(key);
+  remote.modules = {quotes:'view',invoices:'edit'};
+  await vm.runInContext('window.startQuoteStudioWeb()',context);
+  handlers.click.find((entry)=>entry.capture).handler({
+    target:{closest:(selector)=>selector==='[data-web-retry]'},preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext("driveConnectionError.includes('Admin review')",context));
+  assert.equal(sessionStorage.getItem(key),recovery);
+  assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
+  assert.equal(remote.data.nextSequence,1);
 });

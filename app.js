@@ -1515,6 +1515,16 @@ function workspaceHasHistory(data) {
   ].some((key) => Array.isArray(data[key]) && data[key].length);
 }
 
+function sameJsonData(first, second) {
+  if (first === second) return true;
+  if (first === null || second === null || typeof first !== 'object' || typeof second !== 'object'
+    || Array.isArray(first) !== Array.isArray(second)) return false;
+  if (Array.isArray(first)) return first.length === second.length && first.every((value,index) => sameJsonData(value,second[index]));
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length
+    && keys.every((key) => Object.hasOwn(second,key) && sameJsonData(first[key],second[key]));
+}
+
 function mergeDriveData(local, remote) {
   const localResetId = local.workspaceResetId || '';
   const remoteResetId = remote.workspaceResetId || '';
@@ -1599,7 +1609,7 @@ function mergeDriveData(local, remote) {
     const approvals = new Map((previous.approvals || []).map((approval) => [approval.id, approval]));
     for (const approval of quote.approvals || []) {
       const saved = approvals.get(approval.id);
-      if (saved && JSON.stringify(saved) !== JSON.stringify(approval)) {
+      if (saved && !sameJsonData(saved,approval)) {
         throw new Error(`Quotation ${quote.number} has conflicting approval history.`);
       }
       approvals.set(approval.id, approval);
@@ -1688,7 +1698,7 @@ function mergeDriveData(local, remote) {
     const versions = new Map(previous.versions.map((version) => [version.id, version]));
     for (const version of invoice.versions) {
       const saved = versions.get(version.id);
-      if (saved && JSON.stringify(saved) !== JSON.stringify(version)) {
+      if (saved && !sameJsonData(saved,version)) {
         throw new Error(`Invoice ${invoice.number} has conflicting version history. ${storageCopy('Reconnect after resolving the Drive data conflict.', 'Reconnect after resolving the cloud workspace data conflict.', 'Resolve the demo data conflict before reloading.')}`);
       }
       versions.set(version.id, version);
@@ -1696,14 +1706,14 @@ function mergeDriveData(local, remote) {
     const deletedPayments = new Map();
     for (const payment of [...(previous.deletedPayments || []), ...(invoice.deletedPayments || [])]) {
       const saved = deletedPayments.get(payment.id);
-      if (saved && JSON.stringify(saved) !== JSON.stringify(payment)) {
+      if (saved && !sameJsonData(saved,payment)) {
         throw new Error(`Invoice ${invoice.number} has conflicting deleted payment history. Preserve both copies and resolve the conflict.`);
       }
       deletedPayments.set(payment.id, payment);
     }
     for (const payment of [...previous.payments, ...invoice.payments]) {
       const deleted = deletedPayments.get(payment.id);
-      if (deleted && JSON.stringify(deleted) !== JSON.stringify(payment)) {
+      if (deleted && !sameJsonData(deleted,payment)) {
         throw new Error(`A deleted payment on invoice ${invoice.number} was changed elsewhere. Preserve both copies and resolve the conflict.`);
       }
     }
@@ -2704,7 +2714,7 @@ async function persistDriveHistory() {
   verifyPendingQuoteDeletions(merged);
   const approvalChanged = merged.quotes.some((quote) => {
     const before = snapshot.quotes.find((entry) => entry.id === quote.id);
-    return quote.approvals?.length && JSON.stringify(quote.approvals) !== JSON.stringify(before?.approvals || []);
+    return quote.approvals?.length && !sameJsonData(quote.approvals,before?.approvals || []);
   });
   const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' }, null, 2);
   await uploadDriveFile(
@@ -2756,7 +2766,7 @@ function findQuote(quoteId = state.currentQuoteId) {
 
 function sameQuote(first, second) {
   const normalize = (quote) => hydrateState({ ...state, quotes: [quote] }).quotes[0];
-  return JSON.stringify(normalize(first)) === JSON.stringify(normalize(second));
+  return sameJsonData(normalize(first),normalize(second));
 }
 
 function quotePendingSynced(saved, pending) {
@@ -2765,7 +2775,7 @@ function quotePendingSynced(saved, pending) {
     && quoteGroupId(saved) === quoteGroupId(pending)
     && sameApprovedQuoteContent(saved, pending)
     && pending.approvals.every((approval) => (saved.approvals || []).some((entry) =>
-      entry.id === approval.id && JSON.stringify(entry) === JSON.stringify(approval)));
+      entry.id === approval.id && sameJsonData(entry,approval)));
 }
 
 function quoteEditIsDirty() {
@@ -2984,7 +2994,7 @@ function sameApprovedQuoteContent(first, second) {
   const fields = ['id', 'number', 'issueDate', 'validityDays', 'customerId', 'clientName', 'clientPhone',
     'clientEmail', 'clientAddress', 'projectName', 'packageId', 'packageFinishes', 'discountPercent',
     'taxRate', 'presentationPackageId', 'terms', 'items'];
-  return JSON.stringify(fields.map((field) => first[field])) === JSON.stringify(fields.map((field) => second[field]));
+  return sameJsonData(fields.map((field) => first[field]),fields.map((field) => second[field]));
 }
 
 function quoteGroupApproval(quote, quotes = state.quotes) {
@@ -8937,7 +8947,7 @@ async function uploadDriveFile(token, folderId, fileName, content, mimeType, exi
 }
 
 function workspaceSaveMatches(verified, expected) {
-  return !!verified && JSON.stringify(verified) === JSON.stringify(expected);
+  return !!verified && sameJsonData(verified,expected);
 }
 
 async function loadDriveBackup(token, backupFile) {

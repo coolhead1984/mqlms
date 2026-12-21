@@ -29,7 +29,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   const writeSnapshot = (value) => {
     const normalized = hydrateState(value);
     const {currentView,currentQuoteId,currentInvoiceId,...businessData} = normalized;
-    return JSON.stringify(webRole === 'admin' ? businessData : QuoteStudioAccess.writeData(normalized,client.modules));
+    return JSON.parse(JSON.stringify(webRole === 'admin' ? businessData : QuoteStudioAccess.writeData(normalized,client.modules)));
   };
   const originalSchedule = scheduleDriveSave;
   const originalPersist = persistDriveHistory;
@@ -38,13 +38,14 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     : !!verified && originalSaveMatches(QuoteStudioAccess.writeData(verified,client.modules),QuoteStudioAccess.writeData(expected,client.modules));
   scheduleDriveSave = () => {
     if (webReadOnly) return;
-    if (driveHistoryReady && savedWorkspace === writeSnapshot(state) && !quoteEditIsDirty() && !editingInvoiceId
+    if (driveHistoryReady && savedWorkspace && sameJsonData(savedWorkspace,writeSnapshot(state)) && !quoteEditIsDirty() && !editingInvoiceId
       && !Object.keys(storedQuoteEdits).length && !Object.keys(invoiceEditRecovery).length) return;
     if (driveHistoryReady) {
       saveGeneration += 1;
       try {
         appStorage.setItem(recoveryKey, JSON.stringify({
-          userId: verifiedUserId, workspace: webWorkspace, state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
+          userId: verifiedUserId, workspace: webWorkspace, role: webRole, modules: client.modules,
+          state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
         }));
         recoveryAuthorized = true;
       } catch (error) {
@@ -87,6 +88,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       ${driveConnectionError ? `<div class="drive-connection-error" role="alert">${escapeHtml(driveConnectionError)}</div>` : ''}
       ${appStorage.getItem(recoveryKey) && recoveryAuthorized ? `<div class="drive-connection-error" role="alert">
         <p>Unsaved local changes need review. Download a recovery copy before discarding them and reconnecting.</p>
+        <button class="button button-secondary" type="button" data-web-retry>Retry cloud save</button>
         <button class="button button-secondary" type="button" data-web-recovery>Download recovery</button>
         <button class="button button-secondary" type="button" data-web-discard>Discard local recovery</button>
       </div>` : ''}
@@ -171,7 +173,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       + '<p>Web preview</p>';
   }
 
-  async function connect() {
+  async function connect(retryRecovery = false) {
     if (storageCleanupError) throw new Error(storageCleanupError);
     recoveryAuthorized = false;
     const user = await client.verifyAccess();
@@ -202,7 +204,11 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       } catch {
         throw new Error('Local recovery could not be opened. Download it before discarding it.');
       }
-      throw new Error('Unsaved local changes need review before reconnecting.');
+      if (retryRecovery && user.role !== 'admin'
+        && (saved.role !== user.role || !sameJsonData(saved.modules,user.modules))) {
+        throw new Error('Your role permissions changed or this recovery needs Admin review. Download recovery to preserve all changes.');
+      }
+      if (!retryRecovery) throw new Error('Unsaved local changes need review before reconnecting.');
     }
     const hasDrafts = localDrafts || Object.keys(storedQuoteEdits).length || Object.keys(invoiceEditRecovery).length;
     const draftOwner = appStorage.getItem(draftOwnerKey);
@@ -223,6 +229,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     webPermissions = user.permissions;
     webReadOnly = webRole === 'viewer' || (webRole !== 'admin' && !Object.entries(user.modules)
       .some(([module,level]) => level === 'edit' && (QuoteStudioAccess.fields[module] || module === 'settings')));
+    if (retryRecovery && webReadOnly) throw new Error('Your role cannot save recovered changes. Download recovery and ask an Admin for help.');
     webWorkspace = user.workspace;
     window.quoteStudioCloudDemo = webWorkspace === 'demo';
     if (footer) footer.innerHTML = webWorkspace === 'demo'
@@ -240,7 +247,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
         }
       }
     }
-    if (webReadOnly || !hasDrafts) {
+    if (!retryRecovery && (webReadOnly || !hasDrafts)) {
       let workspace = await client.readWorkspace();
       if (!workspace.data && webRole === 'admin' && !webReadOnly) {
         try {
@@ -270,9 +277,14 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     // Recovery was checked above; reconnect must not replay stale workspace history.
     observedRevision = null;
     savedWorkspace = null;
-    initialConnect = true;
+    initialConnect = !retryRecovery;
     try {
       await syncDrive();
+      if (retryRecovery && driveHistoryReady && appStorage.getItem(recoveryKey) === recovery) {
+        appStorage.removeItem(recoveryKey);
+        savedGeneration = saveGeneration;
+        recoveryAuthorized = false;
+      }
     } finally {
       initialConnect = false;
     }
@@ -300,6 +312,18 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   }, true);
 
   document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-web-retry]')) {
+      event.preventDefault();
+      if (!recoveryAuthorized) return showToast('Sign in as the account that created this recovery.',true);
+      if (driveSyncInProgress || replacingHistory) return showToast('Wait for the current save before retrying.',true);
+      if (!window.confirm('Retry saving recovered changes to the cloud workspace? Conflicting history and workspace resets will remain blocked. Keep a recovery download as a backup.')) return;
+      void connect(true).catch((error) => {
+        driveHistoryReady = false;
+        driveConnectionError = error instanceof Error ? error.message : 'Recovered changes could not be saved.';
+        showView(currentView,{syncDrive:false});
+      });
+      return;
+    }
     if (event.target.closest('[data-web-recovery]')) {
       if (!recoveryAuthorized) return showToast('Sign in as the account that created this recovery.', true);
       const contents = appStorage.getItem(recoveryKey);
