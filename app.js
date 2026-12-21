@@ -3048,6 +3048,46 @@ function validateDateFields(container) {
   return true;
 }
 
+function enhanceDateInputs(container = pageContent) {
+  for (const input of container.querySelectorAll('input[data-date-input]')) {
+    if (input.type !== 'text') continue;
+    let control = input.parentElement;
+    let calendar;
+    if (control.classList.contains('date-input-control')) {
+      calendar = control.querySelector('.date-input-calendar');
+    } else {
+      control = document.createElement('span');
+      control.className = 'date-input-control';
+      input.before(control);
+      control.append(input);
+      calendar = document.createElement('input');
+      calendar.type = 'date';
+      calendar.className = 'date-input-calendar';
+      const label = input.labels?.[0]?.querySelector('.field-label')?.textContent
+        || input.getAttribute('aria-label') || input.name || 'date';
+      if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', label.trim());
+      calendar.setAttribute('aria-label', `Choose ${label.trim()} from calendar`);
+      control.append(calendar);
+      const sync = () => {
+        calendar.value = parseDisplayDate(input.value) || '';
+        calendar.disabled = input.disabled || input.readOnly;
+      };
+      input.addEventListener('input', sync);
+      input.addEventListener('change', sync);
+      calendar.addEventListener('change', () => {
+        if (input.disabled || input.readOnly) return;
+        input.value = dateInputValue(calendar.value);
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+      });
+    }
+    calendar.value = parseDisplayDate(input.value) || '';
+    calendar.disabled = input.disabled || input.readOnly;
+    calendar.min = input.min || '';
+    calendar.max = input.max || '';
+  }
+}
+
 function formatActivityDate(dateString) {
   const date = new Date(String(dateString || ''));
   return Number.isNaN(date.getTime()) ? 'Unknown time' : `${formatDate(localDateString(date))} ${date.toLocaleTimeString('en-GB')}`;
@@ -3345,6 +3385,7 @@ function applyRoleUi() {
     const permission = permissionForInput(input);
     if (permission && !hasPermission(permission)) input.disabled = true;
   });
+  enhanceDateInputs();
   updateMobileLayout();
 }
 
@@ -10096,6 +10137,7 @@ function addProjectTask() {
   if (!list) return;
   list.querySelector('.field-help')?.remove();
   list.insertAdjacentHTML('beforeend', renderProjectTaskRow(task, projectDraftTasks.length - 1));
+  enhanceDateInputs(list);
   list.lastElementChild?.querySelector('[data-project-task-title]')?.focus();
 }
 

@@ -3479,6 +3479,45 @@ textarea.form-control {
   display: none;
 }
 
+.date-input-control {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+}
+
+.date-input-control:focus-within { border-color: var(--gold); }
+.date-input-control > .form-control { flex: 1; min-width: 0; border: 0; }
+.date-input-calendar {
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0 7px 7px 0;
+  background: transparent;
+  color: transparent;
+  font-size: 16px;
+  cursor: pointer;
+}
+.date-input-calendar::-webkit-datetime-edit { display: none; }
+.date-input-calendar::-webkit-calendar-picker-indicator {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 12px;
+  opacity: 1;
+  cursor: pointer;
+}
+.date-input-calendar:disabled { opacity: .45; cursor: not-allowed; }
+.date-input-calendar:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
 .lead-form-actions {
   display: flex;
   align-items: center;

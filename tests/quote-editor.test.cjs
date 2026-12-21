@@ -329,6 +329,93 @@ test('dates use DD/MM/YYYY, reject impossible dates, and calculate validity acro
   assert.equal(vm.runInContext("formatDate(quoteValidityDate({ issueDate: '2026-01-30', validityDays: 30 }))", context), '01/03/2026');
 });
 
+function datePickerContext(value) {
+  const context = appContext();
+  class Node {
+    constructor() {
+      this.children = [];
+      this.listeners = {};
+      this.events = [];
+      this.attributes = {};
+      this.className = '';
+      this.name = '';
+      this.value = '';
+      this.classList = {contains:(name)=>this.className.split(' ').includes(name)};
+    }
+    append(child) {
+      if (child.parentElement) child.parentElement.children = child.parentElement.children.filter((node)=>node !== child);
+      this.children.push(child);
+      child.parentElement = this;
+    }
+    before(node) {
+      this.parentElement.children.splice(this.parentElement.children.indexOf(this), 0, node);
+      node.parentElement = this.parentElement;
+    }
+    querySelector() { return this.children.find((node)=>node.className === 'date-input-calendar'); }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    getAttribute(name) { return this.attributes[name] || null; }
+    addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
+    dispatchEvent(event) {
+      this.events.push(event);
+      for (const callback of this.listeners[event.type] || []) callback(event);
+    }
+  }
+  const input = new Node();
+  input.type = 'text';
+  input.name = 'dateTo';
+  input.value = value;
+  input.labels = [{querySelector:()=>({textContent:'Date to (DD/MM/YYYY)'})}];
+  new Node().append(input);
+  context.document.createElement = ()=>new Node();
+  context.Event = class { constructor(type, options) { this.type = type; Object.assign(this, options); } };
+  context.dateRoot = {querySelectorAll:()=>[input]};
+  vm.runInContext('enhanceDateInputs(dateRoot)', context);
+  return {context, input, calendar:input.parentElement.querySelector()};
+}
+
+test('calendar selection updates the original DD/MM/YYYY field and its normal events without duplicate controls', () => {
+  const {context, input, calendar} = datePickerContext('29/02/2024');
+  assert.equal(calendar.value, '2024-02-29');
+  assert.match(calendar.getAttribute('aria-label'), /Choose Date to/);
+  assert.equal(input.getAttribute('aria-label'), 'Date to (DD/MM/YYYY)');
+  vm.runInContext('enhanceDateInputs(dateRoot)', context);
+  assert.equal(input.parentElement.children.length, 2);
+  assert.equal(calendar.name, '');
+  assert.equal(input.name, 'dateTo');
+  calendar.value = '2026-12-21';
+  calendar.dispatchEvent({type:'change'});
+  assert.equal(input.value, '21/12/2026');
+  assert.deepEqual(input.events.map((event)=>event.type), ['input','change']);
+  assert.ok(input.events.every((event)=>event.bubbles));
+  input.value = '31/02/2026';
+  input.dispatchEvent({type:'input'});
+  assert.equal(calendar.value, '');
+  assert.equal(input.value, '31/02/2026');
+  input.value = '29/02/2028';
+  input.dispatchEvent({type:'change'});
+  assert.equal(calendar.value, '2028-02-29');
+  calendar.value = '';
+  calendar.dispatchEvent({type:'change'});
+  assert.equal(input.value, '');
+});
+
+test('calendar controls follow cleared values and cannot bypass disabled or read-only dates', () => {
+  const {context, input, calendar} = datePickerContext('21/12/2026');
+  for (const flag of ['disabled','readOnly']) {
+    input[flag] = true;
+    vm.runInContext('enhanceDateInputs(dateRoot)', context);
+    assert.equal(calendar.disabled, true);
+    calendar.value = '2026-12-22';
+    calendar.dispatchEvent({type:'change'});
+    assert.equal(input.value, '21/12/2026');
+    input[flag] = false;
+  }
+  input.value = '';
+  vm.runInContext('enhanceDateInputs(dateRoot)', context);
+  assert.equal(calendar.value, '');
+  assert.equal(calendar.disabled, false);
+});
+
 test('person details require a real name and exactly ten digits, with optional titles', () => {
   const context = appContext();
   for (const [name, phone, valid] of [

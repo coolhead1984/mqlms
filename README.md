@@ -104,6 +104,8 @@ Approval and invoice history comparisons ignore JSON object-key order, because P
 
 ## Run and test locally
 
+Date fields consistently offer a calendar picker. DD/MM/YYYY fields have a calendar icon alongside the text box and still support manual entry; choosing a date updates the existing field and its normal validation/save behavior. Fields already using the browser's date control retain their native calendar. Read-only or disabled dates cannot be changed through the picker.
+
 Install development dependencies with `npm ci`, configure the two Supabase environment variables described above, and run `npm run build:web`. Serve `dist/web-preview` with a static HTTP server, for example `python -m http.server 49583 --bind 127.0.0.1 --directory dist/web-preview`, then open `http://127.0.0.1:49583/`.
 
 Run `npm run check` for syntax checks and `node --test` for the tests. Desktop installers and launchers are no longer part of this project; existing Google Drive data is not migrated or deleted by the web preview.
