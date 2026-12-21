@@ -52,7 +52,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
         ${[['none','No access'],['view','View'],...(edit.length ? [['edit','View & edit']] : [])].map(([level,label]) =>
           `<option value="${level}" ${(role.modules?.[id] || 'none') === level ? 'selected' : ''}>${label}</option>`).join('')}
       </select></label>`).join('')}</div>
-      <p class="field-help">Bookkeeping requires Invoices View for balances; project-linked expenses need Projects View. Dashboard and Reports show data from the other modules this role can view. User/role management and workspace resets remain Admin-only. Admin-only customer deletion preserves linked history.</p>
+      <p class="field-help">Bookkeeping requires Invoices View for balances; project-linked expenses and customer advances, which follow project work progress, need Projects View. Dashboard and Reports show data from the other modules this role can view. User/role management and workspace resets remain Admin-only. Admin-only customer deletion preserves linked history.</p>
       <button class="button button-secondary" type="submit" ${!loaded || loading ? 'disabled' : ''}>${role.id ? 'Save role' : 'Add role'}</button></form>`;
   const originalSettings = renderSettings;
   renderSettings = () => {

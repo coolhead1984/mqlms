@@ -378,8 +378,9 @@ test('reports separate currencies, use current versions, and hide restricted dat
   assert.equal(result.inrCount, 9);
   assert.doesNotMatch(result.html, /Invoice sales, payments and balances|Customer-wise sales|Invoiced:|Sample Customer 01/);
   assert.match(result.html, /Quotation pipeline and conversion/);
-  assert.doesNotMatch(result.html, /Project costs and balances/);
-  assert.match(result.projects, /Project costs and balances/);
+  assert.doesNotMatch(result.html, /Project work and balances/);
+  assert.match(result.projects, /Project work and balances/);
+  assert.match(result.projects, /<th>Value of work done<\/th><th>Advance held<\/th><th>Payment pending<\/th>/);
 });
 
 test('report tabs switch sections and reject inaccessible sections', () => {
@@ -392,7 +393,7 @@ test('report tabs switch sections and reject inaccessible sections', () => {
   `, context);
   let html = vm.runInContext('renderReports()', context);
   assert.match(html, /data-report-tab="projects" aria-pressed="true"/);
-  assert.match(html, /Project costs and balances/);
+  assert.match(html, /Project work and balances/);
   assert.doesNotMatch(html, /data-report-tab="customers"|Customer-wise sales and balances/);
   vm.runInContext("handleAction({ dataset: { action: 'business-report-tab', reportTab: 'customers' } })", context);
   html = vm.runInContext('renderReports()', context);
@@ -554,7 +555,7 @@ test('dashboard workflow explains invoice-linked and independent projects and re
   assert.ok(dashboard.indexOf('aria-label="Workspace summary"') < dashboard.indexOf('class="workflow-panel"'));
   assert.match(dashboard, /<details class="dashboard-extra">\s*<summary>Recent quotations and workflow<\/summary>[\s\S]*<section class="workflow-panel"/);
   assert.match(workflow, /Quotation[\s\S]*Invoice &amp; payments[\s\S]*Project/);
-  assert.match(workflow, /Creating an invoice also creates a Planning project linked to its current total and payments/);
+  assert.match(workflow, /Open an invoice and choose Create project to track its work/);
   assert.match(workflow, /data-nav="quotes"/);
   assert.doesNotMatch(workflow, /data-nav="invoices"/);
   assert.match(workflow, /data-nav="projects"/);
@@ -616,31 +617,30 @@ test('invoice project creation prefills customer details and keeps payments on t
   vm.runInContext(`
     state = makeSampleHistory(makeDefaultState());
     hasPermission = () => true;
-    const invoice = state.invoices.find((entry) => entry.quoteNumber === 'DEMO-01');
+    const invoice = state.invoices.find((entry) => entry.quoteNumber === 'DEMO-08');
     driveHistoryReady = true;
     handleAction({ dataset: { action: 'create-project-from-invoice', invoiceId: invoice.id } });
     const formHtml = renderProjects();
   `, context);
   const html = vm.runInContext('formHtml', context);
-  assert.match(html, /Linked to invoice DEMO-INV-01/);
-  assert.match(html, /value="Sample Project 01"/);
-  assert.match(html, /value="Sample Customer 01"/);
-  assert.match(html, /Project name \(from invoice\)[\s\S]*?value="Sample Project 01" readonly/);
-  assert.match(html, /Client name \(from invoice\)[\s\S]*?value="Sample Customer 01" readonly/);
-  assert.match(html, /value="Sample address 01"/);
-  assert.match(html, /Payments are recorded on the linked invoice/);
-  assert.doesNotMatch(html, /data-action="add-project-payment"/);
+  assert.match(html, /Linked to invoice DEMO-INV-08/);
+  assert.match(html, /Project name \(from invoice\)[\s\S]*?value="Sample Project 08" readonly/);
+  assert.match(html, /Client name \(from invoice\)[\s\S]*?value="Sample Customer 08" readonly/);
+  assert.match(html, /value="Sample address 08"/);
+  assert.match(html, /Taken automatically from the linked invoice/);
+  assert.match(html, /name="progressMilestone"[\s\S]*data-work-percent="40"[\s\S]*data-action="add-project-progress"/);
+  assert.doesNotMatch(html.match(/<form id="projectForm"[\s\S]*<\/form>/)[0], /data-action="add-project-payment"|Estimated project cost/);
 
   context.HTMLFormElement = class {
-    reportValidity() { return true; }
-    querySelectorAll(selector) {
-      return selector === '[data-project-milestone]' ? [1, 2, 3, 4].map(() => ({
-        querySelector: (field) => ({ value: field === '[name="workWeight"]' ? '25' : '0', checked: false })
-      })) : [];
+    constructor() {
+      const fields = { progressMilestone: 'P2', progressPercent: '45', progressDate: vm.runInContext('dateInputValue(localDateString())', context), progressNote: 'Materials on site' };
+      this.elements = { namedItem: (name) => name in fields ? { value: fields[name] } : null };
     }
+    reportValidity() { return true; }
+    querySelectorAll() { return []; }
   };
   context.FormData = class {
-    constructor() { this.values = { name: 'New linked project', clientName: 'Customer', phone: '1234567890', status: 'planning', budget: '999999', estimatedCost: '500' }; }
+    constructor() { this.values = { name: 'New linked project', clientName: 'Customer', phone: '1234567890', budget: '999999' }; }
     get(name) { return this.values[name] || ''; }
     has(name) { return Object.hasOwn(this.values, name); }
   };
@@ -649,189 +649,120 @@ test('invoice project creation prefills customer details and keeps payments on t
     document.getElementById = (id) => id === 'projectForm' ? form : null;
     validateDateFields = () => true;
     saveProjectFromForm();
-    const project = state.projects.find((item) => item.sourceInvoiceId === invoice.id);
+    const project = state.projects.find((item) => item.sourceInvoiceId === invoice.id && !item.payments.length);
   `, context);
-  assert.equal(vm.runInContext('project.sourceInvoiceId === invoice.id', context), true);
   assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName && project.clientName === invoice.snapshot.clientName', context), true);
-  assert.equal(vm.runInContext('project.payments.length', context), 0);
   assert.equal(vm.runInContext('project.budget', context), 0);
   assert.equal(vm.runInContext('projectFinancials(project).received', context), vm.runInContext('invoicePaymentTotals(invoice).received', context));
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(project.progress.history.map((entry) => [entry.milestoneLabel, entry.workPercent, entry.note]))', context)),
+    [['P2 - Material procurement', 45, 'Materials on site']]);
+  assert.equal(vm.runInContext('project.status', context), 'active');
   assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).projects.find((item) => item.id === project.id).sourceInvoiceId', context),
     vm.runInContext('invoice.id', context));
 
   vm.runInContext(`handleAction({ dataset: { action: 'view-invoice-project', projectId: project.id } });`, context);
-  assert.equal(vm.runInContext('projectSearch', context), 'DEMO-INV-01');
+  assert.equal(vm.runInContext('projectSearch', context), 'DEMO-INV-08');
   assert.equal(vm.runInContext('filterProjects().length', context), 1);
   assert.equal(vm.runInContext('filterProjects()[0].id === project.id', context), true);
   vm.runInContext(`handleAction({ dataset: { action: 'create-project-from-invoice', invoiceId: invoice.id } });`, context);
   assert.match(vm.runInContext('lastMessage', context), /already has a linked project/);
 });
 
-test('creating an invoice also creates one linked Planning project with copied details', () => {
+test('creating an invoice does not create a project; the invoice offers Create project beside the source quotation', () => {
   const context = appContext();
   vm.runInContext(`
     state = makeSampleHistory(makeDefaultState());
     state.invoices = [];
     state.projects = [];
+    hasPermission = () => true;
     const source = state.quotes[0];
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
-      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    const conversion = renderInvoiceConversion(source);
     createInvoiceFromQuote(source.id);
     const invoice = state.invoices[0];
-    const project = state.projects[0];
+    const detail = renderInvoiceDetail(invoice);
+    state.projects = [{ id: 'linked', sourceInvoiceId: invoice.id }];
+    const linkedDetail = renderInvoiceDetail(invoice);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
-  assert.equal(vm.runInContext('state.projects.length', context), 1);
-  assert.equal(vm.runInContext('project.sourceInvoiceId === invoice.id', context), true);
-  assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName', context), true);
-  assert.equal(vm.runInContext('project.clientName === invoice.snapshot.clientName', context), true);
-  assert.equal(vm.runInContext('project.status', context), 'planning');
-  assert.equal(vm.runInContext('project.estimatedCost', context), 500);
-  assert.equal(vm.runInContext('project.delivery.remainingCost', context), 500);
-  assert.equal(vm.runInContext('projectFinancials(project).invoice.id === invoice.id', context), true);
-  vm.runInContext('createInvoiceFromQuote(source.id)', context);
-  assert.equal(vm.runInContext('state.projects.length', context), 1);
+  assert.doesNotMatch(vm.runInContext('conversion', context), /Estimated project cost/);
+  assert.match(vm.runInContext('lastMessage', context), /Use Create project on the invoice/);
+  const detail = vm.runInContext('detail', context);
+  assert.match(detail, /Open source quotation<\/button>\s*<button[^>]*data-action="create-project-from-invoice"[^>]*>Create project<\/button>/);
+  assert.match(detail, /No project is linked to this invoice yet/);
+  const linked = vm.runInContext('linkedDetail', context);
+  assert.match(linked, /data-action="view-invoice-project"/);
+  assert.doesNotMatch(linked, /data-action="create-project-from-invoice"|No project is linked/);
 });
 
-test('invoice creation requires a positive project estimate before creating either record', () => {
+test('project milestones accept 2 to 12 ordered milestones and reject invalid lists', () => {
   const context = appContext();
-  vm.runInContext(`
-    state = makeSampleHistory(makeDefaultState());
-    state.invoices = [];
-    state.projects = [];
-    const source = state.quotes[0];
-    let estimateValue = '';
-    validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
-      : selector === '[data-invoice-project-estimate]' ? { value: estimateValue, focus() {} } : null;
-  `, context);
-  for (const value of ['', '0', '-100', 'Infinity', 'invalid']) {
-    context.invalidEstimate = value;
-    vm.runInContext('estimateValue = invalidEstimate; createInvoiceFromQuote(source.id)', context);
-    assert.equal(vm.runInContext('state.invoices.length + state.projects.length', context), 0);
-    assert.match(vm.runInContext('lastMessage', context), /Estimated project cost.*positive/);
-  }
-  vm.runInContext("estimateValue = '1234.56'; createInvoiceFromQuote(source.id)", context);
-  assert.equal(vm.runInContext('state.projects[0].estimatedCost', context), 1234.56);
-});
-
-test('weighted project work and funding use actual costs plus remaining forecast, not customer receivables', () => {
-  const context = appContext();
-  vm.runInContext(`
+  const result = JSON.parse(vm.runInContext(`(() => {
     state = makeDefaultState();
-    const project = { estimatedCost: 70000, delivery: newProjectDelivery(state.settings, 70000) };
-    project.delivery.phase = 'P2';
-    project.delivery.milestones.forEach((entry, index) => {
-      entry.workWeight = [10,20,30,40][index];
-      entry.completion = [100,50,0,0][index];
+    const attempt = (change) => {
+      const list = defaultProjectMilestones();
+      try { return normalizeProjectMilestones(change(list) || list).length; } catch (error) { return error.message; }
+    };
+    settingsPage = 'project-milestones';
+    return JSON.stringify({
+      defaults: normalizeProjectMilestones().map((entry) => [entry.id, entry.workPercent]),
+      two: attempt((list) => list.slice(0, 2)),
+      errors: [attempt((list) => list.slice(0, 1)), attempt((list) => Array.from({ length: 13 }, (_, index) => ({ id: 'M' + index, name: 'Step', workPercent: index }))),
+        attempt((list) => { list[2].workPercent = 5; }), attempt((list) => { list[1].id = 'P0'; }),
+        attempt((list) => { list[1].name = ' '; }), attempt((list) => { list[4].workPercent = 101; })],
+      settings: renderSettings()
     });
-    project.delivery.costs = [{ id:'cost-1', date:'2026-01-01', description:'Materials', amount:25000 }];
-    project.delivery.remainingCost = 50000;
-    const finance = { budget:100000, received:60000, currency:'INR' };
-    totals = projectDeliveryTotals(project, finance);
-    state.settings.projectMilestones[0].name = 'Changed template';
-    persisted = hydrateState({...state, projects:[{...project,id:'p1'}]}).projects[0];
-    surplus = projectDeliveryTotals(project, {...finance, received:80000});
-    html = renderProjectDeliverySummary(project, finance);
-  `, context);
-  const totals = JSON.parse(vm.runInContext('JSON.stringify(totals)', context));
-  assert.deepEqual(totals, {
-    progress: 20, workValue: 20000, actualCost: 25000, remainingCost: 50000, forecastCost: 75000,
-    costVariance: -5000, funding: -15000, paymentTarget: 60000, stageDue: 0
-  });
-  assert.equal(vm.runInContext('surplus.funding', context), 5000);
-  assert.equal(vm.runInContext('persisted.delivery.milestones[0].name', context), '3D design');
-  assert.equal(vm.runInContext('persisted.delivery.costs[0].amount', context), 25000);
-  assert.match(vm.runInContext('html', context), /Funding shortfall to finish/);
-  assert.doesNotMatch(vm.runInContext('html', context), /NaN|Infinity/);
+  })()`, context));
+  assert.deepEqual(result.defaults, [['P0', 0], ['P1', 10], ['P2', 40], ['P3', 80], ['P4', 100]]);
+  assert.equal(result.two, 2);
+  assert.match(result.errors[0], /between 2 and 12/);
+  assert.match(result.errors[1], /between 2 and 12/);
+  assert.match(result.errors[2], /cannot be lower than the previous milestone/);
+  assert.match(result.errors[3], /must be unique/);
+  assert.match(result.errors[4], /needs a name/);
+  assert.match(result.errors[5], /from 0 to 100/);
+  assert.match(result.settings, /data-settings-page="project-milestones" aria-current="page">Projects</);
+  assert.match(result.settings, /id="projectMilestoneSettingsForm"/);
+  assert.equal((result.settings.match(/data-milestone-setting="/g) || []).length, 5);
+  assert.match(result.settings, /data-action="add-project-milestone"/);
 });
 
-test('delivery advancement requires each prior exit confirmation and final sign-off with completed work', () => {
-  const context = appContext();
-  vm.runInContext('const delivery = newProjectDelivery(makeDefaultState().settings, 1000)', context);
-  assert.equal(vm.runInContext("delivery.phase='P1'; projectDeliveryGate(delivery)", context), '');
-  assert.match(vm.runInContext("delivery.phase='P2'; projectDeliveryGate(delivery)", context), /P1.*frozen 3D/);
-  assert.match(vm.runInContext("delivery.phase='P3'; delivery.milestones[0].criterionMet=true; projectDeliveryGate(delivery)", context),
-    /P2.*Materials delivered.*work started/);
-  assert.match(vm.runInContext("delivery.phase='P4'; delivery.milestones[1].criterionMet=true; projectDeliveryGate(delivery)", context),
-    /P3.*Handles installed/);
-  assert.match(vm.runInContext("delivery.phase='completed'; delivery.milestones[2].criterionMet=true; projectDeliveryGate(delivery)", context),
-    /P4.*site engineer/);
-  assert.match(vm.runInContext("delivery.milestones[3].criterionMet=true; projectDeliveryGate(delivery)", context), /100% completion/);
-  assert.equal(vm.runInContext("delivery.milestones.forEach((entry)=>entry.completion=100); projectDeliveryGate(delivery)", context), '');
-});
-
-test('project milestone settings reject invalid totals and preserve existing projects and legacy setup', () => {
-  const context = appContext();
-  vm.runInContext(`
-    state = makeDefaultState();
-    const template = defaultProjectMilestones();
-    template[0].paymentPercent = 20;
-  `, context);
-  assert.throws(() => vm.runInContext('normalizeProjectMilestones(template)', context), /Payment percentages.*100%/);
-  vm.runInContext('template[0].paymentPercent=10; template[0].workWeight=50', context);
-  assert.throws(() => vm.runInContext('normalizeProjectMilestones(template)', context), /Work weights.*100%/);
-  vm.runInContext(`
-    state.projects = [{id:'old',status:'production',estimatedCost:0,tasks:[]}];
-    state = hydrateState(state);
-    legacyHtml = renderProjectDeliverySummary(state.projects[0], {budget:1000,received:100});
-    settingsPage='project-milestones';
-    settingsHtml = renderSettings();
-  `, context);
-  assert.equal(vm.runInContext('state.projects[0].status', context), 'production');
-  assert.equal(vm.runInContext('state.projects[0].delivery', context), null);
-  assert.match(vm.runInContext('legacyHtml', context), /setup required/);
-  assert.match(vm.runInContext('settingsHtml', context), /id="projectMilestoneSettingsForm"/);
-});
-
-test('saving milestone defaults validates the form, respects permissions and rolls back storage failures', () => {
+test('saving project milestones adds and renames them, blocks removing one in use, respects permissions and rolls back', () => {
   const context = appContext();
   vm.runInContext(`
     state = makeDefaultState();
     hasPermission = () => true;
-    const savedProject = {id:'p',delivery:newProjectDelivery(state.settings,1000)};
-    state.projects = [savedProject];
-    const definitions = defaultProjectMilestones();
+    state.projects = hydrateState({ ...makeDefaultState(), projects: [{ id: 'p', updatedAt: '2026-01-01T00:00:00.000Z', progress: { deletedIds: [],
+      history: [{ id: 'h', date: '2026-01-01', at: '', milestoneId: 'P2', milestoneLabel: 'P2 - Material procurement', workPercent: 40, note: '' }] } }] }).projects;
+    let rows = defaultProjectMilestones();
     const form = {
-      reportValidity:()=>true,
-      querySelectorAll:()=>definitions.map((entry)=>({
-        dataset:{milestoneSetting:entry.id}, querySelector:(selector)=>({value:entry[selector.match(/name="([^"]+)"/)[1]]})
+      reportValidity: () => true,
+      querySelectorAll: () => rows.map((entry) => ({
+        dataset: { milestoneSetting: entry.id }, querySelector: (selector) => ({ value: String(entry[selector.match(/name="([^"]+)"/)[1]]) })
       }))
     };
-    definitions[0].name='Design freeze';
+    rows[1].name = 'Design freeze';
+    rows.splice(4, 0, { id: '', name: 'Site handover', workPercent: 90 });
     saveProjectMilestoneSettings(form);
     afterSave = state.settings;
+    labels = projectMilestoneLabels().map((entry) => entry.label);
+    rows = rows.filter((entry) => entry.id !== 'P2');
+    saveProjectMilestoneSettings(form);
+    blocked = lastMessage;
   `, context);
-  assert.equal(vm.runInContext('state.settings.projectMilestones[0].name', context), 'Design freeze');
-  assert.equal(vm.runInContext('state.projects[0].delivery.milestones[0].name', context), '3D design');
-  vm.runInContext("definitions[0].name='Unsaved'; saveState=()=>false; saveProjectMilestoneSettings(form)", context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(labels)', context)), ['P0 - Bidding', 'P1 - Design freeze',
+    'P2 - Material procurement', 'P3 - Final hardware installation', 'P4 - Site handover', 'P5 - Work completion']);
+  assert.equal(vm.runInContext("Boolean(state.settings.projectMilestones[4].id) && state.settings.projectMilestones[5].id === 'P4'", context), true);
+  assert.match(vm.runInContext('blocked', context), /Move projects off P2 - Material procurement before removing it/);
   assert.equal(vm.runInContext('state.settings === afterSave', context), true);
-  vm.runInContext('hasPermission=()=>false; saveProjectMilestoneSettings(form)', context);
+  vm.runInContext("rows = defaultProjectMilestones(); rows[0].name = 'Unsaved'; saveState = () => false; saveProjectMilestoneSettings(form)", context);
+  assert.equal(vm.runInContext('state.settings === afterSave', context), true);
+  vm.runInContext('hasPermission = () => false; saveProjectMilestoneSettings(form)', context);
   assert.match(vm.runInContext('lastMessage', context), /Only an Admin/);
 });
 
-test('project cost merges preserve independent entries, deletions and explicitly reject conflicting amounts', () => {
-  const context = appContext();
-  vm.runInContext(`
-    state = makeDefaultState();
-    const original = {...createInvoiceProject({id:'i',number:'INV-1',snapshot:{projectName:'Work',clientName:'Client'}}, state, 1000)};
-    original.delivery.costs = [{id:'c1',date:'2026-01-01',description:'Material',amount:100}];
-    const first = JSON.parse(JSON.stringify(original));
-    const second = JSON.parse(JSON.stringify(original));
-    first.delivery.deletedCostIds = ['c1'];
-    first.delivery.costs = [];
-    second.delivery.costs.push({id:'c2',date:'2026-01-02',description:'Labour',amount:200});
-    merged = mergeProjectDelivery(first.delivery,second.delivery,first.delivery);
-    reverse = mergeProjectDelivery(second.delivery,first.delivery,first.delivery);
-  `, context);
-  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(merged.costs.map((entry)=>entry.id))', context)), ['c2']);
-  assert.equal(vm.runInContext('JSON.stringify(merged) === JSON.stringify(reverse)', context), true);
-  vm.runInContext('first.delivery.costs = [{...second.delivery.costs[1], amount:999}]', context);
-  assert.throws(() => vm.runInContext('mergeProjectDelivery(first.delivery,second.delivery,first.delivery)', context), /actual costs conflict/);
-});
-
-test('failed local saving rolls back both the new invoice and its project', () => {
+test('failed local saving rolls back the new invoice', () => {
   const context = appContext();
   vm.runInContext(`
     state = makeSampleHistory(makeDefaultState());
@@ -842,131 +773,58 @@ test('failed local saving rolls back both the new invoice and its project', () =
     const sequence = state.nextInvoiceSequence;
     const activity = JSON.stringify(state.activityLog);
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
-      : selector === '[data-invoice-project-estimate]' ? { value: '500' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
     saveState = () => false;
     createInvoiceFromQuote(source.id);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 0);
-  assert.equal(vm.runInContext('state.projects.length', context), 0);
   assert.equal(vm.runInContext('state.nextInvoiceSequence === sequence', context), true);
   assert.equal(vm.runInContext('JSON.stringify(source) === originalQuote', context), true);
   assert.equal(vm.runInContext('JSON.stringify(state.activityLog) === activity', context), true);
 });
 
-test('automatic projects preserve existing links and do not resurrect deleted linked projects', () => {
+test('a removed linked project stays removed after merging a stale copy', () => {
   const context = appContext();
   vm.runInContext(`
     state = makeSampleHistory(makeDefaultState());
-    state.invoices = state.invoices.slice(0, 3);
-    state.projects = [state.projects[0]];
-    state.projects[0].sourceInvoiceId = state.invoices[0].id;
     const first = state.projects[0];
     const stale = hydrateState(JSON.parse(JSON.stringify(state)));
-    const created = createMissingInvoiceProjects(state);
-    const second = state.projects.find((project) => project.sourceInvoiceId === state.invoices[1].id);
     removeProject(first.id);
-    const reloaded = hydrateState(JSON.parse(JSON.stringify(state)));
-    const merged = mergeDriveData(reloaded, stale);
+    const merged = mergeDriveData(hydrateState(JSON.parse(JSON.stringify(state))), stale);
   `, context);
-  assert.equal(vm.runInContext('created', context), 2);
-  assert.equal(vm.runInContext('second.status', context), 'planning');
-  assert.equal(vm.runInContext('createMissingInvoiceProjects(reloaded)', context), 0);
-  assert.equal(vm.runInContext('reloaded.projects.some((project) => project.sourceInvoiceId === reloaded.invoices[0].id)', context), false);
-  assert.equal(vm.runInContext('reloaded.deletedProjectIds.includes(invoiceProjectId(reloaded.invoices[0].id))', context), true);
-  assert.equal(vm.runInContext('createMissingInvoiceProjects(merged)', context), 0);
-  assert.equal(vm.runInContext('merged.projects.some((project) => project.sourceInvoiceId === merged.invoices[0].id)', context), false);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(state.deletedProjectIds)', context)), [vm.runInContext('first.id', context)]);
+  assert.equal(vm.runInContext('merged.projects.length', context), 9);
+  assert.equal(vm.runInContext('merged.projects.some((project) => project.sourceInvoiceId === first.sourceInvoiceId)', context), false);
 });
 
-test('connection uploads missing invoice projects only for an authorized user', async () => {
-  for (const role of ['sales', 'viewer']) {
-    const context = appContext();
-    vm.runInContext(`
-      state = makeDefaultState();
-      const remote = makeSampleHistory(makeDefaultState());
-      remote.invoices = remote.invoices.slice(0, 2);
-      remote.projects = [];
-      remote.settings.roleAssignments = [{ email: 'user@example.test', role: '${role}' }];
-      let uploaded;
-      getDriveAccessToken = async () => 'token';
-      driveApiRequest = async () => ({ email: 'user@example.test' });
-      findOrCreateDriveFolder = async () => ({ id: 'folder' });
-      findDriveFile = async () => ({ id: 'backup' });
-      loadDriveBackup = async () => remote;
-      uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
-      clearSyncedInvoiceRecovery = () => {};
-    `, context);
-    await vm.runInContext('syncDrive()', context);
-    assert.equal(vm.runInContext('uploaded.projects.length', context), role === 'sales' ? 2 : 0);
-    assert.equal(vm.runInContext('state.projects.length', context), role === 'sales' ? 2 : 0);
-    assert.equal(vm.runInContext('uploaded.projects.every((project) => project.status === "planning")', context), true);
-  }
-});
-
-test('project ID conflicts do not block Drive connection or change the existing project', async () => {
-  for (const existingLink of ['', 'other-invoice']) {
-    const context = appContext();
-    vm.runInContext(`
-      state = makeDefaultState();
-      let remote = makeSampleHistory(makeDefaultState());
-      remote.invoices = remote.invoices.slice(0, 2);
-      remote.projects = [createInvoiceProject(remote.invoices[0], remote)];
-      remote.projects[0].sourceInvoiceId = ${JSON.stringify(existingLink)};
-      remote.projects[0].name = 'Existing <project>';
-      remote.projects[0].notes = 'Keep these project details';
-      remote.projects[0].payments = [{ id: 'payment-1', amount: 100, date: '2026-01-01', mode: 'Cash' }];
-      remote = hydrateState(remote);
-      const originalProject = remote.projects[0];
-      let uploaded;
-      getDriveAccessToken = async () => 'token';
-      driveApiRequest = async () => ({ email: 'admin@example.test' });
-      findOrCreateDriveFolder = async () => ({ id: 'folder' });
-      findDriveFile = async () => ({ id: 'backup' });
-      loadDriveBackup = async () => remote;
-      uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
-      clearSyncedInvoiceRecovery = () => {};
-    `, context);
-
-    await vm.runInContext('syncDrive()', context);
-    assert.equal(vm.runInContext('driveHistoryReady', context), true);
-    assert.equal(vm.runInContext('JSON.stringify(uploaded.projects.find((project) => project.id === originalProject.id))', context),
-      vm.runInContext('JSON.stringify(originalProject)', context));
-    assert.equal(vm.runInContext('uploaded.projects.filter((project) => project.sourceInvoiceId === remote.invoices[0].id).length', context), 0);
-    assert.equal(vm.runInContext('uploaded.projects.filter((project) => project.sourceInvoiceId === remote.invoices[1].id).length', context), 1);
-    assert.match(vm.runInContext('lastMessage', context), /need review in Projects/);
-    assert.match(vm.runInContext('renderProjects()', context), /Invoice DEMO-INV-\d+: Existing &lt;project&gt;/);
-    assert.doesNotMatch(vm.runInContext('renderProjects()', context), /Existing <project>/);
-    await vm.runInContext('syncDrive()', context);
-    assert.equal(vm.runInContext('uploaded.projects.length', context), 2);
-  }
-});
-
-test('removing a manually linked project does not tombstone an occupied automatic project ID', () => {
-  const context = appContext();
-  vm.runInContext(`
-    state = makeSampleHistory(makeDefaultState());
-    state.invoices = state.invoices.slice(0, 1);
-    const invoice = state.invoices[0];
-    const existing = createInvoiceProject(invoice, state);
-    existing.sourceInvoiceId = '';
-    const linked = { ...createInvoiceProject(invoice, state), id: 'manual-project' };
-    state.projects = [existing, linked];
-    const otherCopy = hydrateState(JSON.parse(JSON.stringify(state)));
-    removeProject(linked.id);
-    const merged = mergeDriveData(state, otherCopy);
-  `, context);
-
-  assert.equal(vm.runInContext('state.deletedProjectIds.includes(existing.id)', context), false);
-  assert.equal(vm.runInContext('merged.projects.some((project) => project.id === existing.id)', context), true);
-  assert.equal(vm.runInContext('merged.projects.some((project) => project.id === linked.id)', context), false);
-});
-
-test('a failed connection upload does not commit backfilled projects to local state', async () => {
+test('connecting does not create projects for existing invoices', async () => {
   const context = appContext();
   vm.runInContext(`
     state = makeDefaultState();
     const remote = makeSampleHistory(makeDefaultState());
+    remote.invoices = remote.invoices.slice(0, 2);
     remote.projects = [];
+    remote.settings.roleAssignments = [{ email: 'user@example.test', role: 'sales' }];
+    let uploaded;
+    getDriveAccessToken = async () => 'token';
+    driveApiRequest = async () => ({ email: 'user@example.test' });
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => remote;
+    uploadDriveFile = async (token, folder, name, contents) => { uploaded = JSON.parse(contents); };
+    clearSyncedInvoiceRecovery = () => {};
+  `, context);
+  await vm.runInContext('syncDrive()', context);
+  assert.equal(vm.runInContext('uploaded.invoices.length', context), 2);
+  assert.equal(vm.runInContext('uploaded.projects.length + state.projects.length', context), 0);
+  assert.doesNotMatch(vm.runInContext('lastMessage', context), /project/i);
+});
+
+test('a failed connection upload does not commit merged history to local state', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    const remote = makeSampleHistory(makeDefaultState());
     getDriveAccessToken = async () => 'token';
     driveApiRequest = async () => ({ email: 'admin@example.test' });
     findOrCreateDriveFolder = async () => ({ id: 'folder' });
@@ -975,8 +833,44 @@ test('a failed connection upload does not commit backfilled projects to local st
     uploadDriveFile = async () => { throw new Error('upload failed'); };
   `, context);
   await vm.runInContext('syncDrive()', context);
-  assert.equal(vm.runInContext('state.projects.length', context), 0);
+  assert.equal(vm.runInContext('state.projects.length + state.invoices.length', context), 0);
   assert.match(vm.runInContext('lastMessage', context), /upload failed/);
+});
+
+test('the invoice PDF and the project statement list payments received, the amount due and progress to date', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => true;
+    const invoice = state.invoices.find((entry) => entry.quoteNumber === 'DEMO-02');
+    const project = state.projects.find((entry) => entry.sourceInvoiceId === invoice.id);
+    const currency = invoice.snapshot.companyDetails.currency;
+    return JSON.stringify({
+      detail: renderInvoiceDetail(invoice),
+      plain: renderQuotationPaper(invoice.snapshot, true),
+      historical: renderQuotationPaper(invoice.versions[0].snapshot, true, false),
+      statement: renderProjectInvoice(project),
+      mode: invoice.payments[0].mode,
+      money: [14000, 7000, 1400, 5600].map((value) => money(value, currency))
+    });
+  })()`, context));
+  const [total, half, workValue, advance] = result.money;
+  const paper = result.detail.match(/<article class="quotation-paper[\s\S]*?<\/article>/)[0];
+  assert.match(paper, /Payments received to \d/);
+  assert.ok(paper.includes(`<td>${result.mode}</td><td>${half}</td>`));
+  assert.ok(paper.includes(`Invoice total</span><strong>${total}</strong>`));
+  assert.ok(paper.includes(`Total received</span><strong>${half}</strong>`));
+  assert.ok(paper.includes(`Balance due</span><strong>${half}</strong>`));
+  assert.ok(paper.indexOf('Payments received to') < paper.indexOf('Payment terms and conditions'));
+  for (const html of [result.plain, result.historical]) assert.doesNotMatch(html, /Payments received to|Balance due/);
+
+  assert.ok(result.statement.includes(`Total received</span><strong>${half}</strong>`));
+  assert.ok(result.statement.includes(`Payment due</span><strong>${half}</strong>`));
+  assert.ok(result.statement.includes('Work completed</span><strong>10%</strong>'));
+  assert.ok(result.statement.includes(`Value of work done</span><strong>${workValue}</strong>`));
+  assert.ok(result.statement.includes(`Advance held for remaining work</span><strong>${advance}</strong>`));
+  assert.match(result.statement, /Payments received to date[\s\S]*Milestone and work progress[\s\S]*P1 - 3D design<\/td><td class="project-invoice-amount">10%/);
+  assert.ok(result.statement.includes(`<td>${result.mode}</td><td class="project-invoice-amount">${half}</td>`));
 });
 
 test('linked project financials follow current invoice changes and reports separate currencies', () => {
@@ -1016,14 +910,15 @@ test('unavailable linked invoice financials are not replaced with the project le
     project.sourceInvoiceId = 'missing-invoice';
     const missing = projectFinancials(project);
     const groups = projectFinancialGroups([project]);
-    const unlinked = projectFinancials(state.projects[1]);
+    const unlinked = projectFinancials(state.projects[9]);
   `, context);
   assert.equal(vm.runInContext('hidden', context), null);
   assert.equal(vm.runInContext('missing', context), null);
   assert.equal(vm.runInContext('groups.unavailable', context), 1);
-  assert.match(vm.runInContext('restrictedList', context), /financials unavailable/);
+  assert.match(vm.runInContext('restrictedList', context), /linked invoice is unavailable or your role cannot view invoices/);
   assert.doesNotMatch(vm.runInContext('restrictedList', context), /Payment PDF/);
-  assert.equal(vm.runInContext('unlinked.received', context), vm.runInContext('projectPaymentTotals(state.projects[1]).received', context));
+  assert.equal(vm.runInContext('unlinked.received', context), vm.runInContext('projectPaymentTotals(state.projects[9]).received', context));
+  assert.ok(vm.runInContext('unlinked.received', context) > 0);
 });
 
 test('duplicate invoice links from concurrent merges are visible and excluded from financial totals', () => {
@@ -1355,6 +1250,8 @@ test('bulk invoice deletion warns about histories and verifies a durable tombsto
     var selectedQuoteId = selectedInvoice.quoteId;
     var paymentCount = selectedInvoice.payments.length;
     var versionCount = selectedInvoice.versions.length;
+    state.projects = state.projects.filter((project) => project.sourceInvoiceId !== selectedId);
+    remoteData.projects = remoteData.projects.filter((project) => project.sourceInvoiceId !== selectedId);
   `, context);
   await vm.runInContext("bulkDeleteDocuments('invoices', [selectedId])", context);
   assert.equal(vm.runInContext('uploads', context), 1);

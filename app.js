@@ -87,13 +87,16 @@ const LEAD_STAGES = [
 ];
 const PROJECT_STAGES = [
   ['planning', 'Planning'],
-  ['design', 'Design'],
-  ['materials', 'Materials'],
-  ['production', 'Production'],
-  ['installation', 'Installation'],
+  ['active', 'In progress'],
   ['completed', 'Completed'],
   ['on_hold', 'On hold']
 ];
+const BOOK_ACCOUNT_TYPES = [['expense', 'Expense'], ['income', 'Income'], ['liability', 'Liability']];
+const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
+const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
+const BOOK_EXPENSE_TYPES = ['vendor-payment', ...LEGACY_EXPENSE_TYPES, 'expense'];
+const BOOK_MONEY_OUT_TYPES = [...BOOK_EXPENSE_TYPES, 'owner-out', 'transfer', 'liability-out'];
+const BOOK_MONEY_IN_TYPES = ['owner-in', 'income', 'liability-in'];
 const PROJECT_STATUS_COLORS = ['#a99b80', '#8d78b0', '#d09543', '#b87969', '#6b95b8', '#739054', '#75828c'];
 const SIGNATURE_IMAGE_LIMIT = 512 * 1024;
 const QUOTATION_QR_CODES = [
@@ -440,8 +443,10 @@ const ACTION_PERMISSIONS = {
   'project-phase-filter': 'view.projects',
   'edit-project': 'projects.edit',
   'delete-project': 'projects.edit',
-  'add-project-cost': 'projects.edit',
-  'remove-project-cost': 'projects.edit',
+  'add-project-progress': 'projects.edit',
+  'remove-project-progress': 'projects.edit',
+  'add-project-milestone': 'settings.edit',
+  'remove-project-milestone': 'settings.edit',
   'add-project-task': 'projects.edit',
   'remove-project-task': 'projects.edit',
   'add-project-payment': 'projects.edit',
@@ -600,160 +605,144 @@ function invoicePaymentTotals(invoice) {
 }
 
 function defaultProjectMilestones() {
-  return [
-    { id: 'P1', name: '3D design', paymentPercent: 10, workWeight: 25, criterion: 'Customer approved the frozen 3D design' },
-    { id: 'P2', name: 'Material procurement', paymentPercent: 50, workWeight: 25, criterion: 'Materials delivered to the customer site and work started' },
-    { id: 'P3', name: 'Final hardware installation', paymentPercent: 30, workWeight: 25, criterion: 'Handles installed' },
-    { id: 'P4', name: 'Work completion', paymentPercent: 10, workWeight: 25, criterion: 'Work completed and signed off by the site engineer' }
-  ];
+  return [['Bidding', 0], ['3D design', 10], ['Material procurement', 40], ['Final hardware installation', 80], ['Work completion', 100]]
+    .map(([name, workPercent], index) => ({ id: `P${index}`, name, workPercent }));
+}
+
+function projectPercent(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? Math.round(value * 100) / 100 : null;
 }
 
 function normalizeProjectMilestones(value = defaultProjectMilestones()) {
-  if (!Array.isArray(value) || value.length !== 4) throw new Error('Define four project milestones, P1 to P4.');
-  const milestones = value.map((entry, index) => {
-    if (!entry || entry.id !== `P${index + 1}` || typeof entry.name !== 'string' || !entry.name.trim()
-      || entry.name.length > 160 || typeof entry.criterion !== 'string' || !entry.criterion.trim() || entry.criterion.length > 500
-      || !Number.isFinite(entry.paymentPercent) || entry.paymentPercent < 0 || entry.paymentPercent > 100
-      || !Number.isFinite(entry.workWeight) || entry.workWeight <= 0 || entry.workWeight > 100) {
-      throw new Error('Each milestone needs a name, exit criterion, payment percentage (0-100), and positive work weight.');
-    }
-    return { id: entry.id, name: entry.name.trim(), criterion: entry.criterion.trim(),
-      paymentPercent: entry.paymentPercent, workWeight: entry.workWeight };
-  });
-  for (const field of ['paymentPercent', 'workWeight']) {
-    if (Math.abs(milestones.reduce((total, entry) => total + entry[field], 0) - 100) > 0.000001) {
-      throw new Error(`${field === 'paymentPercent' ? 'Payment percentages' : 'Work weights'} must total 100%.`);
-    }
+  if (!Array.isArray(value)) throw new Error('Project milestones are invalid.');
+  let entries = value;
+  // Earlier versions stored exactly four milestones (P1-P4) with payment targets and work weights.
+  if (value.length === 4 && value.every((entry) => entry && Number.isFinite(entry.workWeight))) {
+    let reached = 0;
+    entries = [{ id: 'P0', name: 'Bidding', workPercent: 0 }, ...value.map((entry) => {
+      reached = Math.min(100, Math.round((reached + Math.max(0, entry.workWeight)) * 100) / 100);
+      return { id: entry.id, name: entry.name, workPercent: reached };
+    })];
   }
+  if (entries.length < 2 || entries.length > 12) throw new Error('Define between 2 and 12 project milestones.');
+  let previous = 0;
+  const milestones = entries.map((entry) => {
+    const workPercent = entry ? projectPercent(entry.workPercent) : null;
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200 || typeof entry.name !== 'string'
+      || !entry.name.trim() || entry.name.length > 160 || workPercent === null) {
+      throw new Error('Each milestone needs a name and a usual work percentage from 0 to 100.');
+    }
+    if (workPercent < previous) throw new Error('The usual work percentage cannot be lower than the previous milestone.');
+    previous = workPercent;
+    return { id: entry.id, name: entry.name.trim(), workPercent };
+  });
+  if (new Set(milestones.map((entry) => entry.id)).size !== milestones.length) throw new Error('Project milestone IDs must be unique.');
   return milestones;
 }
 
-function projectCostAmount(value, label, positive = false) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (positive && value <= 0)
-    || (positive && Math.round(value * 100) <= 0)
-    || !Number.isSafeInteger(Math.round(value * 100))) throw new Error(`${label} must be a valid ${positive ? 'positive' : 'non-negative'} amount.`);
-  return Math.round(value * 100) / 100;
+// Milestones are shown as P0, P1, ... in their configured order; the stored id stays stable when the list changes.
+function projectMilestoneLabels(milestones = normalizeProjectMilestones(state.settings.projectMilestones)) {
+  return milestones.map((entry, index) => ({ ...entry, code: `P${index}`, label: `P${index} - ${entry.name}` }));
 }
 
-function newProjectDelivery(settings, estimatedCost) {
+function normalizeProjectProgress(value) {
+  if (value == null) return { history: [], deletedIds: [] };
+  const invalid = () => { throw new Error('Project progress history is invalid.'); };
+  if (typeof value !== 'object' || !Array.isArray(value.history) || !Array.isArray(value.deletedIds)
+    || value.deletedIds.some((id) => typeof id !== 'string' || !id)) invalid();
+  const deletedIds = [...new Set(value.deletedIds)];
+  const history = value.history.map((entry) => {
+    const workPercent = entry ? projectPercent(entry.workPercent) : null;
+    if (!entry || typeof entry.id !== 'string' || !entry.id || !validAccountingDate(entry.date)
+      || typeof entry.at !== 'string' || typeof entry.milestoneId !== 'string' || !entry.milestoneId
+      || typeof entry.milestoneLabel !== 'string' || entry.milestoneLabel.length > 200
+      || typeof entry.note !== 'string' || entry.note.length > 500 || workPercent === null) invalid();
+    return { id: entry.id, date: entry.date, at: entry.at, milestoneId: entry.milestoneId,
+      milestoneLabel: entry.milestoneLabel, workPercent, note: entry.note.trim() };
+  }).filter((entry) => !deletedIds.includes(entry.id))
+    .sort((first, second) => first.date.localeCompare(second.date) || first.at.localeCompare(second.at) || first.id.localeCompare(second.id));
+  if (new Set(history.map((entry) => entry.id)).size !== history.length) invalid();
+  return { history, deletedIds };
+}
+
+// Converts the earlier weighted-milestone tracker (project.delivery) into a single carried-over progress entry.
+function legacyProjectProgress(project, milestones) {
+  const saved = String(project.updatedAt || '');
+  const date = validAccountingDate(saved.slice(0, 10)) ? saved.slice(0, 10) : localDateString();
+  const labels = projectMilestoneLabels(milestones);
+  const last = labels[labels.length - 1];
+  const carried = (milestoneId, milestoneLabel, workPercent) => ({ history: [{ id: `${project.id}-progress-carried`, date, at: saved,
+    milestoneId, milestoneLabel, workPercent, note: 'Carried over from the earlier project tracker' }], deletedIds: [] });
+  const delivery = project.delivery;
+  if (delivery && typeof delivery === 'object' && Array.isArray(delivery.milestones)) {
+    if (delivery.phase === 'completed') return carried(last.id, last.label, 100);
+    const work = delivery.milestones.reduce((total, entry) =>
+      total + (Number(entry?.workWeight) || 0) * (Number(entry?.completion) || 0) / 100, 0);
+    const workPercent = Math.round(Math.min(100, Math.max(0, work)) * 100) / 100;
+    const phase = typeof delivery.phase === 'string' && delivery.phase ? delivery.phase : 'P0';
+    if (phase === 'P0' && !workPercent) return { history: [], deletedIds: [] };
+    const earlierName = delivery.milestones.find((entry) => entry?.id === phase)?.name;
+    return carried(phase, labels.find((entry) => entry.id === phase)?.label
+      || `${phase} - ${typeof earlierName === 'string' && earlierName ? earlierName.slice(0, 160) : 'Earlier milestone'}`, workPercent);
+  }
+  if (project.status === 'completed') return carried(last.id, last.label, 100);
+  return { history: [], deletedIds: [] };
+}
+
+function mergeProjectProgress(first, second, winner) {
+  if (!first || !second) return winner || first || second || null;
+  const history = new Map();
+  for (const entry of [...first.history, ...second.history, ...(winner || second).history]) history.set(entry.id, entry);
+  return normalizeProjectProgress({ history: [...history.values()],
+    deletedIds: [...first.deletedIds, ...second.deletedIds] });
+}
+
+function projectProgressState(project, labels = projectMilestoneLabels()) {
+  const history = project.progress?.history || [];
+  const latest = history[history.length - 1];
+  const index = latest ? labels.findIndex((entry) => entry.id === latest.milestoneId) : 0;
   return {
-    phase: 'P0',
-    milestones: normalizeProjectMilestones(settings.projectMilestones).map((entry) => ({ ...entry, completion: 0, criterionMet: false })),
-    costs: [], deletedCostIds: [],
-    remainingCost: projectCostAmount(estimatedCost, 'Estimated project cost', true)
+    milestoneId: latest ? latest.milestoneId : labels[0].id,
+    index,
+    label: index >= 0 ? labels[index].label : latest.milestoneLabel || 'Removed milestone',
+    workPercent: latest ? latest.workPercent : 0,
+    date: latest ? latest.date : ''
   };
 }
 
-function normalizeProjectDelivery(value) {
-  if (value == null) return null;
-  if (!value || !['P0', 'P1', 'P2', 'P3', 'P4', 'completed'].includes(value.phase)
-    || !Array.isArray(value.costs) || !Array.isArray(value.deletedCostIds)
-    || value.deletedCostIds.some((id) => typeof id !== 'string' || !id)) throw new Error('Project delivery history is invalid.');
-  const definitions = normalizeProjectMilestones(value.milestones);
-  const milestones = definitions.map((entry, index) => {
-    const saved = value.milestones[index];
-    if (!Number.isFinite(saved.completion) || saved.completion < 0 || saved.completion > 100
-      || typeof saved.criterionMet !== 'boolean') throw new Error('Milestone completion must be between 0 and 100%.');
-    return { ...entry, completion: saved.completion, criterionMet: saved.criterionMet };
-  });
-  const costs = value.costs.map((entry) => {
-    if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.description !== 'string'
-      || !entry.description.trim() || entry.description.length > 260 || !validAccountingDate(entry.date)) {
-      throw new Error('Each project cost needs a description and a valid date.');
-    }
-    return { id: entry.id, description: entry.description.trim(), date: entry.date,
-      amount: projectCostAmount(entry.amount, 'Actual project cost', true) };
-  });
-  if (new Set(costs.map((entry) => entry.id)).size !== costs.length) throw new Error('Project cost IDs must be unique.');
-  const activeCosts = costs.filter((entry) => !value.deletedCostIds.includes(entry.id));
-  const remainingCost = projectCostAmount(value.remainingCost, 'Remaining forecast cost');
-  const forecastCents = activeCosts.reduce((total, entry) => total + Math.round(entry.amount * 100), 0) + Math.round(remainingCost * 100);
-  if (!Number.isSafeInteger(forecastCents)) throw new Error('Project cost forecast exceeds supported precision.');
-  return { phase: value.phase, milestones, costs: activeCosts,
-    deletedCostIds: [...new Set(value.deletedCostIds)], remainingCost };
+function projectWorkPercentAt(project, date) {
+  const entries = (project.progress?.history || []).filter((entry) => entry.date <= date);
+  return entries.length ? entries[entries.length - 1].workPercent : 0;
 }
 
-function mergeProjectDelivery(first, second, winner) {
-  if (!first || !second) return winner || first || second || null;
-  const deletedCostIds = [...new Set([...first.deletedCostIds, ...second.deletedCostIds])];
-  const costs = new Map();
-  for (const entry of [...first.costs, ...second.costs]) {
-    const saved = costs.get(entry.id);
-    if (saved && JSON.stringify(saved) !== JSON.stringify(entry)) throw new Error('Project actual costs conflict. Preserve both copies and review before syncing.');
-    costs.set(entry.id, entry);
-  }
-  return normalizeProjectDelivery({ ...winner, deletedCostIds, costs: [...costs.values()] });
+// Overall stage follows the recorded progress; "on hold" is kept separately by the caller.
+function projectStatusFor(project, labels = projectMilestoneLabels()) {
+  const progress = projectProgressState(project, labels);
+  return progress.workPercent >= 100 ? 'completed' : progress.index === 0 ? 'planning' : 'active';
 }
 
-function projectWorkProgress(project) {
-  return project.delivery ? project.delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0) : null;
-}
-
-function projectDeliveryTotals(project, finance) {
-  if (!project.delivery || !finance || !(project.estimatedCost > 0)) return null;
-  const delivery = normalizeProjectDelivery(project.delivery);
-  const actualCents = delivery.costs.reduce((total, entry) => total + Math.round(entry.amount * 100), 0);
-  const remainingCents = Math.round(delivery.remainingCost * 100);
-  const forecastCents = actualCents + remainingCents;
-  const fundingCents = Math.round(finance.received * 100) - forecastCents;
-  const progress = projectWorkProgress({ delivery });
-  const phaseIndex = delivery.phase === 'completed' ? 4 : Number(delivery.phase.slice(1));
-  const targetPercent = delivery.milestones.slice(0, phaseIndex).reduce((total, entry) => total + entry.paymentPercent, 0);
-  const targetCents = Math.round(finance.budget * targetPercent);
-  if (![actualCents, remainingCents, forecastCents, fundingCents, targetCents].every(Number.isSafeInteger)) {
-    throw new Error('Project totals exceed supported precision.');
-  }
-  return { progress, workValue: Math.round(finance.budget * progress) / 100, actualCost: actualCents / 100,
-    remainingCost: remainingCents / 100, forecastCost: forecastCents / 100,
-    costVariance: (Math.round(project.estimatedCost * 100) - forecastCents) / 100,
-    funding: fundingCents / 100, paymentTarget: targetCents / 100,
-    stageDue: Math.max(0, targetCents - Math.round(finance.received * 100)) / 100 };
-}
-
-function projectDeliveryGate(delivery) {
-  const phaseIndex = delivery.phase === 'completed' ? 5 : Number(delivery.phase.slice(1));
-  const missing = delivery.milestones.slice(0, Math.max(0, phaseIndex - 1)).find((entry) => !entry.criterionMet);
-  if (missing) return `Before entering ${delivery.phase}, confirm ${missing.id}: ${missing.criterion}.`;
-  if (delivery.phase === 'completed' && delivery.milestones.some((entry) => entry.completion !== 100)) {
-    return 'Before completing the project, record 100% completion for every work milestone.';
-  }
-  return '';
-}
-
-function projectPhaseOptions(delivery) {
-  return [['P0', 'P0 - Bidding'], ...delivery.milestones.map((entry) => [entry.id, `${entry.id} - ${entry.name}`]), ['completed', 'Completed']];
-}
-
-function projectOverallStage(phase) {
-  return { P0: 'planning', P1: 'design', P2: 'materials', P3: 'installation', P4: 'installation', completed: 'completed' }[phase];
+// Work value = contract x work %. Money received above that is a customer advance (a liability until the work is done).
+function projectPosition(project, finance) {
+  if (!finance) return null;
+  const { workPercent } = projectProgressState(project);
+  const contract = Math.round(finance.budget * 100);
+  const received = Math.round(finance.received * 100);
+  const workValue = Math.round(contract * workPercent / 100);
+  if (![contract, received, workValue].every(Number.isSafeInteger)) throw new Error('Project totals exceed supported precision.');
+  return { workPercent, workValue: workValue / 100, advance: Math.max(0, received - workValue) / 100,
+    pending: Math.max(0, contract - received) / 100 };
 }
 
 function projectStageGroups(projects) {
+  const labels = projectMilestoneLabels();
+  const active = projects.filter((project) => project.status !== 'on_hold');
+  const states = active.map((project) => projectProgressState(project, labels));
+  const removed = states.filter((entry) => entry.index < 0).length;
   return [
-    ...[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} - ${entry.name}`])]
-      .map(([id, label]) => [label, projects.filter((project) => project.delivery?.phase === id && project.status !== 'on_hold').length]),
-    ...PROJECT_STAGES.map(([id, label]) => [label, projects.filter((project) => project.status === id
-      && (!project.delivery || ['completed', 'on_hold'].includes(id))).length]).filter(([, count]) => count > 0)
+    ...labels.map((entry, index) => [entry.label, states.filter((item) => item.index === index).length]),
+    ...(removed ? [['Removed milestone', removed]] : []),
+    ...(projects.length > active.length ? [['On hold', projects.length - active.length]] : [])
   ];
-}
-
-function renderProjectDeliverySummary(project, finance) {
-  if (!project.delivery || !(project.estimatedCost > 0)) return '<p class="report-notice">Project setup required: enter a positive estimated cost and configure milestones in Edit project.</p>';
-  if (!finance) return '<p class="field-help">Delivery financials unavailable because the linked invoice is unavailable.</p>';
-  const totals = projectDeliveryTotals(project, finance);
-  const format = (amount) => money(amount, finance.currency);
-  return `<div class="project-payment-summary">
-    <div><span>Weighted work complete</span><strong>${totals.progress.toFixed(1)}%</strong></div>
-    <div><span>Completed work value (contract basis)</span><strong>${format(totals.workValue)}</strong></div>
-    <div><span>Actual costs recorded</span><strong>${format(totals.actualCost)}</strong></div>
-    <div><span>Forecast cost to complete</span><strong>${format(totals.remainingCost)}</strong></div>
-    <div><span>Forecast total cost</span><strong>${format(totals.forecastCost)}</strong></div>
-    <div><span>Estimate surplus / overrun</span><strong>${format(totals.costVariance)}</strong></div>
-    <div><span>${totals.funding < 0 ? 'Funding shortfall to finish' : 'Funding surplus to finish'}</span><strong>${format(Math.abs(totals.funding))}</strong></div>
-    <div><span>Cumulative payment target</span><strong>${format(totals.paymentTarget)}</strong></div>
-    <div><span>Due for current phase</span><strong>${format(totals.stageDue)}</strong></div>
-  </div>${totals.stageDue > 0 ? '<p class="report-notice">Payment target not yet met. Work may advance after the exit criteria are confirmed.</p>' : ''}
-  <p class="field-help">Funding = receipts minus recorded actual costs minus forecast remaining costs. It is not your bank balance. Work value uses the contract total including any tax; it is not an accounting revenue posting. Costs are tracking only and do not post to bookkeeping.</p>`;
 }
 
 function projectFinancials(project) {
@@ -798,10 +787,12 @@ function projectFinancialGroups(projects) {
       unavailable += 1;
       continue;
     }
-    const group = groups.get(finance.currency) || { count: 0, budget: 0, cost: 0, received: 0, due: 0, credit: 0, receivedAgainstBudget: 0 };
+    const group = groups.get(finance.currency) || { count: 0, budget: 0, workValue: 0, advance: 0, received: 0, due: 0, credit: 0, receivedAgainstBudget: 0 };
+    const position = projectPosition(project, finance);
     group.count += 1;
     group.budget += Math.round(finance.budget * 100);
-    group.cost += Math.round(project.estimatedCost * 100);
+    group.workValue += Math.round(position.workValue * 100);
+    group.advance += Math.round(position.advance * 100);
     group.received += Math.round(finance.received * 100);
     group.due += Math.round(finance.due * 100);
     group.credit += Math.round(finance.credit * 100);
@@ -909,26 +900,37 @@ function bookkeepingAmount(value, allowZero = false) {
 }
 
 function defaultExpenseCategories() {
-  return [['vendor-expense', 'Vendor payment'], ['office-expense', 'Office expense'], ['salary', 'Salary expense']]
-    .map(([type, name]) => ({ id: type, name, type, active: true, updatedAt: '' }));
+  return [['vendor-expense', 'Vendor payment', 'expense'], ['office-expense', 'Office expense', 'expense'], ['salary', 'Salary expense', 'expense'],
+    ['other-income', 'Other income', 'income'], ['loans', 'Loans and borrowings', 'liability']]
+    .map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: '' }));
 }
 
+// Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense or Liability account.
 function normalizeExpenseCategories(value) {
   if (value === undefined) return defaultExpenseCategories();
-  if (!Array.isArray(value)) throw new Error('Expense categories are invalid.');
-  const categories = value.map((entry) => {
+  if (!Array.isArray(value)) throw new Error('Ledger accounts are invalid.');
+  let entries = value;
+  // Earlier versions only had expense categories typed as vendor, office or salary; they all become Expense accounts.
+  if (value.some((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type))) {
+    const used = (key) => new Set(value.map((entry) => String(entry?.[key] || '').trim().toLocaleLowerCase()));
+    const ids = used('id');
+    const names = used('name');
+    entries = [...value.map((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type) ? { ...entry, type: 'expense' } : entry),
+      ...defaultExpenseCategories().filter((entry) => entry.type !== 'expense' && !ids.has(entry.id) && !names.has(entry.name.toLocaleLowerCase()))];
+  }
+  const categories = entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
-      || !['vendor-expense', 'office-expense', 'salary'].includes(entry.type)
+      || !BOOK_ACCOUNT_TYPES.some(([type]) => type === entry.type)
       || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
       || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
-      throw new Error('Enter a valid expense category name, type and availability.');
+      throw new Error('Enter a valid ledger account name, type (Income, Expense or Liability) and availability.');
     }
     return { id: entry.id, name: entry.name.trim(), type: entry.type, active: entry.active, updatedAt: entry.updatedAt };
   });
   if (new Set(categories.map((entry) => entry.id)).size !== categories.length
     || new Set(categories.map((entry) => entry.name.toLocaleLowerCase())).size !== categories.length) {
-    throw new Error('Expense category IDs and names must be unique.');
+    throw new Error('Ledger account IDs and names must be unique.');
   }
   return categories;
 }
@@ -939,7 +941,7 @@ function mergeExpenseCategories(local, remote) {
     const previous = categories.get(entry.id);
     if (previous && (previous.type !== entry.type
       || (previous.updatedAt === entry.updatedAt && JSON.stringify(previous) !== JSON.stringify(entry)))) {
-      throw new Error('Expense categories have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
+      throw new Error('Ledger accounts have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
     }
     if (!previous || entry.updatedAt > previous.updatedAt) categories.set(entry.id, entry);
   }
@@ -961,7 +963,8 @@ function normalizeBookkeeping(value) {
   if (new Set(accounts.map((account) => account.id)).size !== accounts.length
     || new Set(accounts.map((account) => account.name.trim().toLocaleLowerCase())).size !== accounts.length) invalid();
   const ids = new Set(accounts.map((account) => account.id));
-  const types = ['bill', 'vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation', 'void'];
+  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES];
+  const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
       || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !entry.createdAt
@@ -971,24 +974,24 @@ function normalizeBookkeeping(value) {
       || typeof entry.party !== 'string' || entry.party.length > 160
       || typeof entry.description !== 'string' || entry.description.length > 500
       || !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 0 || entry.amountCents > ACCOUNTING_MAX_CENTS) invalid();
-    if (['vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out', 'allocation'].includes(entry.type)
-      && !ids.has(entry.accountId)) invalid();
+    if ([...cashTypes, 'allocation'].includes(entry.type) && !ids.has(entry.accountId)) invalid();
     if (entry.type === 'transfer' && (!ids.has(entry.toAccountId) || entry.toAccountId === entry.accountId)) invalid();
-    if (['bill', 'vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'transfer', 'owner-in', 'owner-out'].includes(entry.type)
-      && entry.amountCents <= 0) invalid();
+    if (['bill', ...cashTypes].includes(entry.type) && entry.amountCents <= 0) invalid();
     if (entry.type === 'vendor-payment' && !entry.billId) invalid();
     if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
     if (entry.type === 'void' && !entry.targetId) invalid();
     const links = {};
-    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName']) {
+    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName']) {
       if (entry[key] === undefined) continue;
-      const limit = { expenseCategoryId: 200, expenseCategoryName: 80 }[key] || 260;
+      const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80 }[key] || 260;
       if (typeof entry[key] !== 'string' || entry[key].length > limit) invalid();
       links[key] = entry[key];
     }
     if (entry.type === 'office-expense' && entry.projectId) invalid();
     if ((entry.expenseCategoryId !== undefined || entry.expenseCategoryName !== undefined) && (!entry.expenseCategoryId || !entry.expenseCategoryName
-      || !['vendor-expense', 'office-expense', 'salary'].includes(entry.type))) invalid();
+      || !LEGACY_EXPENSE_TYPES.includes(entry.type))) invalid();
+    if (BOOK_LEDGER_ENTRY_TYPES.includes(entry.type) !== (entry.ledgerAccountId !== undefined || entry.ledgerAccountName !== undefined)
+      || (BOOK_LEDGER_ENTRY_TYPES.includes(entry.type) && (!entry.ledgerAccountId || !entry.ledgerAccountName))) invalid();
     return { id: entry.id, type: entry.type, date: entry.date, createdAt: entry.createdAt,
       accountId: entry.accountId, toAccountId: entry.toAccountId, billId: entry.billId,
       invoiceId: entry.invoiceId, paymentId: entry.paymentId, targetId: entry.targetId,
@@ -1032,6 +1035,12 @@ function mergeBookkeeping(local, remote) {
   return normalizeBookkeeping({ ...first, entries: mergeLedgerRecords(first.entries, second.entries, 'Bookkeeping') });
 }
 
+function previousAccountingDate(value) {
+  const date = new Date(`${value}T00:00:00`);
+  date.setDate(date.getDate() - 1);
+  return localDateString(date);
+}
+
 function bookkeepingData(data, period, through) {
   const book = normalizeBookkeeping(data.bookkeeping);
   if (!book) return null;
@@ -1051,11 +1060,19 @@ function bookkeepingData(data, period, through) {
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping balances exceed the supported precision.');
     balances.set(accountId, total);
   };
+  const linkedProjects = new Map();
+  for (const project of data.projects || []) {
+    if (project.sourceInvoiceId) linkedProjects.set(project.sourceInvoiceId, [...(linkedProjects.get(project.sourceInvoiceId) || []), project]);
+  }
+  // Income is counted from the opening date (or the report start) as project work is completed.
+  const incomeStart = period.preset === 'all' || !validAccountingDate(period.start) || period.start < book.openingDate
+    ? book.openingDate : period.start;
+  const beforeIncomeStart = previousAccountingDate(incomeStart);
   const receipts = [];
+  const customerRows = [];
   let missingPaymentDates = 0;
   let missingInvoiceDates = 0;
-  let receivables = 0;
-  let customerAdvances = 0;
+  let unlinkedInvoices = 0;
   for (const invoice of data.invoices.filter((item) => item.snapshot.companyDetails.currency === book.currency)) {
     const issued = invoice.snapshot.issueDate;
     let receivedThrough = 0;
@@ -1077,15 +1094,32 @@ function bookkeepingData(data, period, through) {
       continue;
     }
     const total = issued <= through ? Math.round(invoicePaymentTotals(invoice).invoiceTotal * 100) : 0;
-    receivables += Math.max(0, total - receivedThrough);
-    customerAdvances += Math.max(0, receivedThrough - total);
+    const projects = linkedProjects.get(invoice.id) || [];
+    const project = projects.length === 1 ? projects[0] : null;
+    if (!project && (total || receivedThrough)) unlinkedInvoices += 1;
+    const workPercent = project ? projectWorkPercentAt(project, through) : 0;
+    const earned = Math.round(total * workPercent / 100);
+    const earnedBefore = project && issued <= beforeIncomeStart
+      ? Math.round(total * projectWorkPercentAt(project, beforeIncomeStart) / 100) : 0;
+    customerRows.push({ invoiceId: invoice.id, number: invoice.number, party: invoice.clientName,
+      projectName: project ? project.name : '', linked: Boolean(project), totalCents: total, receivedCents: receivedThrough,
+      workPercent, earnedCents: earned, periodEarnedCents: earned - earnedBefore,
+      advanceCents: Math.max(0, receivedThrough - earned), workDueCents: Math.max(0, earned - receivedThrough),
+      pendingCents: Math.max(0, total - receivedThrough) });
   }
   const bills = entries.filter((entry) => entry.type === 'bill' && entry.date <= through);
+  const liabilities = new Map();
   for (const entry of entries) {
     if (entry.date > through || entry.date < book.openingDate) continue;
-    if (['vendor-payment', 'vendor-expense', 'office-expense', 'salary', 'owner-out', 'transfer'].includes(entry.type)) change(entry.accountId, -entry.amountCents);
-    if (entry.type === 'owner-in') change(entry.accountId, entry.amountCents);
+    if (BOOK_MONEY_OUT_TYPES.includes(entry.type)) change(entry.accountId, -entry.amountCents);
+    if (BOOK_MONEY_IN_TYPES.includes(entry.type)) change(entry.accountId, entry.amountCents);
     if (entry.type === 'transfer') change(entry.toAccountId, entry.amountCents);
+    if (['liability-in', 'liability-out'].includes(entry.type)) {
+      const liability = liabilities.get(entry.ledgerAccountId) || { id: entry.ledgerAccountId, name: entry.ledgerAccountName, balanceCents: 0 };
+      liability.name = entry.ledgerAccountName;
+      liability.balanceCents += entry.type === 'liability-in' ? entry.amountCents : -entry.amountCents;
+      liabilities.set(entry.ledgerAccountId, liability);
+    }
   }
   const billRows = bills.map((bill) => {
     const paid = entries.filter((entry) => entry.type === 'vendor-payment' && entry.billId === bill.id && entry.date <= through)
@@ -1095,17 +1129,20 @@ function bookkeepingData(data, period, through) {
   });
   const periodEntries = entries.filter((entry) => entry.date >= book.openingDate && entry.date <= through && dateInReportPeriod(entry.date, period));
   const periodReceipts = receipts.filter((entry) => entry.date >= book.openingDate && dateInReportPeriod(entry.date, period));
-  const sum = (items) => {
-    const total = items.reduce((result, item) => result + item.amountCents, 0);
+  const sum = (items, key = 'amountCents') => {
+    const total = items.reduce((result, item) => result + item[key], 0);
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
     return total;
   };
-  const spending = periodEntries.filter((entry) => ['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(entry.type));
+  const spending = periodEntries.filter((entry) => BOOK_EXPENSE_TYPES.includes(entry.type));
+  const otherIncome = periodEntries.filter((entry) => entry.type === 'income');
   const unallocated = receipts.filter((entry) => entry.date >= book.openingDate && !entry.accountId);
-  if (![receivables, customerAdvances].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
-  return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, billRows,
-    collectionsCents: sum(periodReceipts), spendingCents: sum(spending),
-    receivables, customerAdvances, unallocated, missingPaymentDates, missingInvoiceDates };
+  return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, otherIncome, billRows, customerRows,
+    liabilities: [...liabilities.values()], unlinkedInvoices,
+    collectionsCents: sum(periodReceipts), spendingCents: sum(spending), otherIncomeCents: sum(otherIncome),
+    customerIncomeCents: sum(customerRows, 'periodEarnedCents'), liabilitiesCents: sum([...liabilities.values()], 'balanceCents'),
+    receivables: sum(customerRows, 'pendingCents'), workDue: sum(customerRows, 'workDueCents'),
+    customerAdvances: sum(customerRows, 'advanceCents'), unallocated, missingPaymentDates, missingInvoiceDates };
 }
 
 function normalizeAccountingEntries(value) {
@@ -1654,7 +1691,7 @@ function mergeDriveData(local, remote) {
     const previous = projectsById.get(project.id);
     const winner = !previous || String(project.updatedAt || '') > String(previous.updatedAt || '') ? project : previous;
     projectsById.set(project.id, { ...winner,
-      delivery: mergeProjectDelivery(previous?.delivery, project.delivery, winner.delivery) });
+      progress: mergeProjectProgress(previous?.progress, project.progress, winner.progress) });
   }
   const projects = [...projectsById.values()].sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
   const deletedCustomerIds = [...new Set([
@@ -2019,6 +2056,7 @@ let projectDraftLeadId = '';
 let projectDraftInvoiceId = '';
 let projectDraftTasks = [];
 let projectDraftPayments = [];
+let projectDraftProgress = [];
 let editingInvoiceId = '';
 let invoiceDraftSnapshot = null;
 let invoiceDraftItems = [];
@@ -2247,10 +2285,14 @@ function hydrateState(value) {
         updatedAt: String(lead.updatedAt || new Date().toISOString())
       };
     });
+  const projectMilestones = normalizeProjectMilestones(value.settings.projectMilestones);
+  const projectLabels = projectMilestoneLabels(projectMilestones);
   const projects = (Array.isArray(value.projects) ? value.projects : [])
     .filter((project) => project && typeof project.id === 'string')
     .map((project) => {
       const payments = normalizeProjectPayments(project);
+      const progress = project.progress == null
+        ? legacyProjectProgress(project, projectMilestones) : normalizeProjectProgress(project.progress);
       return {
         id: project.id,
         sourceLeadId: String(project.sourceLeadId || ''),
@@ -2262,12 +2304,11 @@ function hydrateState(value) {
         address: String(project.address || ''),
         googleLocation: String(project.googleLocation || ''),
         salesperson: String(project.salesperson || ''),
-        status: PROJECT_STAGES.some(([value]) => value === project.status) ? project.status : 'planning',
+        status: project.status === 'on_hold' ? 'on_hold' : projectStatusFor({ progress }, projectLabels),
         startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(project.startDate || '')) ? project.startDate : '',
         targetDate: /^\d{4}-\d{2}-\d{2}$/.test(String(project.targetDate || '')) ? project.targetDate : '',
         budget: Math.max(0, Number(project.budget) || 0),
-        estimatedCost: Math.max(0, Number(project.estimatedCost) || 0),
-        delivery: normalizeProjectDelivery(project.delivery),
+        progress,
         amountPaid: projectPaymentTotals({ payments }).received,
         payments,
         notes: String(project.notes || ''),
@@ -2454,7 +2495,7 @@ function hydrateState(value) {
       termsHtml: value.settings.termsHtml ?? null,
       salesExecutives,
       leadPipelineStages,
-      projectMilestones: normalizeProjectMilestones(value.settings.projectMilestones),
+      projectMilestones,
       expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
@@ -3119,6 +3160,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     projectDraftLeadId = '';
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
+    projectDraftProgress = [];
   }
   state.currentView = currentView;
   updateNavigation();
@@ -3538,28 +3580,29 @@ function renderVendorSettings() {
 }
 
 function expenseCategoryForm(entry = {}) {
-  const types = [['vendor-expense', 'Vendor payment - project required'], ['office-expense', 'Office expense - no project'], ['salary', 'Salary expense - employee required']];
   return `<form data-expense-category-form class="form-grid form-grid-three">
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
-    <label class="field-group"><span class="field-label">Category name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
-    <label class="field-group"><span class="field-label">Expense type</span>${entry.id
-      ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(types.find(([type]) => type === entry.type)[1])}">`
-      : `<select class="form-control" name="type">${types.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
-    <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new expenses</span></label>
-    <button class="button button-secondary" type="submit">${entry.id ? 'Save category' : 'Add category'}</button>
+    <label class="field-group"><span class="field-label">Ledger account name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
+    <label class="field-group"><span class="field-label">Account type</span>${entry.id
+      ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1])}">`
+      : `<select class="form-control" name="type">${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
+    <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new entries</span></label>
+    <button class="button button-secondary" type="submit">${entry.id ? 'Save ledger account' : 'Add ledger account'}</button>
   </form>`;
 }
 
 function renderExpenseCategorySettings() {
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Expense categories</h2><p>Use your own names, such as Office rent or Contractor. Choose whether each category is a vendor payment, office expense or salary. This determines the required details and cannot change after creation.</p></div></div>
-    <div class="section-card-body">${expenseCategoryForm()}<div class="settings-stack">
-    ${normalizeExpenseCategories(state.settings.expenseCategories).map((entry) => `<section><h3>${escapeHtml(entry.name)}${entry.active ? '' : ' (disabled)'}</h3>${expenseCategoryForm(entry)}</section>`).join('')}
-    </div><p class="field-help">Vendor types require a vendor and project; office types have no project; salary types require an employee. Disabling does not delete old expenses. Recorded expenses retain their category name at entry time.</p></div></section>`;
+  const accounts = normalizeExpenseCategories(state.settings.expenseCategories);
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense or Liability account. Use your own names, such as Office rent (Expense), Consultation fees (Income) or Bank loan (Liability). The type cannot change after the account is created.</p></div></div>
+    <div class="section-card-body"><h3>Add a ledger account</h3>${expenseCategoryForm()}
+    ${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<h3>${label} accounts</h3><div class="settings-stack">${accounts.filter((entry) => entry.type === type).map((entry) =>
+      `<section><h4>${escapeHtml(entry.name)}${entry.active ? '' : ' (disabled)'}</h4>${expenseCategoryForm(entry)}</section>`).join('') || `<p class="field-help">No ${label.toLowerCase()} accounts yet.</p>`}</div>`).join('')}
+    <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
 }
 
 function saveExpenseCategory(form) {
-  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure expense categories.', true);
-  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing expense categories.', true);
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure ledger accounts.', true);
+  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing ledger accounts.', true);
   if (!form.reportValidity()) return;
   const values = new FormData(form);
   let categories;
@@ -3567,24 +3610,24 @@ function saveExpenseCategory(form) {
     const current = normalizeExpenseCategories(state.settings.expenseCategories);
     const id = String(values.get('id') || '');
     const existing = current.find((entry) => entry.id === id);
-    if (id && !existing) throw new Error('This expense category is unavailable. Reconnect and review Settings.');
+    if (id && !existing) throw new Error('This ledger account is unavailable. Reconnect and review Settings.');
     const type = String(values.get('type') || '');
-    if (existing && existing.type !== type) throw new Error('An existing category type cannot be changed. Add a new category instead.');
-    const entry = { id: id || makeId('expense-category'), name: String(values.get('name') || '').trim(),
+    if (existing && existing.type !== type) throw new Error('An existing ledger account type cannot be changed. Add a new account instead.');
+    const entry = { id: id || makeId('ledger-account'), name: String(values.get('name') || '').trim(),
       type, active: values.get('active') === 'on',
       updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
     categories = normalizeExpenseCategories([...current.filter((item) => item.id !== entry.id), entry]);
   } catch (error) {
-    return showToast(error instanceof Error ? error.message : 'Expense categories could not be validated.', true);
+    return showToast(error instanceof Error ? error.message : 'Ledger accounts could not be validated.', true);
   }
   const previous = state.settings;
   state.settings = { ...previous, expenseCategories: categories, updatedAt: new Date().toISOString() };
   if (!saveState()) {
     state.settings = previous;
-    return showToast('Expense category changes could not be saved.', true);
+    return showToast('Ledger account changes could not be saved.', true);
   }
   showView('settings', { syncDrive: false });
-  showToast('Expense categories saved. Existing expenses are unchanged.');
+  showToast('Ledger accounts saved. Existing entries are unchanged.');
 }
 
 function ledgerLineMarkup(accounts) {
@@ -3782,7 +3825,8 @@ function bookkeepingEntry(type, values = {}) {
     party: values.party || '', description: values.description || '', amountCents: values.amountCents || 0,
     ...(values.vendorId !== undefined ? { vendorId: values.vendorId } : {}),
     ...(values.projectId !== undefined ? { projectId: values.projectId, projectName: values.projectName || '' } : {}),
-    ...(values.expenseCategoryId !== undefined ? { expenseCategoryId: values.expenseCategoryId, expenseCategoryName: values.expenseCategoryName } : {})
+    ...(values.expenseCategoryId !== undefined ? { expenseCategoryId: values.expenseCategoryId, expenseCategoryName: values.expenseCategoryName } : {}),
+    ...(values.ledgerAccountId !== undefined ? { ledgerAccountId: values.ledgerAccountId, ledgerAccountName: values.ledgerAccountName } : {})
   };
 }
 
@@ -3824,10 +3868,7 @@ function submitBookkeeping(form) {
   const values = new FormData(form);
   const read = (key) => String(values.get(key) || '').trim();
   try {
-    const category = form.dataset.bookkeepingForm === 'expense'
-      ? normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === read('expenseType') && entry.active) : null;
-    if (form.dataset.bookkeepingForm === 'expense' && !category) throw new Error('Choose an available expense category from Settings.');
-    const type = category ? category.type : form.dataset.bookkeepingForm;
+    const type = form.dataset.bookkeepingForm;
     if (type === 'setup') {
       if (state.bookkeeping) throw new Error('Bookkeeping is already set up.');
       const openingDate = read('openingDate');
@@ -3879,18 +3920,29 @@ function submitBookkeeping(form) {
           .reduce((sum, item) => sum + item.amountCents, 0);
         if (!Number.isSafeInteger(paid) || amountCents > bill.amountCents - paid) throw new Error('The payment exceeds the unpaid bill amount.');
         entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, description, ...bookkeepingVendorProject(read, bill) });
-      } else if (type === 'vendor-expense') {
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, description, ...bookkeepingVendorProject(read) });
-      } else if (type === 'office-expense') {
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, party: 'Office expense', description });
-      } else if (['salary', 'owner-in', 'owner-out'].includes(type)) {
-        if (!party) throw new Error('Enter the vendor, employee or owner name.');
+      } else if (type === 'entry') {
+        // One simple form records any expense, income or liability against a configured ledger account.
+        const kind = read('entryKind');
+        const ledger = normalizeExpenseCategories(state.settings.expenseCategories)
+          .find((item) => item.id === read('ledgerAccountId') && item.active);
+        if (!BOOK_LEDGER_ENTRY_TYPES.includes(kind) || !ledger || ledger.type !== kind.split('-')[0]) {
+          throw new Error('Choose an available ledger account of this type. An Admin adds ledger accounts in Settings.');
+        }
+        const vendor = kind === 'expense' ? state.ledgerVendors.find((item) => item.id === read('vendorId')) : null;
+        const project = kind === 'expense' ? state.projects.find((item) => item.id === read('projectId')) : null;
+        if (kind === 'expense' && ((read('vendorId') && !vendor) || (read('projectId') && !project))) {
+          throw new Error('The selected vendor or project is unavailable.');
+        }
+        entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
+          ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
+          ...(vendor ? { vendorId: vendor.id } : {}), ...(project ? { projectId: project.id, projectName: project.name } : {}) });
+      } else if (['owner-in', 'owner-out'].includes(type)) {
+        if (!party) throw new Error('Enter the owner name.');
         entry = bookkeepingEntry(type, { date, amountCents, accountId, party, description });
       } else {
         throw new Error('This bookkeeping entry is not supported.');
       }
     }
-    if (category) entry = { ...entry, expenseCategoryId: category.id, expenseCategoryName: category.name };
     return saveBookkeeping({ ...book, entries: [...book.entries, ...replacedAllocations, entry] }, 'Entry recorded.');
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The bookkeeping entry could not be saved.', true);
@@ -3953,27 +4005,42 @@ function bookkeepingEntryForm(book, type, title, options = {}) {
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
-function bookkeepingExpenseForm(book) {
+function bookkeepingLedgerEntryForm(book) {
   if (!hasPermission('accounting.edit')) return '';
-  const categories = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active);
-  if (!categories.length) return '<p class="report-notice">No expense categories are available. Ask an Admin to enable a category in Settings &gt; Expense categories.</p>';
-  const type = categories[0].type;
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Add expense</h2><p>Vendor payments require a project. Office costs and salaries are reported separately.</p></div></div><div class="section-card-body">
-    <form data-bookkeeping-form="expense"><div class="form-grid form-grid-three">
-      <label class="field-group"><span class="field-label">Expense category</span><select class="form-control" name="expenseType" data-expense-category>
-        ${categories.map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+  const accounts = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active);
+  const kinds = [['expense', 'Expense - money paid out'], ['income', 'Income - money received'],
+    ['liability-in', 'Liability - money received (loan, deposit)'], ['liability-out', 'Liability - money paid back']]
+    .filter(([kind]) => accounts.some((entry) => entry.type === kind.split('-')[0]));
+  if (!kinds.length) return '<p class="report-notice">No ledger accounts are available. Ask an Admin to add one in Settings &gt; Ledger accounts.</p>';
+  const selected = kinds[0][0].split('-')[0];
+  const optional = (name, label, items) => `<label class="field-group"><span class="field-label">${label} (optional)</span>
+    <select class="form-control" name="${name}" ${selected !== 'expense' ? 'disabled' : ''}><option value="">None</option>${items.map((entry) =>
+      `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Add entry</h2><p>Record any expense, income or liability. Choose the type, its ledger account and the bank or cash account the money moved through.</p></div></div><div class="section-card-body">
+    <form data-bookkeeping-form="entry"><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="entryKind" data-entry-kind>
+        ${kinds.map(([kind, label]) => `<option value="${kind}">${label}</option>`).join('')}</select></label>
+      ${BOOK_ACCOUNT_TYPES.filter(([type]) => accounts.some((entry) => entry.type === type)).map(([type, label]) =>
+        `<label class="field-group" data-entry-fields="${type}" ${type !== selected ? 'hidden' : ''}><span class="field-label">${label} ledger account</span>
+          <select class="form-control" name="ledgerAccountId" required ${type !== selected ? 'disabled' : ''}>${accounts.filter((entry) => entry.type === type).map((entry) =>
+            `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`).join('')}
       ${bookkeepingFormFields(book)}
-      <div class="form-grid form-grid-three form-span-all" data-expense-fields="vendor-expense" ${type !== 'vendor-expense' ? 'hidden' : ''}>${bookkeepingVendorProjectFields({}, type !== 'vendor-expense')}</div>
-      <div class="form-span-all" data-expense-fields="salary" ${type !== 'salary' ? 'hidden' : ''}><label class="field-group"><span class="field-label">Employee</span><input class="form-control" name="party" maxlength="160" required ${type !== 'salary' ? 'disabled' : ''}></label></div>
-    </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add expense</button></div></form>
-    <p class="field-help">Pay existing vendor bills from Vendor bills to avoid recording the same expense twice.</p></div></section>`;
+      <label class="field-group"><span class="field-label">Paid to / received from (optional)</span><input class="form-control" name="party" maxlength="160"></label>
+      <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
+        ${optional('vendorId', 'Vendor', state.ledgerVendors)}${optional('projectId', 'Project', state.projects)}</div>
+    </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
+    <p class="field-help">Customer payments are recorded on the invoice and appear in Collections; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
 }
 
-function bookkeepingExpenseCategory(entry) {
-  if (typeof entry === 'object' && entry.expenseCategoryName) return entry.expenseCategoryName;
+function bookkeepingLedgerName(entry) {
+  if (typeof entry === 'object' && (entry.ledgerAccountName || entry.expenseCategoryName)) return entry.ledgerAccountName || entry.expenseCategoryName;
   const type = typeof entry === 'object' ? entry.type : entry;
   return ({ 'vendor-payment': 'Vendor bill payment', 'vendor-expense': 'Vendor payment',
     'office-expense': 'Office expense', salary: 'Salary expense' })[type] || type;
+}
+
+function bookkeepingEntryKind(entry) {
+  return ({ income: 'Income', 'liability-in': 'Liability received', 'liability-out': 'Liability paid back' })[entry.type] || 'Expense';
 }
 
 function bookkeepingVendorReportData(data, period, through) {
@@ -3983,7 +4050,7 @@ function bookkeepingVendorReportData(data, period, through) {
     const key = JSON.stringify([entry.vendorId || `legacy:${entry.party}`, entry.projectId || '']);
     if (!groups.has(key)) groups.set(key, {
       vendor: state.ledgerVendors.find((vendor) => vendor.id === entry.vendorId)?.name || entry.party,
-      project: entry.projectName || 'Unassigned (legacy entry)', billed: 0, paid: 0, pending: 0, periodPaid: 0
+      project: entry.projectName || (entry.type === 'expense' ? 'No project' : 'Unassigned (legacy entry)'), billed: 0, paid: 0, pending: 0, periodPaid: 0
     });
     return [key, groups.get(key)];
   };
@@ -3992,13 +4059,14 @@ function bookkeepingVendorReportData(data, period, through) {
     group.billed += bill.amountCents;
     group.pending += bill.dueCents;
   }
-  const payments = data.entries.filter((entry) => ['vendor-payment', 'vendor-expense'].includes(entry.type) && entry.date <= through);
+  const payments = data.entries.filter((entry) => (['vendor-payment', 'vendor-expense'].includes(entry.type)
+    || (entry.type === 'expense' && entry.vendorId)) && entry.date <= through);
   for (const entry of payments) {
     const bill = entry.type === 'vendor-payment' ? data.billRows.find((item) => item.id === entry.billId) : null;
     const [key, group] = groupFor({ ...bill, ...entry, vendorId: entry.vendorId || bill?.vendorId,
       projectId: entry.projectId || bill?.projectId, projectName: entry.projectName || bill?.projectName });
     group.paid += entry.amountCents;
-    if (entry.type === 'vendor-expense') group.billed += entry.amountCents;
+    if (entry.type !== 'vendor-payment') group.billed += entry.amountCents;
     const inPeriod = dateInReportPeriod(entry.date, period);
     if (inPeriod) group.periodPaid += entry.amountCents;
     const accountKey = JSON.stringify([key, entry.accountId]);
@@ -4024,7 +4092,7 @@ function bookkeepingVendorReportData(data, period, through) {
 
 function renderBookkeeping() {
   const book = normalizeBookkeeping(state.bookkeeping);
-  const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record cash, bank movements, expenses and owner transactions.</p></div></div>`;
+  const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record income, expenses, liabilities, bank movements and owner transactions.</p></div></div>`;
   if (!book) {
     if (!hasPermission('accounting.edit')) return `${heading}<p class="report-notice">An administrator must set up opening balances.</p>`;
     return `${heading}<section class="section-card"><div class="section-card-heading"><div><h2>Set opening balances</h2><p>Enter balances at the start of the chosen date. Earlier payments are not added again.</p></div></div>
@@ -4042,19 +4110,23 @@ function renderBookkeeping() {
   } catch (error) {
     return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
   }
-  const tabs = [['accounts', 'Accounts'], ['collections', 'Collections'], ['expenses', 'Expenses'], ['vendors', 'Vendor bills'], ['owners', 'Owners']];
+  const tabs = [['accounts', 'Accounts'], ['collections', 'Collections'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['owners', 'Owners']];
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
     `<button class="button ${bookkeepingTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="bookkeeping-tab" data-book-tab="${id}" aria-pressed="${bookkeepingTab === id}">${label}</button>`
   ).join('')}</nav>`;
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) need an account. Account balances are incomplete until allocated in Collections.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
-  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}${['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(item.type) ? `<div class="field-help">${escapeHtml(bookkeepingExpenseCategory(item))}</div>` : ''}</td><td>${escapeHtml(item.description || item.type)}${['vendor-payment', 'vendor-expense'].includes(item.type) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
+  const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
+  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}${ledgerTypes.includes(item.type) ? `<div class="field-help">${escapeHtml(`${bookkeepingEntryKind(item)}: ${bookkeepingLedgerName(item)}`)}</div>` : ''}</td><td>${escapeHtml(item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : item.type))}${item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
     ${hasPermission('accounting.edit') ? `<td><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button></td>` : ''}</tr>`).join('');
   const table = (items) => `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>${hasPermission('accounting.edit') ? '<th></th>' : ''}</tr></thead><tbody>${rows(items) || '<tr><td colspan="6">No entries yet.</td></tr>'}</tbody></table></div>`;
   let content = '';
   if (bookkeepingTab === 'accounts') {
     content = `<div class="stat-grid">${book.accounts.map((account) => `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(data.balances.get(account.id) / 100, book.currency)}</div></div></article>`).join('')}</div>
       <p class="field-help">Balances start on ${escapeHtml(book.openingDate)} and exclude unallocated payments. Transfers are not income or spending.</p>
+      <div class="stat-grid">${[['Customer advances held (liability)', data.customerAdvances], ['Vendor bills due (liability)', data.billRows.reduce((total, bill) => total + bill.dueCents, 0)], ['Other liabilities', data.liabilitiesCents]].map(([label, cents]) =>
+        `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${money(cents / 100, book.currency)}</div></div></article>`).join('')}</div>
+      <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       <section class="section-card"><div class="section-card-heading"><h2>Transfers</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => entry.type === 'transfer'))}</div></section>`;
   } else if (bookkeepingTab === 'collections') {
@@ -4062,9 +4134,9 @@ function renderBookkeeping() {
       ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td>
         ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
       </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
-  } else if (bookkeepingTab === 'expenses') {
-    content = `${bookkeepingExpenseForm(book)}
-      <section class="section-card"><div class="section-card-heading"><h2>Expenses</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['vendor-payment', 'vendor-expense', 'office-expense', 'salary'].includes(entry.type)).sort((a, b) => b.date.localeCompare(a.date)))}</div></section>`;
+  } else if (bookkeepingTab === 'entries') {
+    content = `${bookkeepingLedgerEntryForm(book)}
+      <section class="section-card"><div class="section-card-heading"><h2>Income, expenses and liabilities</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ledgerTypes.includes(entry.type)).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)))}</div></section>`;
   } else if (bookkeepingTab === 'vendors') {
     content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><h2>Add vendor bill</h2></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
@@ -4099,7 +4171,14 @@ function renderBookkeepingReport(tab, period) {
     return total;
   };
   const format = (cents) => money(cents / 100, book.currency);
-  const itemRows = (items, expenses = false) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || item.type)}</td><td>${escapeHtml(names.get(item.accountId) || '—')}</td><td>${format(item.amountCents)}</td>${expenses ? `<td>${escapeHtml(bookkeepingExpenseCategory(item))}</td><td>${escapeHtml(item.projectName || (item.type === 'office-expense' ? 'Office' : item.type === 'salary' ? 'Payroll' : 'Unassigned (legacy entry)'))}</td>` : ''}</tr>`).join('');
+  const itemRows = (items, ledger = false) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}</td><td>${escapeHtml(item.description || bookkeepingLedgerName(item))}</td><td>${escapeHtml(names.get(item.accountId) || '—')}</td><td>${format(item.amountCents)}</td>${ledger ? `<td>${escapeHtml(bookkeepingLedgerName(item))}</td><td>${escapeHtml(item.projectName || ({ 'office-expense': 'Office', salary: 'Payroll', expense: '—', income: '—', 'liability-in': 'Received', 'liability-out': 'Paid back' })[item.type] || 'Unassigned (legacy entry)')}</td>` : ''}</tr>`).join('');
+  const canInvoices = hasPermission('view.invoices');
+  const canProjects = hasPermission('view.projects');
+  // Cloud roles without Projects access do not receive project records, so work progress is unknown to them.
+  const progressHidden = Boolean(window.quoteStudioWebEnabled) && !canProjects;
+  const invoiceCells = (row) => `<td>${escapeHtml(canInvoices ? row.number : 'Invoice')}</td><td>${escapeHtml(canInvoices ? row.party || '—' : '—')}</td><td>${escapeHtml(row.linked ? (canProjects && row.projectName) || 'Linked project' : 'No project yet')}</td>`;
+  const payable = data.billRows.reduce((total, bill) => total + bill.dueCents, 0);
+  const usesWork = ['income', 'liabilities', 'profit-loss', 'balance-sheet'].includes(tab);
   const table = (rows, headers = '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>') =>
     `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${(headers.match(/<th>/g) || []).length}">No entries for this period.</td></tr>`}</tbody></table></div>`;
   const otherCurrencies = state.invoices.some((invoice) => invoice.snapshot.companyDetails.currency !== book.currency);
@@ -4108,6 +4187,8 @@ function renderBookkeepingReport(tab, period) {
     ...(data.missingPaymentDates ? [`${data.missingPaymentDates} invoice payment(s) have no valid date and are excluded.`] : []),
     ...(data.missingInvoiceDates ? [`${data.missingInvoiceDates} invoice(s) have no valid issue date and are excluded from customer dues.`] : []),
     ...(otherCurrencies ? [`Invoices in other currencies are excluded; amounts are not converted.`] : []),
+    ...(usesWork && progressHidden ? ['Project work progress is not available to your role, so customer income, advances and dues cannot be split correctly here. Ask an Admin for Projects View access.'] : []),
+    ...(usesWork && !progressHidden && data.unlinkedInvoices ? [`${data.unlinkedInvoices} invoice(s) have no single linked project. Their work counts as 0%, so money received on them is shown as customer advance. Create the project from the invoice and record its progress.`] : []),
     ...([...data.balances.values()].some((balance) => balance < 0) ? ['One or more accounts have a negative balance; check opening balances and entries.'] : [])
   ];
   let title = '';
@@ -4126,15 +4207,38 @@ function renderBookkeepingReport(tab, period) {
       title = 'Spending';
       const categoryGroups = new Map();
       for (const entry of data.spending) {
-        const label = bookkeepingExpenseCategory(entry);
+        const label = bookkeepingLedgerName(entry);
         const total = (categoryGroups.get(label) || 0) + entry.amountCents;
-        if (!Number.isSafeInteger(total)) throw new Error('Expense category totals exceed supported precision.');
+        if (!Number.isSafeInteger(total)) throw new Error('Expense totals exceed supported precision.');
         categoryGroups.set(label, total);
       }
       const categories = [...categoryGroups].map(([label, total]) =>
         `<tr><td>${escapeHtml(label)}</td><td>${format(total)}</td></tr>`).join('');
-      content = `<p>Expenses paid in the selected period, separated by category, project and account.</p>${table(categories, '<th>Expense category</th><th>Total paid</th>')}
-        ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Category</th><th>Project</th>')}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+      content = `<p>Expenses paid in the selected period, separated by ledger account, project and bank or cash account.</p>${table(categories, '<th>Expense ledger account</th><th>Total paid</th>')}
+        ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>')}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+    } else if (tab === 'income') {
+      title = 'Income';
+      const rows = data.customerRows.filter((row) => row.totalCents || row.periodEarnedCents).map((row) =>
+        `<tr>${invoiceCells(row)}<td>${format(row.totalCents)}</td><td>${row.workPercent}%</td><td>${format(row.earnedCents)}</td><td>${format(row.periodEarnedCents)}</td></tr>`).join('');
+      content = `<p>Customer income is counted as work is completed: invoice total × work % recorded on the linked project. Money received before the work is done is a customer advance, shown under Liabilities.</p>
+        ${table(rows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Invoice total</th><th>Work done</th><th>Income to date</th><th>Income in period</th>')}
+        <p><strong>Customer income in period: ${format(data.customerIncomeCents)}</strong></p>
+        <h3>Other income</h3>${table(itemRows(data.otherIncome, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>')}
+        <p><strong>Other income in period: ${format(data.otherIncomeCents)}</strong></p>
+        <p><strong>Total income in period: ${format(data.customerIncomeCents + data.otherIncomeCents)}</strong></p>`;
+    } else if (tab === 'liabilities') {
+      title = 'Liabilities';
+      const advanceRows = data.customerRows.filter((row) => row.advanceCents).map((row) =>
+        `<tr>${invoiceCells(row)}<td>${format(row.receivedCents)}</td><td>${format(row.earnedCents)}</td><td>${format(row.advanceCents)}</td></tr>`).join('');
+      const movements = data.periodEntries.filter((entry) => ['liability-in', 'liability-out'].includes(entry.type));
+      content = `<p>What the business owes as of ${escapeHtml(through)}. A customer advance is money received on an invoice before that much work is done; it reduces as the project's work % is recorded.</p>
+        <div class="stat-grid">${[['Customer advances', data.customerAdvances], ['Vendor bills due', payable], ['Other liabilities', data.liabilitiesCents],
+          ['Total liabilities', data.customerAdvances + payable + data.liabilitiesCents]].map(([label, cents]) =>
+          `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${format(cents)}</div></div></article>`).join('')}</div>
+        <h3>Customer advances</h3>${table(advanceRows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Received</th><th>Value of work done</th><th>Advance held</th>')}
+        <h3>Liability ledger accounts</h3>${table(data.liabilities.map((entry) => `<tr><td>${escapeHtml(entry.name)}</td><td>${format(entry.balanceCents)}</td></tr>`).join(''), '<th>Ledger account</th><th>Balance owed</th>')}
+        <h3>Liability entries in period</h3>${table(itemRows(movements, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Movement</th>')}
+        <p class="field-help">Vendor bills due are listed in the Vendors report.</p>`;
     } else if (tab === 'vendors') {
       title = 'Vendor payments by project';
       const report = bookkeepingVendorReportData(data, period, through);
@@ -4148,10 +4252,13 @@ function renderBookkeepingReport(tab, period) {
         <h3>Payments by account and project</h3>${table(accountRows, '<th>Vendor</th><th>Project</th><th>Account</th><th>Paid to date</th><th>Paid in period</th>')}
         <p class="field-help">Unmapped historical entries remain Unassigned. For a legacy bill, pending remains on its original unassigned bill; newly mapped payments appear against their selected project. Corrections and reversals restate earlier reports.</p>`;
     } else if (tab === 'profit-loss') {
-      title = 'Profit & loss (cash basis)';
-      content = `<p>Invoice payments received minus vendor payments, office expenses and salaries, including tax. Owner transactions and transfers are excluded. This is not a statutory or tax statement.</p>
-        <p>Collections: <strong>${format(data.collectionsCents)}</strong></p><p>Spending: <strong>${format(data.spendingCents)}</strong></p>
-        <p>Cash surplus / shortfall: <strong>${format(data.collectionsCents - data.spendingCents)}</strong></p>`;
+      title = 'Profit & loss';
+      const income = data.customerIncomeCents + data.otherIncomeCents;
+      content = `<p>Income is counted when work is completed, not when money arrives. Expenses are counted when paid. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is not a statutory or tax statement.</p>
+        <p>Customer income (work completed): <strong>${format(data.customerIncomeCents)}</strong></p><p>Other income: <strong>${format(data.otherIncomeCents)}</strong></p>
+        <p>Expenses paid: <strong>${format(data.spendingCents)}</strong></p>
+        <p>Profit / loss: <strong>${format(income - data.spendingCents)}</strong></p>
+        <p class="field-help">Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income.</p>`;
     } else if (tab === 'owners') {
       title = 'Owners';
       const contributions = data.periodEntries.filter((entry) => entry.type === 'owner-in');
@@ -4160,13 +4267,16 @@ function renderBookkeepingReport(tab, period) {
     } else if (tab === 'balance-sheet') {
       title = 'Balance sheet (simplified)';
       const cash = [...data.balances.values()].reduce((total, balance) => total + balance, 0);
-      const payable = data.billRows.reduce((total, bill) => total + bill.dueCents, 0);
-      const net = cash + data.receivables - payable - data.customerAdvances;
+      const net = cash + data.workDue - payable - data.customerAdvances - data.liabilitiesCents;
       if (![cash, payable, net].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
-      content = `<p>Snapshot as of ${escapeHtml(through)} using current invoice details. It excludes unrecorded assets, liabilities, taxes and opening owner equity; it is not a formal balance sheet.</p>
-        <p>Cash and bank: <strong>${format(cash)}</strong></p><p>Customer dues: <strong>${format(data.receivables)}</strong></p>
-        <p>Vendor dues: <strong>${format(payable)}</strong></p><p>Customer advances: <strong>${format(data.customerAdvances)}</strong></p>
-        <p>Net of listed amounts: <strong>${format(net)}</strong></p>`;
+      content = `<p>Snapshot as of ${escapeHtml(through)} using current invoice details and recorded project work. It excludes unrecorded assets, taxes and opening owner equity; it is not a formal balance sheet.</p>
+        <h3>What the business has</h3>
+        <p>Cash and bank: <strong>${format(cash)}</strong></p><p>Due from customers for work done: <strong>${format(data.workDue)}</strong></p>
+        <h3>What the business owes (liabilities)</h3>
+        <p>Customer advances: <strong>${format(data.customerAdvances)}</strong></p><p>Vendor dues: <strong>${format(payable)}</strong></p>
+        <p>Other liabilities: <strong>${format(data.liabilitiesCents)}</strong></p>
+        <p>Net of listed amounts: <strong>${format(net)}</strong></p>
+        <p class="field-help">Invoice balance still to be received (payment pending): ${format(data.receivables)}. This includes work not yet done, so it is not counted above.</p>`;
     }
   } catch (error) {
     return `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'The report could not be calculated.')}</p>`;
@@ -4186,11 +4296,11 @@ function renderReports() {
     ...(canInvoices && canCustomers ? [['customers', 'Customers']] : []),
     ...(canQuotes ? [['quotations', 'Quotations']] : []),
     ...(canProjects ? [['projects', 'Projects']] : []),
-    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['vendors', 'Vendors'], ['spending', 'Spending'],
-      ['profit-loss', 'Profit & loss'], ['owners', 'Owners'], ['balance-sheet', 'Balance sheet']] : [])
+    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['income', 'Income'], ['spending', 'Spending'], ['vendors', 'Vendors'],
+      ['liabilities', 'Liabilities'], ['profit-loss', 'Profit & loss'], ['owners', 'Owners'], ['balance-sheet', 'Balance sheet']] : [])
   ];
   if (!reportTabs.some(([id]) => id === businessReportTab)) businessReportTab = reportTabs[0]?.[0] || '';
-  const financialReport = ['collection', 'deposits', 'vendors', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
+  const financialReport = ['collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
   const invoices = canInvoices ? state.invoices.filter((invoice) => dateInReportPeriod(invoice.snapshot.issueDate, businessReportPeriod)) : [];
   const quotes = canQuotes ? state.quotes.filter((quote) => dateInReportPeriod(quote.issueDate, businessReportPeriod)) : [];
   const projects = canProjects ? state.projects.filter((project) => dateInReportPeriod(project.startDate, businessReportPeriod)) : [];
@@ -4223,7 +4333,7 @@ function renderReports() {
     : 0;
   const projectFinances = canProjects ? projectFinancialGroups(projects) : null;
   const projectRows = projectFinances ? [...projectFinances.groups].map(([currency, group]) =>
-    `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.budget / 100, currency)}</td><td>${money(group.cost / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('') : '';
+    `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.budget / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.workValue / 100, currency)}</td><td>${money(group.advance / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('') : '';
   return `<div class="page-heading"><div><p class="eyebrow">Business overview</p><h1>Reports</h1><p>Figures are based on current saved records and balances.</p></div></div>
     ${state.sampleData ? '<p class="report-notice"><strong>Sample data:</strong> These records are fictional and must not be sent as real business documents.</p>' : ''}
     <nav class="accounting-tabs" aria-label="Report sections">${reportTabs.map(([id, label]) =>
@@ -4243,45 +4353,46 @@ function renderReports() {
         <p>Total quotations: <strong>${quotes.length}</strong> · Saved: <strong>${quotes.filter((quote) => quote.status === 'saved').length}</strong> · Draft: <strong>${quotes.filter((quote) => quote.status !== 'saved').length}</strong></p>
         ${canInvoices ? `<p>Invoiced: <strong>${converted}</strong> · Conversion: <strong>${quotes.length ? Math.round(converted / quotes.length * 100) : 0}%</strong></p>` : ''}
       </div></section>` : ''}
-      ${canProjects && businessReportTab === 'projects' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project costs and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own ledger and may overlap invoice payments. Estimated costs are not actual expenses. Do not add project figures to invoice figures.</p></div></div>
-        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Budget</th><th>Estimated cost</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="7">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
+      ${canProjects && businessReportTab === 'projects' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project work and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own payment list and may overlap invoice payments. Value of work done is the project value × recorded work %; advance held is money received ahead of that work. Do not add project figures to invoice figures.</p></div></div>
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Project value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="8">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
     </div>`;
 }
 
-function makeSampleProjectDelivery(settings, estimatedCost, index) {
-  const delivery = newProjectDelivery(settings, estimatedCost);
-  delivery.phase = ['P0', 'P1', 'P2', 'P3', 'P4', 'P2', 'completed', 'P3', 'P1', 'P4'][index % 10];
-  const phase = delivery.phase === 'completed' ? 5 : Number(delivery.phase.slice(1));
-  delivery.milestones.forEach((entry, milestoneIndex) => {
-    entry.completion = milestoneIndex + 1 < phase ? 100 : milestoneIndex + 1 === phase ? 40 + index % 3 * 20 : 0;
-    entry.criterionMet = milestoneIndex + 1 < phase;
+// Sample progress: one update per milestone reached, spread from the start date to today.
+function makeSampleProjectProgress(settings, index, startDaysAgo) {
+  const labels = projectMilestoneLabels(normalizeProjectMilestones(settings.projectMilestones));
+  const reached = Math.min([0, 1, 2, 3, 4, 2, 4, 3, 1, 3][index % 10], labels.length - 1);
+  const history = labels.slice(1, reached + 1).map((entry, step) => {
+    const date = new Date();
+    date.setDate(date.getDate() - Math.round(Math.max(0, startDaysAgo) * (reached - step - 1) / reached));
+    return { id: makeId('sample-progress'), date: localDateString(date), at: date.toISOString(), milestoneId: entry.id,
+      milestoneLabel: entry.label, workPercent: entry.workPercent, note: 'Fictional progress update' };
   });
-  const progress = delivery.milestones.reduce((total, entry) => total + entry.workWeight * entry.completion / 100, 0);
-  const actual = Math.round(estimatedCost * progress) / 100;
-  if (actual > 0) delivery.costs.push({ id: makeId('sample-cost'), date: localDateString(),
-    description: 'Sample materials and labour incurred', amount: actual });
-  delivery.remainingCost = Math.round((estimatedCost - actual) * 100) / 100;
-  if (delivery.phase !== 'completed' && index % 4 === 2) delivery.remainingCost += Math.round(estimatedCost * 15) / 100;
-  return normalizeProjectDelivery(delivery);
+  return normalizeProjectProgress({ history, deletedIds: [] });
 }
 
 function addSampleBookkeeping(sample) {
   const date = localDateString();
   const opening = new Date();
   opening.setDate(opening.getDate() - 90);
-  const categories = normalizeExpenseCategories(sample.settings.expenseCategories);
+  const accounts = normalizeExpenseCategories(sample.settings.expenseCategories);
   const defaults = new Set(defaultExpenseCategories().map((entry) => entry.id));
-  const categoryFor = (type) => categories.find((entry) => entry.type === type && entry.active && !defaults.has(entry.id))
-    || categories.find((entry) => entry.type === type && entry.active) || categories.find((entry) => entry.type === type);
-  const create = (type, fields) => {
-    const category = categoryFor(type);
-    return bookkeepingEntry(type, { date, ...fields, ...(category ? { expenseCategoryId: category.id, expenseCategoryName: category.name } : {}) });
+  // Prefer the workspace's own ledger accounts so configured names appear in the samples.
+  const ledgerFor = (type, position = 0, fallbackId = '') => {
+    const available = accounts.filter((entry) => entry.type === type);
+    return available.filter((entry) => entry.active && !defaults.has(entry.id))[position]
+      || available.find((entry) => entry.active && entry.id === fallbackId)
+      || available.find((entry) => entry.active) || available[0];
   };
+  const create = (type, fields) => bookkeepingEntry(type, { date, ...fields });
+  const ledgerEntry = (type, ledger, fields) => ledger
+    ? [create(type, { ...fields, ledgerAccountId: ledger.id, ledgerAccountName: ledger.name })] : [];
   sample.ledgerVendors = normalizeLedgerVendors(['Sample Vendor', 'Sample Supplier'].map((name, index) => ({
     id: `demo-vendor-${index}`, name, phone: '', email: '', address: 'Fictional vendor address', updatedAt: new Date().toISOString()
   })));
-  const project = sample.projects.find((entry) => entry.delivery?.phase === 'P2');
-  if (!project) throw new Error('The sample vendor bill requires a procurement-stage project.');
+  const labels = projectMilestoneLabels(normalizeProjectMilestones(sample.settings.projectMilestones));
+  const project = sample.projects.find((entry) => projectProgressState(entry, labels).index === 2) || sample.projects[0];
+  if (!project) throw new Error('The sample vendor bill requires a sample project.');
   const projectLink = { projectId: project.id, projectName: project.name };
   const bill = create('bill', { vendorId: sample.ledgerVendors[0].id, ...projectLink, party: 'Sample Vendor',
     description: 'Fictional cabinet materials', amountCents: 1500000 });
@@ -4289,6 +4400,7 @@ function addSampleBookkeeping(sample) {
     .flatMap((invoice) => invoice.payments.map((payment) => create('allocation', {
       accountId: 'bank1', invoiceId: invoice.id, paymentId: payment.id
     })));
+  const liability = ledgerFor('liability');
   sample.bookkeeping = normalizeBookkeeping({
     version: 1, openingDate: localDateString(opening), currency: sample.settings.currency,
     accounts: [
@@ -4300,10 +4412,18 @@ function addSampleBookkeeping(sample) {
       ...allocations, bill,
       create('vendor-payment', { vendorId: bill.vendorId, ...projectLink, accountId: 'bank1', billId: bill.id,
         party: bill.party, description: 'Part payment for sample materials', amountCents: 1000000 }),
-      create('vendor-expense', { vendorId: sample.ledgerVendors[1].id, ...projectLink, accountId: 'cash',
+      ...ledgerEntry('expense', ledgerFor('expense', 0, 'vendor-expense'), { vendorId: sample.ledgerVendors[1].id, ...projectLink, accountId: 'cash',
         party: 'Sample Supplier', description: 'Fictional supplies', amountCents: 50000 }),
-      create('office-expense', { accountId: 'cash', party: 'Office expense', description: 'Fictional office maintenance', amountCents: 50000 }),
-      create('salary', { accountId: 'bank1', party: 'Sample Employee', description: 'Fictional monthly salary', amountCents: 500000 }),
+      ...ledgerEntry('expense', ledgerFor('expense', 1, 'office-expense'), { accountId: 'cash', party: 'Sample Landlord',
+        description: 'Fictional office maintenance', amountCents: 50000 }),
+      ...ledgerEntry('expense', ledgerFor('expense', 2, 'salary'), { accountId: 'bank1', party: 'Sample Employee',
+        description: 'Fictional monthly salary', amountCents: 500000 }),
+      ...ledgerEntry('income', ledgerFor('income'), { accountId: 'bank2', party: 'Sample Client',
+        description: 'Fictional design consultation fee', amountCents: 150000 }),
+      ...ledgerEntry('liability-in', liability, { accountId: 'bank2', party: 'Sample Lender',
+        description: 'Fictional loan received', amountCents: 2000000 }),
+      ...ledgerEntry('liability-out', liability, { accountId: 'bank2', party: 'Sample Lender',
+        description: 'Fictional loan repayment', amountCents: 500000 }),
       create('transfer', { accountId: 'bank1', toAccountId: 'cash', description: 'Fictional cash transfer', amountCents: 200000 }),
       create('owner-in', { accountId: 'bank2', party: 'Sample Owner', description: 'Fictional owner contribution', amountCents: 1000000 }),
       create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
@@ -4379,15 +4499,18 @@ function makeSampleHistory(base) {
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
       source: 'Sample', googleLocation: customer.googleLocation, salesperson: '', status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
-    const estimatedCost = Math.round(total * 0.65);
-    const delivery = makeSampleProjectDelivery(base.settings, estimatedCost, index - 1);
-    data.projects.push({ id: makeId('sample-project'), sourceLeadId: convertedLead ? leadId : '', name: quote.projectName, clientName: customer.name,
+    const progress = makeSampleProjectProgress(base.settings, index - 1, 45 - index * 2);
+    const workCompleted = projectWorkPercentAt({ progress }, localDateString()) >= 100;
+    // The first seven projects are created from their invoices and follow the invoice payments; the rest keep their own payments.
+    const linked = index <= 7;
+    data.projects.push({ id: makeId('sample-project'), sourceLeadId: convertedLead ? leadId : '', sourceInvoiceId: linked ? invoiceId : '',
+      name: quote.projectName, clientName: customer.name,
       phone: customer.phone, email: customer.email, googleLocation: customer.googleLocation, salesperson: '',
-      status: projectOverallStage(delivery.phase), delivery, startDate: quote.issueDate,
-      targetDate: delivery.phase === 'completed' ? localDateString() : dateDaysAgo(index === 3 ? 3 : -14 - index), budget: total,
-      estimatedCost, amountPaid: payments.reduce((sum, payment) => sum + payment.amount, 0),
-      payments: payments.map((payment) => ({ ...payment, id: makeId('sample-project-payment') })), notes: 'Fictional sample project.',
-      tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: delivery.phase === 'completed' || index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
+      status: 'planning', progress, startDate: quote.issueDate,
+      targetDate: workCompleted ? localDateString() : dateDaysAgo(index === 3 ? 3 : -14 - index), budget: linked ? 0 : total,
+      amountPaid: linked ? 0 : payments.reduce((sum, payment) => sum + payment.amount, 0),
+      payments: linked ? [] : payments.map((payment) => ({ ...payment, id: makeId('sample-project-payment') })), notes: 'Fictional sample project.',
+      tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: workCompleted || index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
     if (index <= 3) data.quotes.push({ ...quote, id: makeId('sample-quote'), number: `DEMO-PIPE-${suffix}`, status: index === 1 ? 'draft' : 'saved', items: quote.items.map((item) => ({ ...item, id: makeId('sample-line') })) });
   }
   addSampleBookkeeping(data);
@@ -4488,7 +4611,7 @@ function renderDashboard() {
         ${renderDashboardStages(dashboardLeadStages, state.leads.length)}
       </article>` : ''}
       ${canProjects ? `<article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">DELIVERY</span><h2>Projects by stage</h2><p>Where your projects stand today</p></div><strong>${state.projects.length}</strong></div>
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">DELIVERY</span><h2>Projects by milestone</h2><p>Where your projects stand today</p></div><strong>${state.projects.length}</strong></div>
         ${renderDashboardStages(projectStages, state.projects.length)}
       </article>` : ''}
       ${canInvoices ? `<article class="dashboard-chart-card">
@@ -4502,7 +4625,7 @@ function renderDashboard() {
           <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">CASH FLOW</span><h2>Project payments · ${escapeHtml(currency)}</h2><p>Received against project amounts</p></div><strong>${receivedPercent}%</strong></div>
           ${renderDashboardPaymentGauge(receivedPercent)}
           <div class="dashboard-payment-legend"><div><span class="dashboard-legend-dot received"></span><span>Received</span><strong>${money(group.received / 100, currency)}</strong></div><div><span class="dashboard-legend-dot due"></span><span>Current due</span><strong>${money(group.due / 100, currency)}</strong></div></div>
-          <p class="dashboard-chart-footnote">Project total: ${money(group.budget / 100, currency)} · Estimated cost: ${money(group.cost / 100, currency)}${group.credit ? ` · Credit: ${money(group.credit / 100, currency)}` : ''}</p>
+          <p class="dashboard-chart-footnote">Project total: ${money(group.budget / 100, currency)} · Value of work done: ${money(group.workValue / 100, currency)} · Advance held: ${money(group.advance / 100, currency)}${group.credit ? ` · Credit: ${money(group.credit / 100, currency)}` : ''}</p>
         </article>`;
       }).join('') : ''}
       ${canProjects && projectFinances.unavailable ? `<article class="dashboard-chart-card"><h2>Project payments</h2><p>${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p></article>` : ''}
@@ -4548,7 +4671,7 @@ function renderDashboard() {
           ${hasPermission('view.projects') ? `<button type="button" class="workflow-link" data-nav="projects">View projects <span aria-hidden="true">→</span></button>` : ''}
         </li>
       </ol>
-      <p class="workflow-note">Creating an invoice also creates a Planning project linked to its current total and payments. Projects can also be created independently or from a lead.</p>
+      <p class="workflow-note">Open an invoice and choose Create project to track its work; the project then shows that invoice's total and payments automatically. Projects can also be created independently or from a lead.</p>
     </section>
     </details>
     </div>
@@ -4656,9 +4779,10 @@ function renderDashboardBalances() {
 }
 
 function renderDashboardOrderBook() {
-  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2><p>Accepted project contracts, including completed orders; P0 bidding is excluded</p></div></div>';
+  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2><p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded</p></div></div>';
   try {
-    const accepted = state.projects.filter((project) => project.delivery ? project.delivery.phase !== 'P0' : project.status !== 'planning');
+    const labels = projectMilestoneLabels();
+    const accepted = state.projects.filter((project) => projectProgressState(project, labels).index !== 0);
     const { groups, unavailable } = projectFinancialGroups(accepted);
     return `<article class="dashboard-chart-card">${heading}${[...groups].map(([currency, group]) => {
       if (!Number.isSafeInteger(group.budget)) throw new Error('Order book value exceeds supported precision.');
@@ -4868,7 +4992,6 @@ function renderInvoiceConversion(quote) {
             `<option value="${escapeHtml(entry.id)}" ${entry.id === packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
           ).join('')}</select></label>
           <label class="package-share-tax"><input type="checkbox" data-invoice-tax ${withTax ? 'checked' : ''}><span>Include tax (${escapeHtml(invoicePreview.taxRate)}%)</span></label>
-          <label class="field-group"><span class="field-label">Estimated project cost * (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="number" min="0.01" step="0.01" required data-invoice-project-estimate value="${escapeHtml(pageContent.querySelector('[data-invoice-project-estimate]')?.value || '')}" placeholder="Cost to deliver this project"></label>
           <div class="invoice-preview-total"><span>Invoice total</span><strong>${money(total)}</strong></div>
         </div>
         <p class="field-help">A client phone number, at least one valid line item, and a rate for the chosen package are required. ${withTax ? 'Tax is included.' : 'Tax is excluded.'}</p>
@@ -4913,7 +5036,8 @@ function renderInvoiceDetail(invoice) {
       </div>
     </div>
     ${!isEditing && invoice.editDraft && !invoice.editDraft.deleted ? '<p class="report-notice"><strong>Draft available:</strong> The issued invoice and its payments are unchanged until the draft is saved as invoice changes.</p>' : ''}
-    ${isEditing ? renderInvoiceEditor(invoice) : renderQuotationPaper(invoice.snapshot, true)}
+    ${!isEditing && !linkedProject && hasPermission('view.projects') ? '<p class="field-help">No project is linked to this invoice yet. Choose Create project to track its work. Until work is recorded, money received on this invoice is held as a customer advance.</p>' : ''}
+    ${isEditing ? renderInvoiceEditor(invoice) : renderQuotationPaper(invoice.snapshot, true, true, invoice)}
     ${renderInvoicePayments(invoice)}
   `;
 }
@@ -5276,7 +5400,6 @@ function removeCustomer(customerId) {
   if (!window.confirm(`Permanently delete ${customer.name || 'this customer'} and ${relatedCounts}? This cannot be undone. Financial ledger entries are retained.`)) return;
 
   const relatedIds = new Set([customer.id, ...quoteIds, ...invoiceIds, ...leadIds, ...projectIds]);
-  const invoiceProjectIds = [...invoiceIds].map(invoiceProjectId);
   const previousState = state;
   state = {
     ...state,
@@ -5291,7 +5414,7 @@ function removeCustomer(customerId) {
     deletedQuoteIds: [...new Set([...(state.deletedQuoteIds || []), ...quoteIds])],
     deletedInvoiceIds: [...new Set([...(state.deletedInvoiceIds || []), ...invoiceIds])],
     deletedLeadIds: [...new Set([...(state.deletedLeadIds || []), ...leadIds])],
-    deletedProjectIds: [...new Set([...(state.deletedProjectIds || []), ...projectIds, ...invoiceProjectIds])],
+    deletedProjectIds: [...new Set([...(state.deletedProjectIds || []), ...projectIds])],
     deletedActivityIds: [...new Set([
       ...(state.deletedActivityIds || []),
       ...state.activityLog.filter((entry) => relatedIds.has(entry.entityId)).map((entry) => entry.id)
@@ -5630,7 +5753,7 @@ function renderLeadList(matches = filterLeads()) {
 
 function renderProjectTaskRow(task, index) {
   return `<div class="project-task-row ${task.done ? 'is-done' : ''}" data-project-task-row data-task-id="${escapeHtml(task.id)}">
-    <label class="project-task-title"><input class="form-control" data-project-task-title aria-label="Task or milestone" value="${escapeHtml(task.title)}" maxlength="160" placeholder="Task or milestone"></label>
+    <label class="project-task-title"><input class="form-control" data-project-task-title aria-label="Task" value="${escapeHtml(task.title)}" maxlength="160" placeholder="Task"></label>
     <label class="field-group project-task-date"><span class="field-label">Due date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" data-project-task-date value="${escapeHtml(dateInputValue(task.dueDate))}"></label>
     <label class="project-task-check"><input type="checkbox" data-project-task-done ${task.done ? 'checked' : ''}><span>Done</span></label>
     <label class="field-group project-task-remarks"><span class="field-label">Remarks</span><input class="form-control" data-project-task-remarks value="${escapeHtml(task.remarks || '')}" maxlength="500" placeholder="Notes or blockers"></label>
@@ -5659,6 +5782,8 @@ function refreshProjectPaymentSummary() {
   const due = document.getElementById('projectPaymentDue');
   if (received) received.textContent = money(totals.received);
   if (due) due.textContent = money(totals.due);
+  const summary = document.getElementById('projectProgressSummary');
+  if (summary) summary.innerHTML = renderProjectProgressSummary({ progress: { history: projectDraftProgress } }, projectDraftFinance());
 }
 
 function renderPaymentHistory(payments, received, currency) {
@@ -5712,13 +5837,18 @@ function renderProjectInvoice(project) {
   const finance = projectFinancials(project);
   if (!finance) throw new Error('The linked invoice is unavailable or your role cannot view its payments.');
   const mapUrl = googleMapsUrl(project.googleLocation);
+  const position = projectPosition(project, finance);
+  const progress = projectProgressState(project);
+  const format = (value) => money(value, finance.currency);
+  const progressRows = (project.progress?.history || []).map((entry) =>
+    `<tr><td>${formatDate(entry.date)}</td><td>${escapeHtml(entry.milestoneLabel)}</td><td class="project-invoice-amount">${entry.workPercent}%</td><td>${escapeHtml(entry.note || '—')}</td></tr>`).join('');
 
   return `<article class="project-invoice-paper" aria-label="Project payment statement">
     ${renderDocumentWatermark('projectStatement')}
     <header class="project-invoice-header">
       <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
       <div><strong>${escapeHtml(state.settings.companyName)}</strong><span>${escapeHtml(state.settings.companyPhone || '')}${state.settings.companyEmail ? ` · ${escapeHtml(state.settings.companyEmail)}` : ''}</span><span>${escapeHtml(state.settings.companyAddress || '')}</span></div>
-      <div class="project-invoice-title"><strong>PROJECT PAYMENT STATEMENT</strong><span>Generated ${formatDate(localDateString())}</span></div>
+      <div class="project-invoice-title"><strong>PROJECT PAYMENT STATEMENT</strong><span>Transactions to ${formatDate(localDateString())}</span></div>
     </header>
     <section class="project-invoice-client">
       <div><span>PROJECT</span><strong>${escapeHtml(project.name)}</strong></div>
@@ -5727,15 +5857,24 @@ function renderProjectInvoice(project) {
       ${project.address ? `<div><span>ADDRESS</span><strong>${escapeHtml(project.address)}</strong></div>` : ''}
       ${mapUrl ? `<div><span>SITE</span><strong>${escapeHtml(project.googleLocation)}</strong></div>` : ''}
       ${finance.invoice ? `<div><span>LINKED INVOICE</span><strong>${escapeHtml(finance.invoice.number)}</strong></div>` : ''}
+      <div><span>MILESTONE</span><strong>${escapeHtml(progress.label)}</strong></div>
     </section>
     <section class="project-invoice-totals" aria-label="Project payment totals">
-      <div><span>${finance.invoice ? 'Invoice total' : 'Total project cost'}</span><strong>${money(finance.budget, finance.currency)}</strong></div>
-      <div><span>Total received</span><strong>${money(finance.received, finance.currency)}</strong></div>
-      <div class="project-invoice-due"><span>Current due</span><strong>${money(finance.due, finance.currency)}</strong></div>
-      ${finance.credit ? `<div><span>Credit / excess received</span><strong>${money(finance.credit, finance.currency)}</strong></div>` : ''}
+      <div><span>${finance.invoice ? 'Invoice total' : 'Total project value'}</span><strong>${format(finance.budget)}</strong></div>
+      <div><span>Total received</span><strong>${format(finance.received)}</strong></div>
+      <div class="project-invoice-due"><span>Payment due</span><strong>${format(finance.due)}</strong></div>
+      <div><span>Work completed</span><strong>${position.workPercent}%</strong></div>
+      <div><span>Value of work done</span><strong>${format(position.workValue)}</strong></div>
+      <div><span>Advance held for remaining work</span><strong>${format(position.advance)}</strong></div>
+      ${finance.credit ? `<div><span>Credit / excess received</span><strong>${format(finance.credit)}</strong></div>` : ''}
     </section>
-    <h2>Payment history</h2>
+    <h2>Payments received to date</h2>
     ${renderPaymentHistory(finance.payments, finance.received, finance.currency)}
+    <h2>Milestone and work progress</h2>
+    <table class="project-invoice-table">
+      <thead><tr><th>Date</th><th>Milestone</th><th>Work completed</th><th>Note</th></tr></thead>
+      <tbody>${progressRows || '<tr><td colspan="4" class="project-invoice-empty">No progress recorded yet.</td></tr>'}</tbody>
+    </table>
     <div class="document-bottom">
       ${renderAuthorizedSignature()}
       <footer class="project-invoice-footer">${finance.invoice ? 'Payments and balance are from the linked invoice.' : 'This statement records project payments and the outstanding balance.'} It is not a tax invoice.</footer>
@@ -5743,85 +5882,21 @@ function renderProjectInvoice(project) {
   </article>`;
 }
 
-function invoiceProjectId(invoiceId) {
-  return `invoice-project-${invoiceId}`;
-}
-
-function createInvoiceProject(invoice, workspace, estimatedCost = 0) {
-  const snapshot = invoice.snapshot;
-  const customer = customerForDocument(snapshot, workspace.customers);
-  const now = new Date().toISOString();
-  return {
-    id: invoiceProjectId(invoice.id),
-    sourceLeadId: '',
-    sourceInvoiceId: invoice.id,
-    name: snapshot.projectName.trim() || `Invoice ${invoice.number}`,
-    clientName: snapshot.clientName,
-    phone: snapshot.clientPhone,
-    email: snapshot.clientEmail,
-    address: snapshot.clientAddress,
-    googleLocation: customer?.googleLocation || '',
-    salesperson: '',
-    status: 'planning',
-    startDate: '',
-    targetDate: '',
-    budget: 0,
-    estimatedCost,
-    delivery: estimatedCost > 0 ? newProjectDelivery(workspace.settings, estimatedCost) : null,
-    amountPaid: 0,
-    payments: [],
-    notes: '',
-    tasks: [],
-    createdAt: now,
-    updatedAt: now
-  };
-}
-
-function findInvoiceProjectIdConflicts(workspace) {
-  const linked = new Set(workspace.projects.map((project) => project.sourceInvoiceId).filter(Boolean));
-  const projectsById = new Map(workspace.projects.map((project) => [project.id, project]));
-  const deletedIds = new Set(workspace.deletedProjectIds);
-  return workspace.invoices.flatMap((invoice) => {
-    const id = invoiceProjectId(invoice.id);
-    const project = projectsById.get(id);
-    return !linked.has(invoice.id) && !deletedIds.has(id) && project ? [{ invoice, project }] : [];
-  });
-}
-
-function createMissingInvoiceProjects(workspace) {
-  const linked = new Set(workspace.projects.map((project) => project.sourceInvoiceId).filter(Boolean));
-  const projectIds = new Set(workspace.projects.map((project) => project.id));
-  const deletedIds = new Set(workspace.deletedProjectIds);
-  const projects = [];
-  for (const invoice of workspace.invoices) {
-    const id = invoiceProjectId(invoice.id);
-    if (linked.has(invoice.id) || deletedIds.has(id) || projectIds.has(id)) continue;
-    projects.push(createInvoiceProject(invoice, workspace));
-  }
-  workspace.projects.push(...projects);
-  return projects.length;
-}
-
-function renderProjectCostRow(cost = {}) {
-  return `<div data-project-cost-row data-cost-id="${escapeHtml(cost.id || '')}" class="form-grid">
-    <label class="field-group"><span class="field-label">Cost date (DD/MM/YYYY)</span><input class="form-control" name="costDate" data-date-input value="${escapeHtml(dateInputValue(cost.date || localDateString()))}" required ${cost.id ? 'readonly' : ''}></label>
-    <label class="field-group"><span class="field-label">Description</span><input class="form-control" name="costDescription" maxlength="260" value="${escapeHtml(cost.description || '')}" required ${cost.id ? 'readonly' : ''}></label>
-    <label class="field-group"><span class="field-label">Actual amount</span><input class="form-control" name="costAmount" type="number" min="0.01" step="0.01" value="${escapeHtml(cost.amount ?? '')}" required ${cost.id ? 'readonly' : ''}></label>
-    <button class="button button-secondary" type="button" data-action="remove-project-cost">Remove cost</button>
+function renderProjectMilestoneRow(entry = {}) {
+  return `<div class="project-milestone-setting" data-milestone-setting="${escapeHtml(entry.id || '')}">
+    <label class="field-group"><span class="field-label">Milestone name</span><input class="form-control" name="name" maxlength="160" required value="${escapeHtml(entry.name || '')}"></label>
+    <label class="field-group"><span class="field-label">Usual work completed (%)</span><input class="form-control" name="workPercent" type="number" min="0" max="100" step="0.01" required value="${escapeHtml(entry.workPercent ?? '')}"></label>
+    <button class="button button-secondary" type="button" data-action="remove-project-milestone">Remove</button>
   </div>`;
 }
 
 function renderProjectMilestoneSettings() {
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Project milestones</h2><p>Configure P1-P4 payment targets, default work weights and exit criteria. P0 is bidding. Both percentage columns must total 100%. Changes apply only to newly configured projects.</p></div></div>
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Project milestones</h2><p>Milestones are numbered P0, P1, P2 and so on in the order shown. The usual work % is filled in when a project moves to that milestone; the project manager can change it for each project.</p></div></div>
     <form id="projectMilestoneSettingsForm" class="section-card-body">
-      ${normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => `<div class="form-grid" data-milestone-setting="${entry.id}">
-        <label class="field-group"><span class="field-label">${entry.id} name</span><input class="form-control" name="name" maxlength="160" required value="${escapeHtml(entry.name)}"></label>
-        <label class="field-group"><span class="field-label">Payment installment (%)</span><input class="form-control" name="paymentPercent" type="number" min="0" max="100" step="0.01" required value="${entry.paymentPercent}"></label>
-        <label class="field-group"><span class="field-label">Default work weight (%)</span><input class="form-control" name="workWeight" type="number" min="0.01" max="100" step="0.01" required value="${entry.workWeight}"></label>
-        <label class="field-group form-span-2"><span class="field-label">Exit criterion (confirmation required to advance)</span><input class="form-control" name="criterion" maxlength="500" required value="${escapeHtml(entry.criterion)}"></label>
-      </div>`).join('')}
-      <p class="field-help">Payment shortages warn rather than block advancement. Work weights default to 25% each; adjust them to reflect real work, not the payment schedule.</p>
-      <button class="button button-primary" type="submit">Save project milestones</button>
+      <div id="projectMilestoneList" class="project-milestone-list">${normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => renderProjectMilestoneRow(entry)).join('')}</div>
+      <p class="field-help">Keep between 2 and 12 milestones. The work % cannot go down from one milestone to the next. A milestone that a project is currently at cannot be removed.</p>
+      <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="add-project-milestone">+ Add milestone</button>
+        <button class="button button-primary" type="submit">Save project milestones</button></div>
     </form></section>`;
 }
 
@@ -5831,181 +5906,200 @@ function saveProjectMilestoneSettings(form) {
   let milestones;
   try {
     milestones = normalizeProjectMilestones(Array.from(form.querySelectorAll('[data-milestone-setting]')).map((row) => ({
-      id: row.dataset.milestoneSetting,
+      id: row.dataset.milestoneSetting || makeId('milestone'),
       name: row.querySelector('[name="name"]').value,
-      criterion: row.querySelector('[name="criterion"]').value,
-      paymentPercent: Number(row.querySelector('[name="paymentPercent"]').value),
-      workWeight: Number(row.querySelector('[name="workWeight"]').value)
+      workPercent: Number(row.querySelector('[name="workPercent"]').value)
     })));
+    const current = projectMilestoneLabels();
+    const inUse = current.filter((entry) => !milestones.some((item) => item.id === entry.id)
+      && state.projects.some((project) => projectProgressState(project, current).milestoneId === entry.id));
+    if (inUse.length) throw new Error(`Move projects off ${inUse.map((entry) => entry.label).join(', ')} before removing ${inUse.length === 1 ? 'it' : 'them'}.`);
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Project milestone settings could not be validated.', true);
   }
   const previous = state.settings;
+  const previousProjects = state.projects;
+  const labels = projectMilestoneLabels(milestones);
   state.settings = { ...previous, projectMilestones: milestones, updatedAt: new Date().toISOString() };
+  state.projects = previousProjects.map((project) => project.status === 'on_hold' ? project
+    : { ...project, status: projectStatusFor(project, labels) });
   if (!saveState()) {
     state.settings = previous;
+    state.projects = previousProjects;
     return;
   }
-  showToast('Project milestone defaults saved. Existing project milestones are unchanged.');
+  showView('settings', { syncDrive: false });
+  showToast('Project milestones saved.');
 }
 
-function renderProjectDeliveryEditor(project) {
-  const delivery = project?.delivery || { phase: 'P0',
-    milestones: normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => ({ ...entry, completion: 0, criterionMet: false })),
-    costs: [], remainingCost: project?.estimatedCost > 0 ? project.estimatedCost : '' };
+function projectDraftFinance() {
+  const invoiceId = state.projects.find((project) => project.id === editingProjectId)?.sourceInvoiceId || projectDraftInvoiceId;
+  if (invoiceId) return projectFinancials({ sourceInvoiceId: invoiceId });
+  const form = document.getElementById('projectForm');
+  const budget = form instanceof HTMLFormElement ? Math.max(0, Number(new FormData(form).get('budget')) || 0) : 0;
+  return { budget, ...projectPaymentTotals({ budget, payments: projectDraftPayments }),
+    payments: projectDraftPayments, currency: state.settings.currency, invoice: null };
+}
+
+function renderProjectProgressSummary(project, finance) {
+  const current = projectProgressState(project);
+  const position = projectPosition(project, finance);
+  const format = (value) => money(value, finance.currency);
+  return `<div><span>Current milestone</span><strong>${escapeHtml(current.label)}</strong></div>
+    <div><span>Work completed</span><strong>${current.workPercent}%</strong></div>
+    ${position ? `<div><span>Value of work done</span><strong>${format(position.workValue)}</strong></div>
+    <div><span>Advance held (liability)</span><strong>${format(position.advance)}</strong></div>
+    <div><span>Payment pending</span><strong>${format(position.pending)}</strong></div>` : ''}`;
+}
+
+function renderProjectProgressRows(history) {
+  if (!history.length) return '<p class="field-help">No progress recorded yet. The project is at the first milestone with 0% work.</p>';
+  return `<div class="project-payment-list">${[...history].reverse().map((entry) => `
+    <div class="project-payment-row">
+      <span>${formatDate(entry.date)}</span>
+      <span>${escapeHtml(entry.milestoneLabel)}${entry.note ? ` · ${escapeHtml(entry.note)}` : ''}</span>
+      <strong>${entry.workPercent}%</strong>
+      <button class="icon-button icon-button-danger" type="button" data-action="remove-project-progress" data-progress-id="${escapeHtml(entry.id)}" aria-label="Remove progress update dated ${formatDate(entry.date)}" title="Remove update">×</button>
+    </div>
+  `).join('')}</div>`;
+}
+
+function renderProjectProgressEditor(finance) {
+  const labels = projectMilestoneLabels();
+  const draft = { progress: { history: projectDraftProgress } };
+  const current = projectProgressState(draft, labels);
   return `<section class="project-payment-section">
-    <div class="section-card-heading"><div><h3>Delivery milestones and cost forecast</h3><p>Payment targets and work weights are separate. Settings defaults are copied at setup; later Settings changes do not alter this project.</p></div></div>
-    <label class="field-group"><span class="field-label">Delivery phase</span><select class="form-control" name="deliveryPhase">${projectPhaseOptions(delivery).map(([id, label]) =>
-      `<option value="${id}" ${delivery.phase === id ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select></label>
-    ${delivery.milestones.map((entry) => `<div data-project-milestone="${entry.id}" class="section-card-body">
-      <h4>${escapeHtml(entry.id)} - ${escapeHtml(entry.name)} (payment ${entry.paymentPercent}%)</h4>
-      <div class="form-grid">
-        <label class="field-group"><span class="field-label">Work weight (%)</span><input class="form-control" type="number" name="workWeight" min="0.01" max="100" step="0.01" required value="${entry.workWeight}"></label>
-        <label class="field-group"><span class="field-label">Work completed (%)</span><input class="form-control" type="number" name="completion" min="0" max="100" step="0.01" required value="${entry.completion}"></label>
-      </div>
-      <label><input type="checkbox" name="criterionMet" ${entry.criterionMet ? 'checked' : ''}> ${escapeHtml(entry.criterion)}</label>
-    </div>`).join('')}
-    <label class="field-group"><span class="field-label">Forecast remaining cost to complete</span><input class="form-control" type="number" name="remainingCost" min="0" step="0.01" ${project?.delivery ? 'required' : ''} value="${escapeHtml(delivery.remainingCost)}"></label>
-    <p class="field-help">At setup, leave blank to use the estimated cost. Update this forecast whenever costs or scope change. Zero is valid when no further costs are expected.</p>
-    <div class="section-card-heading"><div><h3>Actual project costs</h3><p>Record costs incurred, including unpaid costs. These do not post to bookkeeping. Remove and replace a saved entry to correct it.</p></div>
-      <button class="button button-secondary" type="button" data-action="add-project-cost">+ Add cost</button></div>
-    <div id="projectCostList">${delivery.costs.map(renderProjectCostRow).join('')}</div>
+    <div class="section-card-heading"><div><h3>Milestone and work progress</h3><p>Choose the milestone the project has reached and how much of the work is complete, then record the update. Every update is kept with its date.</p></div></div>
+    <div class="project-payment-summary" id="projectProgressSummary">${renderProjectProgressSummary(draft, finance)}</div>
+    <div class="project-payment-entry project-progress-entry">
+      <label class="field-group"><span class="field-label">Milestone reached</span><select class="form-control" name="progressMilestone">
+        ${current.index < 0 ? `<option value="${escapeHtml(current.milestoneId)}" selected>${escapeHtml(current.label)} (removed from Settings)</option>` : ''}
+        ${labels.map((entry) => `<option value="${escapeHtml(entry.id)}" data-work-percent="${entry.workPercent}" ${entry.id === current.milestoneId ? 'selected' : ''}>${escapeHtml(entry.label)}</option>`).join('')}
+      </select></label>
+      <label class="field-group"><span class="field-label">Work completed (%)</span><input class="form-control" type="number" name="progressPercent" min="0" max="100" step="0.01" value="${current.workPercent}" inputmode="decimal"></label>
+      <label class="field-group"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="progressDate" value="${dateInputValue(localDateString())}"></label>
+      <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="progressNote" maxlength="500" placeholder="What was completed"></label>
+      <button class="button button-secondary" type="button" data-action="add-project-progress">Record update</button>
+    </div>
+    <div id="projectProgressList">${renderProjectProgressRows(projectDraftProgress)}</div>
+    <p class="field-help">Value of work done = project value × work completed. Advance held is money received ahead of that work; it is a liability until the work catches up. Payment pending is the project value not yet received.</p>
   </section>`;
+}
+
+// With onlyIfChanged, returns null when the milestone and work % still match the latest update (used when saving the project).
+function readProjectProgressUpdate(form, onlyIfChanged = false) {
+  const labels = projectMilestoneLabels();
+  const current = projectProgressState({ progress: { history: projectDraftProgress } }, labels);
+  const field = (name) => form.elements.namedItem(name);
+  const milestoneId = String(field('progressMilestone')?.value || '');
+  const milestone = labels.find((entry) => entry.id === milestoneId);
+  const workPercent = projectPercent(String(field('progressPercent')?.value ?? '').trim() === '' ? NaN : Number(field('progressPercent').value));
+  const date = parseDisplayDate(field('progressDate')?.value) || '';
+  const note = String(field('progressNote')?.value || '').trim();
+  const latest = projectDraftProgress[projectDraftProgress.length - 1];
+  if (!milestone && milestoneId !== current.milestoneId) throw new Error('Choose the milestone this project has reached.');
+  if (workPercent === null) throw new Error('Enter the work completed as a percentage from 0 to 100.');
+  const changed = milestoneId !== current.milestoneId || workPercent !== current.workPercent;
+  if (onlyIfChanged && !changed) return null;
+  if (!validAccountingDate(date) || date > localDateString()) throw new Error('Enter the date of this progress update. It cannot be in the future.');
+  if (latest && date < latest.date) throw new Error(`The latest update is dated ${formatDate(latest.date)}. Use that date or later, or remove the later update first.`);
+  if (note.length > 500) throw new Error('The progress note is too long.');
+  return {
+    changed,
+    entry: { id: makeId('progress'), date, at: new Date().toISOString(), milestoneId,
+      milestoneLabel: milestone ? milestone.label : current.label, workPercent, note }
+  };
+}
+
+function refreshProjectProgress() {
+  const draft = { progress: { history: projectDraftProgress } };
+  const current = projectProgressState(draft);
+  const list = document.getElementById('projectProgressList');
+  if (list) list.innerHTML = renderProjectProgressRows(projectDraftProgress);
+  const summary = document.getElementById('projectProgressSummary');
+  if (summary) summary.innerHTML = renderProjectProgressSummary(draft, projectDraftFinance());
+  const form = document.getElementById('projectForm');
+  if (!(form instanceof HTMLFormElement)) return;
+  const milestone = form.elements.namedItem('progressMilestone');
+  const percent = form.elements.namedItem('progressPercent');
+  if (milestone && current.index >= 0) milestone.value = current.milestoneId;
+  if (percent) percent.value = current.workPercent;
+}
+
+function addProjectProgress() {
+  const form = document.getElementById('projectForm');
+  if (!(form instanceof HTMLFormElement)) return;
+  let update;
+  try {
+    update = readProjectProgressUpdate(form);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The progress update could not be recorded.', true);
+  }
+  projectDraftProgress = [...projectDraftProgress, update.entry];
+  const note = form.elements.namedItem('progressNote');
+  if (note) note.value = '';
+  refreshProjectProgress();
+}
+
+function removeProjectProgress(button) {
+  projectDraftProgress = projectDraftProgress.filter((entry) => entry.id !== button.dataset.progressId);
+  refreshProjectProgress();
 }
 
 function projectOverviewData(projects) {
   const today = localDateString();
+  const labels = projectMilestoneLabels();
   return projects.map((project) => {
     const finance = projectFinancials(project);
-    const totals = projectDeliveryTotals(project, finance);
-    const completed = project.delivery ? project.delivery.phase === 'completed' : project.status === 'completed';
-    const overdue = !completed && validAccountingDate(project.targetDate) && project.targetDate < today;
-    const overdueTasks = (project.tasks || []).filter((task) => !task.done && validAccountingDate(task.dueDate) && task.dueDate < today).length;
-    const alerts = [];
-    if (!project.delivery || !(project.estimatedCost > 0)) alerts.push('Milestone / cost setup required');
-    if (!finance) alerts.push('Linked invoice financials unavailable');
-    if (overdue) alerts.push('Target date overdue');
-    if (overdueTasks) alerts.push(`${overdueTasks} overdue task${overdueTasks === 1 ? '' : 's'}`);
-    if (project.status === 'on_hold') alerts.push('Project on hold');
-    if (totals?.stageDue > 0) alerts.push('Phase payment outstanding');
-    if (totals?.funding < 0 && project.delivery.phase !== 'P0') alerts.push('Funding shortfall');
-    if (totals?.costVariance < 0) alerts.push('Forecast exceeds estimate');
-    const phaseIndex = project.delivery && Number(project.delivery.phase.slice(1));
-    const milestone = phaseIndex >= 1 && phaseIndex <= 4 ? project.delivery.milestones[phaseIndex - 1] : null;
-    const nextStep = !project.delivery ? 'Set up delivery milestones' : completed ? 'Work signed off'
-      : project.delivery.phase === 'P0' ? 'Accept the order and start P1'
-        : milestone?.criterionMet ? 'Exit criterion confirmed - ready to advance' : milestone?.criterion || 'Review delivery phase';
-    return { project, finance, totals, completed, overdue, overdueTasks, alerts, nextStep };
+    const progress = projectProgressState(project, labels);
+    const completed = progress.workPercent >= 100;
+    return { project, finance, progress, position: projectPosition(project, finance), completed,
+      overdue: !completed && validAccountingDate(project.targetDate) && project.targetDate < today };
   });
 }
 
 function renderProjectOverview(projects) {
   const entries = projectOverviewData(projects);
-  const configured = entries.filter((entry) => entry.project.delivery);
-  const averageWork = configured.length ? configured.reduce((total, entry) => total + projectWorkProgress(entry.project), 0) / configured.length : null;
-  const attention = entries.filter((entry) => entry.alerts.length);
-  const currencies = new Map();
-  for (const { finance, totals } of entries) {
-    if (!finance) continue;
-    const group = currencies.get(finance.currency) || { count: 0, configured: 0, contract: 0, received: 0, againstContract: 0,
-      due: 0, actual: 0, remaining: 0, forecast: 0, gap: 0, stageDue: 0 };
-    group.count++;
-    group.contract += Math.round(finance.budget * 100);
-    group.received += Math.round(finance.received * 100);
-    group.againstContract += Math.min(Math.round(finance.received * 100), Math.round(finance.budget * 100));
-    group.due += Math.round(finance.due * 100);
-    if (totals) {
-      group.configured++;
-      group.actual += Math.round(totals.actualCost * 100);
-      group.remaining += Math.round(totals.remainingCost * 100);
-      group.forecast += Math.round(totals.forecastCost * 100);
-      group.gap += Math.round(Math.max(0, -totals.funding) * 100);
-      group.stageDue += Math.round(totals.stageDue * 100);
-    }
-    if (Object.values(group).some((value) => !Number.isSafeInteger(value))) throw new Error('Project overview totals exceed supported precision.');
-    currencies.set(finance.currency, group);
-  }
-  const phases = [['P0', 'Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, entry.name]), ['completed', 'Completed']];
-  const legacyStages = PROJECT_STAGES.filter(([id]) => !['completed', 'on_hold'].includes(id)
-    && state.projects.some((project) => !project.delivery && project.status === id));
-  const stages = [...phases, ...legacyStages.map(([id, label]) => [id, `Legacy ${label}`]), ['on_hold', 'On hold']];
+  const labels = projectMilestoneLabels();
+  const active = entries.filter((entry) => entry.project.status !== 'on_hold');
+  const overdue = entries.filter((entry) => entry.overdue).length;
+  const averageWork = entries.length ? entries.reduce((total, entry) => total + entry.progress.workPercent, 0) / entries.length : null;
   const metrics = [
-    ['Projects shown', entries.length, `${entries.filter((entry) => entry.completed).length} completed`, 'neutral'],
-    ['In delivery', entries.filter((entry) => !entry.completed && entry.project.status !== 'on_hold'
-      && (entry.project.delivery ? entry.project.delivery.phase !== 'P0' : entry.project.status !== 'planning')).length, 'P1-P4 and legacy work', 'blue'],
-    ['Needs attention', attention.length, 'Payment, funding, deadlines or setup', attention.length ? 'red' : 'green'],
-    ['Overdue targets', entries.filter((entry) => entry.overdue).length, `${entries.reduce((total, entry) => total + entry.overdueTasks, 0)} overdue tasks`, 'amber'],
-    ['Avg weighted work', averageWork === null ? '--' : `${averageWork.toFixed(1)}%`, `${configured.length} milestone-configured projects`, 'green'],
-    ['Setup required', entries.filter((entry) => !entry.project.delivery || !(entry.project.estimatedCost > 0)).length, 'Legacy projects are preserved', 'neutral']
+    ['Projects shown', entries.length, `${entries.filter((entry) => entry.completed).length} with work completed`, 'neutral'],
+    ['Work in progress', active.filter((entry) => !entry.completed && entry.progress.index !== 0).length, 'Past the first milestone, not yet complete', 'blue'],
+    ['Average work done', averageWork === null ? '--' : `${averageWork.toFixed(1)}%`, 'Across the projects shown', 'green'],
+    ['Overdue targets', overdue, 'Target date passed, work not complete', overdue ? 'red' : 'green'],
+    ['On hold', entries.length - active.length, 'Paused projects', 'amber']
   ];
+  const lanes = [...labels.map((entry) => [entry.id, entry.code, entry.name, active.filter((item) => item.progress.milestoneId === entry.id).length]),
+    ['on_hold', 'On hold', '', entries.length - active.length]];
   return `<div class="project-kpis">${metrics.map(([label, value, detail, tone]) => `<article class="project-kpi project-tone-${tone}"><span>${label}</span><strong>${value}</strong><small>${detail}</small></article>`).join('')}</div>
-    <section class="project-phase-board" aria-label="Delivery pipeline"><div class="project-board-heading"><div><h2>Delivery pipeline</h2><p>Select a phase to focus the whole page.</p></div><span>${projects.length} shown / ${state.projects.length} total</span></div>
-      <div class="project-phase-lanes">${stages.map(([id, name], index) => {
-        const count = projects.filter((project) => id === 'on_hold' ? project.status === id
-          : project.status !== 'on_hold' && (project.delivery ? project.delivery.phase === id : project.status === id)).length;
-        return `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${id}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(id.startsWith('P') ? id : name)}</span><strong>${count}</strong><small>${escapeHtml(id.startsWith('P') ? name : '')}</small></button>`;
-      }).join('')}</div></section>
-    <div class="project-insight-grid">${[...currencies].map(([currency, group]) => {
-      const collection = group.contract > 0 ? group.againstContract / group.contract * 100 : null;
-      const format = (cents) => money(cents / 100, currency);
-      const scale = Math.max(group.received, group.forecast, 1);
-      return `<section class="project-finance-board"><div class="project-board-heading"><div><h2>Cash &amp; delivery runway</h2><p>${escapeHtml(currency)} - ${group.count} projects; costs for ${group.configured} configured</p></div></div>
-        <div class="project-cash-top"><div class="project-collection-ring" style="--collection:${collection || 0}%" role="img" aria-label="${collection === null ? 'Collection percentage unavailable: no contract value' : `${collection.toFixed(1)}% of contract value collected`}"><strong>${collection === null ? '--' : `${collection.toFixed(0)}%`}</strong><span>collected</span></div>
-          <dl class="project-cash-values"><div><dt>Contract value</dt><dd>${format(group.contract)}</dd></div><div><dt>Received</dt><dd>${format(group.received)}</dd></div><div><dt>Customer balance due</dt><dd>${format(group.due)}</dd></div><div><dt>Phase payments due</dt><dd>${format(group.stageDue)}</dd></div></dl></div>
-        <div class="project-runway-bars" role="img" aria-label="Receipts ${format(group.received)}; actual costs ${format(group.actual)}; remaining forecast ${format(group.remaining)}">
-          <div><span>Received</span><div class="project-runway-track"><i class="project-bar-received" style="width:${group.received / scale * 100}%"></i></div><strong>${format(group.received)}</strong></div>
-          <div><span>Cost forecast</span><div class="project-runway-track"><i class="project-bar-actual" style="width:${group.actual / scale * 100}%"></i><i class="project-bar-remaining" style="width:${group.remaining / scale * 100}%"></i></div><strong>${format(group.forecast)}</strong></div>
-        </div><p class="project-chart-key"><span>Actual ${format(group.actual)}</span><span>Remaining ${format(group.remaining)}</span></p>
-        <div class="project-funding-callout"><span>Total project funding shortfalls</span><strong>${format(group.gap)}</strong></div>
-        <p class="project-insight-note">Shortfalls are summed per project, not offset by another project's surplus. This is not a bank balance.</p>
-      </section>`;
-    }).join('')}
-    <section class="project-attention-board"><div class="project-board-heading"><div><h2>Manager's attention queue</h2><p>${attention.length} projects need review. All risks remain visible on the cards below.</p></div></div>
-      ${attention.length ? `<ul>${[...attention].sort((a, b) => Number(b.overdue) - Number(a.overdue) || b.alerts.length - a.alerts.length).slice(0, 5).map(({ project, alerts }) =>
-        `<li><button type="button" class="table-action" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">${escapeHtml(project.name)}</button><span>${alerts.map(escapeHtml).join(' / ')}</span></li>`).join('')}</ul>` : '<p class="project-clear-state">No outstanding risks in the shown projects.</p>'}
-      ${entries.some((entry) => !entry.finance) ? `<p class="report-notice">${entries.filter((entry) => !entry.finance).length} projects excluded from financial charts because linked invoice financials are unavailable.</p>` : ''}
-      ${entries.some((entry) => entry.finance && !entry.totals) ? '<p class="project-insight-note">Missing milestone/cost setup is excluded from work, cost and funding figures, not treated as zero.</p>' : ''}
-    </section></div>`;
+    <section class="project-phase-board" aria-label="Milestone pipeline"><div class="project-board-heading"><div><h2>Milestone pipeline</h2><p>Select a milestone to show only its projects.</p></div><span>${projects.length} shown / ${state.projects.length} total</span></div>
+      <div class="project-phase-lanes">${lanes.map(([id, code, name, count], index) =>
+        `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${escapeHtml(id)}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(code)}</span><strong>${count}</strong><small>${escapeHtml(name)}</small></button>`).join('')}</div></section>`;
 }
 
-function renderProjectCard({ project, finance, totals, alerts, nextStep, overdue }) {
-  const phase = project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1]
-    : PROJECT_STAGES.find(([id]) => id === project.status)?.[1] || 'Setup required';
-  const taskCount = project.tasks?.length || 0;
-  const work = projectWorkProgress(project);
-  const doneTasks = (project.tasks || []).filter((task) => task.done).length;
+function renderProjectRow({ project, finance, progress, position, overdue }) {
   const format = (value) => money(value, finance.currency);
   const mapUrl = googleMapsUrl(project.googleLocation);
-  const facts = finance ? [
-    ['Contract', format(finance.budget)], ['Received', format(finance.received)], ['Customer due', format(finance.due)],
-    ['Actual costs', totals ? format(totals.actualCost) : '--'], ['Remaining cost', totals ? format(totals.remainingCost) : '--'],
-    ['Phase payment due', totals ? format(totals.stageDue) : '--']
-  ] : [];
-  return `<article class="project-command-card${overdue ? ' project-card-overdue' : ''}">
-    <header><div><h3>${escapeHtml(project.name)}</h3><p>${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}</p>
-      <span class="project-phase-badge">${escapeHtml(phase)}</span>${project.status === 'on_hold' ? '<span class="project-risk-badge">On hold</span>' : ''}</div>
-      <div class="project-work-ring" style="--work:${work || 0}%" role="img" aria-label="${work !== null ? `${work.toFixed(1)}% weighted work complete` : 'Weighted work unavailable'}"><strong>${work !== null ? `${work.toFixed(0)}%` : '--'}</strong><span>work</span></div>
-    </header>
-    ${project.delivery ? `<div class="project-milestone-strip" aria-label="Milestone work completion">${project.delivery.milestones.map((entry) =>
-      `<div title="${escapeHtml(`${entry.id} ${entry.name}: ${entry.completion}% complete, work weight ${entry.workWeight}%`)}"><span>${entry.id}<b>${entry.completion}%</b></span><div class="project-milestone-track"><i style="width:${entry.completion}%"></i></div></div>`).join('')}</div>` : '<p class="report-notice">Milestone / cost setup required. Existing records are unchanged.</p>'}
-    ${finance ? `<dl class="project-card-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
-      ${totals ? `<div class="project-card-funding ${totals.funding < 0 ? 'is-shortfall' : 'is-surplus'}"><span>${totals.funding < 0 ? 'Funding shortfall to finish' : 'Funding surplus to finish'}</span><strong>${format(Math.abs(totals.funding))}</strong></div>
-        <p class="project-card-estimate">Estimate ${format(project.estimatedCost)} / Forecast ${format(totals.forecastCost)} / Work value ${format(totals.workValue)}${totals.costVariance < 0 ? ` / Cost overrun ${format(-totals.costVariance)}` : ''}</p>` : ''}
-      ${finance.credit > 0 ? `<p class="project-card-estimate">Customer credit: ${format(finance.credit)}</p>` : ''}
-      ${finance.invoice ? `<p class="project-card-estimate">Invoice ${escapeHtml(finance.invoice.number)}</p>` : ''}
-    ` : `<p class="report-notice">Linked invoice financials unavailable. ${escapeHtml(projectFinancialIssue(project))}</p>`}
-    <div class="project-card-next"><span>Next delivery action</span><p>${escapeHtml(nextStep)}</p></div>
-    ${alerts.length ? `<div class="project-card-alerts">${alerts.map((label) => `<span class="project-risk-badge">${escapeHtml(label)}</span>`).join('')}</div>` : ''}
-    <div class="project-card-meta"><span class="${overdue ? 'is-overdue' : ''}">Target ${project.targetDate ? formatDate(project.targetDate) : 'not set'}</span><span>${doneTasks}/${taskCount} tasks done</span><span>Manager: ${escapeHtml(project.salesperson || 'Unassigned')}</span></div>
-    ${project.address || project.notes ? `<details class="project-card-notes"><summary>Site &amp; project notes</summary><p>${escapeHtml(project.address || 'No address recorded')}</p><p>${escapeHtml(project.notes || 'No notes recorded')}</p></details>` : ''}
-    <footer class="table-actions">
-      <button class="button button-secondary button-small" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit project</button>
+  const amounts = finance
+    ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
+      .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
+    : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
+  return `<tr>
+    <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div></td>
+    <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
+    <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
+    ${amounts}
+    <td>${project.targetDate ? formatDate(project.targetDate) : 'Not set'}${overdue ? ' <span class="project-risk-badge">Overdue</span>' : ''}</td>
+    <td><div class="table-actions">
+      <button class="table-action" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit project</button>
       ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
       ${!editingProjectId && finance?.invoice && hasPermission('view.invoiceDetails') ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(finance.invoice.id)}">Open invoice</button>` : ''}
       ${mapUrl ? `<a class="table-action" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : ''}
       <button class="table-action table-action-danger" type="button" data-action="delete-project" data-project-id="${escapeHtml(project.id)}" aria-label="Delete project ${escapeHtml(project.name)}">Remove</button>
-    </footer>
-  </article>`;
+    </div></td>
+  </tr>`;
 }
 
 function renderProjects() {
@@ -6036,24 +6130,21 @@ function renderProjects() {
       `<option value="${escapeHtml(name)}" ${assignedSalesperson === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
     )
   ].join('');
-  const filterOptions = `<option value="">All phases</option>${[['P0', 'P0 - Bidding'], ...normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => [entry.id, `${entry.id} - ${entry.name}`])].map(([value, label]) =>
-    `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}${PROJECT_STAGES.filter(([id]) => ['completed', 'on_hold'].includes(id)
-      || state.projects.some((project) => !project.delivery && project.status === id)).map(([value, label]) =>
-    `<option value="${value}" ${projectStatusFilter === value ? 'selected' : ''}>${label}</option>`
-  ).join('')}`;
+  const filterOptions = `<option value="">All milestones</option>${[...projectMilestoneLabels().map((entry) => [entry.id, entry.label]), ['on_hold', 'On hold']].map(([value, label]) =>
+    `<option value="${escapeHtml(value)}" ${projectStatusFilter === value ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}`;
   const tasks = projectDraftTasks;
   const paymentTotals = projectPaymentTotals({ budget: projectField('budget'), payments: projectDraftPayments });
-  const invoiceProjectConflicts = hasPermission('view.invoiceDetails') ? findInvoiceProjectIdConflicts(state) : [];
+  const draftFinance = invoiceId ? linkedFinance : { budget: Math.max(0, Number(projectField('budget')) || 0), ...paymentTotals,
+    payments: projectDraftPayments, currency: state.settings.currency, invoice: null };
 
   return `
     <div class="project-command-page"><div class="page-heading">
-      <div><p class="eyebrow">Delivery command centre</p><h1>Project management</h1><p>Work completed, money collected and funding needed to finish - in one place.</p></div>
+      <div><p class="eyebrow">All projects at a glance</p><h1>Project management</h1><p>Milestone, work completed, money received, advance held and payment pending for every project.</p></div>
       <button class="button button-primary" type="button" data-action="new-project"><span class="plus-sign" aria-hidden="true">+</span> Add a project</button>
     </div>
-    ${invoiceProjectConflicts.length ? `<div class="report-notice" role="alert"><strong>Invoice projects need review</strong><p>Automatic project creation was skipped because these project IDs are already in use. Existing projects were not changed. Review them before creating another project from the invoice.</p><ul>${invoiceProjectConflicts.map(({ invoice, project }) => `<li>Invoice ${escapeHtml(invoice.number)}: ${escapeHtml(project.name || 'Unnamed project')}</li>`).join('')}</ul></div>` : ''}
     <div class="toolbar project-toolbar">
       <label class="search-field"><span class="field-label" hidden>Search projects</span><input class="form-control" id="projectSearch" type="search" placeholder="Search projects, client, invoice or site…" value="${escapeHtml(projectSearch)}" aria-label="Search projects" autocomplete="off"></label>
-      <label class="lead-filter"><span class="field-label" hidden>Filter projects by stage</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by stage">${filterOptions}</select></label>
+      <label class="lead-filter"><span class="field-label" hidden>Filter projects by milestone</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by milestone">${filterOptions}</select></label>
       <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
     </div>
     ${editingProjectId ? '<details class="project-overview-details"><summary>Portfolio overview</summary>' : ''}
@@ -6061,14 +6152,14 @@ function renderProjects() {
     ${editingProjectId ? '</details>' : ''}
     ${editingProjectId ? `
       <section class="section-card project-editor">
-        <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${invoiceId ? (sourceInvoice ? `Linked to invoice ${escapeHtml(sourceInvoice.number)}. ${linkedFinance ? 'Invoice totals and payments update here automatically.' : 'Financial details are unavailable.'}` : 'Linked invoice unavailable or not permitted. Financial details cannot be displayed.') : sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track delivery from planning through installation.'}</p></div></div>
+        <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${invoiceId ? (sourceInvoice ? `Linked to invoice ${escapeHtml(sourceInvoice.number)}. ${linkedFinance ? 'Invoice totals and customer payments update here automatically.' : 'Financial details are unavailable.'}` : 'Linked invoice unavailable or not permitted. Financial details cannot be displayed.') : sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track the work from the first milestone to completion.'}</p></div></div>
         <form id="projectForm" class="section-card-body">
           <div class="form-grid project-form-grid">
             ${invoiceId ? `<label class="field-group"><span class="field-label">Project name (from invoice)</span><input class="form-control" value="${escapeHtml(projectField('name', 'project') || (sourceInvoice ? `Invoice ${sourceInvoice.number}` : ''))}" readonly></label>
             <label class="field-group"><span class="field-label">Client name (from invoice)</span><input class="form-control" value="${escapeHtml(projectField('clientName', 'name'))}" readonly></label>`
               : `<label class="field-group"><span class="field-label">Project name *</span><input class="form-control" name="name" required maxlength="160" value="${escapeHtml(projectField('name', 'project'))}" placeholder="e.g. Oakwood apartment interiors"></label>
             ${personNameField('Client name', projectField('clientName', 'name'), 'name="clientName" maxlength="120"')}`}
-            <label class="field-group"><span class="field-label">Project hold</span><span><input type="checkbox" name="onHold" ${editingProject?.status === 'on_hold' ? 'checked' : ''}> Put project on hold</span><span class="field-help">Overall stage follows the delivery phase when saved.</span></label>
+            <label class="field-group"><span class="field-label">Project hold</span><span><input type="checkbox" name="onHold" ${editingProject?.status === 'on_hold' ? 'checked' : ''}> Put project on hold</span><span class="field-help">A project on hold keeps its milestone and work %.</span></label>
             <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(projectField('phone'))}"></label>
             <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(projectField('email'))}"></label>
             <label class="field-group"><span class="field-label">Assigned sales executive</span><select class="form-control" name="salesperson">${salespersonOptions}</select></label>
@@ -6076,20 +6167,19 @@ function renderProjects() {
             <label class="field-group form-span-2"><span class="field-label">Google Maps site link</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(projectField('googleLocation'))}" placeholder="https://maps.app.goo.gl/..."></label>
             <label class="field-group"><span class="field-label">Start date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="startDate" value="${escapeHtml(dateInputValue(projectField('startDate')))}"></label>
             <label class="field-group"><span class="field-label">Target completion (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"></label>
-            ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project cost (invoice amount)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
+            ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project value (amount to bill)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
             ` : ''}
-            <label class="field-group"><span class="field-label">Estimated project cost * (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="estimatedCost" min="0.01" step="0.01" required value="${escapeHtml(projectField('estimatedCost') || '')}" inputmode="decimal"></label>
             <label class="field-group project-form-span-3"><span class="field-label">Project notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Design decisions, site constraints, next steps">${escapeHtml(projectField('notes'))}</textarea></label>
           </div>
           ${invoiceId ? (linkedFinance ? `<div class="project-payment-section">
-            <div class="section-card-heading"><div><h3>Invoice payments</h3><p>Payments are recorded on the linked invoice, not on this project.</p></div></div>
-            <div class="project-payment-summary"><div><span>Total received</span><strong>${money(linkedFinance.received, linkedFinance.currency)}</strong></div><div><span>Current due</span><strong>${money(linkedFinance.due, linkedFinance.currency)}</strong></div>${linkedFinance.credit ? `<div><span>Credit</span><strong>${money(linkedFinance.credit, linkedFinance.currency)}</strong></div>` : ''}</div>
+            <div class="section-card-heading"><div><h3>Customer payments</h3><p>Taken automatically from the linked invoice. Record new payments on the invoice.</p></div></div>
+            <div class="project-payment-summary"><div><span>Total received</span><strong>${money(linkedFinance.received, linkedFinance.currency)}</strong></div><div><span>Payment pending</span><strong>${money(linkedFinance.due, linkedFinance.currency)}</strong></div>${linkedFinance.credit ? `<div><span>Credit</span><strong>${money(linkedFinance.credit, linkedFinance.currency)}</strong></div>` : ''}</div>
             ${renderPaymentHistory(linkedFinance.payments, linkedFinance.received, linkedFinance.currency)}
           </div>` : `<p class="report-notice">${escapeHtml(projectFinancialIssue({ sourceInvoiceId: invoiceId }))}</p>`) : `<div class="project-payment-section">
-            <div class="section-card-heading"><div><h3>Project payments</h3><p>Record each received payment with its date and mode.</p></div></div>
+            <div class="section-card-heading"><div><h3>Project payments</h3><p>This project has no invoice, so record each received payment here with its date and mode.</p></div></div>
             <div class="project-payment-summary">
               <div><span>Total received</span><strong id="projectPaymentReceived">${money(paymentTotals.received)}</strong></div>
-              <div><span>Current due</span><strong id="projectPaymentDue">${money(paymentTotals.due)}</strong></div>
+              <div><span>Payment pending</span><strong id="projectPaymentDue">${money(paymentTotals.due)}</strong></div>
             </div>
             <div class="project-payment-entry">
               <label class="field-group"><span class="field-label">Received amount (${escapeHtml(state.settings.currency)})</span><input class="form-control" type="text" name="paymentAmount" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
@@ -6104,14 +6194,13 @@ function renderProjects() {
                 <option value="Cheque">Cheque</option>
               </select></label>
               <button class="button button-secondary" type="button" data-action="add-project-payment">Add payment</button>
-            </div>`}
+            </div>
             <div id="projectPaymentList">${renderProjectPaymentRows(projectDraftPayments)}</div>
-          </div>
-          ${renderProjectDeliveryEditor(editingProject)}
-          ${editingProject ? renderProjectDeliverySummary(editingProject, invoiceId ? linkedFinance : projectFinancials(editingProject)) : ''}
+          </div>`}
+          ${renderProjectProgressEditor(draftFinance)}
           <div class="project-task-section">
-            <div class="section-card-heading"><div><h3>Tasks &amp; milestones</h3><p>Track work with optional due dates.</p></div><button class="button button-secondary button-small" type="button" data-action="add-project-task">+ Add task</button></div>
-            <div id="projectTaskList" class="project-task-list">${tasks.map((task, index) => renderProjectTaskRow(task, index)).join('') || '<p class="field-help">No tasks yet. Add a task or milestone to get started.</p>'}</div>
+            <div class="section-card-heading"><div><h3>Tasks</h3><p>Track work items with optional due dates.</p></div><button class="button button-secondary button-small" type="button" data-action="add-project-task">+ Add task</button></div>
+            <div id="projectTaskList" class="project-task-list">${tasks.map((task, index) => renderProjectTaskRow(task, index)).join('') || '<p class="field-help">No tasks yet. Add a task to get started.</p>'}</div>
           </div>
           <div class="lead-form-actions">
             <span class="lead-action-spacer"></span>
@@ -6121,26 +6210,25 @@ function renderProjects() {
         </form>
       </section>
     ` : ''}
-    <div class="project-board-heading"><div><h2>Project delivery cards</h2><p>Milestones, finances, next action and risks for every shown project.</p></div></div>
+    <div class="project-board-heading"><div><h2>All projects</h2><p>Work completed and money position for every project shown.</p></div></div>
     ${renderProjectList(matches)}
-    <details class="project-task-diagnostics"><summary>Task-count graphs - separate from weighted work</summary>
+    <details class="project-task-diagnostics"><summary>Task-count graphs</summary>
       <section class="project-task-progress" id="projectTaskProgress">${renderProjectTaskProgress(matches)}</section>
     </details></div>
   `;
 }
 
 function renderProjectTaskProgress(projects) {
-  return `<div class="section-card-heading"><div><h2>Tasks by project</h2><p>Saved tasks and milestones for the projects shown above.</p></div></div>
+  return `<div class="section-card-heading"><div><h2>Tasks by project</h2><p>Saved tasks for the projects shown above.</p></div></div>
     ${projects.length ? `<div class="project-task-progress-grid">${projects.map((project) => {
       const total = project.tasks.length;
       const completed = project.tasks.filter((task) => task.done).length;
       const remaining = total - completed;
       const progress = total ? completed / total * 100 : 0;
       const percent = Math.floor(progress);
-      const stage = project.delivery ? projectPhaseOptions(project.delivery).find(([id]) => id === project.delivery.phase)?.[1]
-        : PROJECT_STAGES.find(([value]) => value === project.status)?.[1] || 'Planning';
+      const stage = projectProgressState(project).label;
       return `<article class="dashboard-chart-card project-task-progress-card">
-        <div class="dashboard-chart-heading"><div><h3>${escapeHtml(project.name)}</h3><p>Stage: ${escapeHtml(stage)}</p></div><strong>${total ? `${percent}%` : '—'}</strong></div>
+        <div class="dashboard-chart-heading"><div><h3>${escapeHtml(project.name)}</h3><p>Milestone: ${escapeHtml(stage)}</p></div><strong>${total ? `${percent}%` : '—'}</strong></div>
         <div class="project-task-progress-bar${total ? '' : ' is-empty'}" role="img" aria-label="${escapeHtml(project.name)}: ${total} tasks, ${completed} completed, ${remaining} remaining${total ? `, ${percent}% complete` : ''}">
           <span style="width:${progress}%"></span>
         </div>
@@ -6151,12 +6239,12 @@ function renderProjectTaskProgress(projects) {
 }
 
 function filterProjects() {
+  const labels = projectMilestoneLabels();
   return state.projects
     .filter((project) => {
       if (!projectStatusFilter) return true;
       if (projectStatusFilter === 'on_hold') return project.status === 'on_hold';
-      if (project.status === 'on_hold') return false;
-      return project.delivery ? project.delivery.phase === projectStatusFilter : project.status === projectStatusFilter;
+      return project.status !== 'on_hold' && projectProgressState(project, labels).milestoneId === projectStatusFilter;
     })
     .filter((project) => {
       const invoice = project.sourceInvoiceId && hasPermission('view.invoices')
@@ -6168,10 +6256,36 @@ function filterProjects() {
     .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
 }
 
+// One table shows every project's milestone, work done and money position, with totals per currency.
 function renderProjectList(matches = filterProjects()) {
-  return `<div class="project-command-grid" id="projectListTable">${matches.length
-    ? projectOverviewData(matches).map(renderProjectCard).join('')
-    : `<div class="search-empty">${state.projects.length ? 'No projects match your search and stage filter.' : 'No projects yet. Add a project or create one from a lead.'}</div>`}</div>`;
+  if (!matches.length) {
+    return `<div class="project-portfolio" id="projectListTable"><div class="search-empty">${state.projects.length ? 'No projects match your search and milestone filter.' : 'No projects yet. Add a project, or create one from a lead or an invoice.'}</div></div>`;
+  }
+  const entries = projectOverviewData(matches);
+  const totals = new Map();
+  for (const { finance, position } of entries) {
+    if (!finance) continue;
+    const group = totals.get(finance.currency) || { count: 0, contract: 0, received: 0, workValue: 0, advance: 0, pending: 0 };
+    group.count += 1;
+    group.contract += Math.round(finance.budget * 100);
+    group.received += Math.round(finance.received * 100);
+    group.workValue += Math.round(position.workValue * 100);
+    group.advance += Math.round(position.advance * 100);
+    group.pending += Math.round(position.pending * 100);
+    if (Object.values(group).some((value) => !Number.isSafeInteger(value))) throw new Error('Project totals exceed supported precision.');
+    totals.set(finance.currency, group);
+  }
+  const unavailable = entries.filter((entry) => !entry.finance).length;
+  return `<div class="project-portfolio" id="projectListTable">
+    <div class="report-table-wrap"><table class="project-invoice-table project-portfolio-table">
+      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target</th><th>Actions</th></tr></thead>
+      <tbody>${entries.map(renderProjectRow).join('')}</tbody>
+      <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="3">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
+        [group.contract, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
+    </table></div>
+    ${unavailable ? `<p class="report-notice">${unavailable} ${unavailable === 1 ? 'project has' : 'projects have'} no money figures because the linked invoice is unavailable, restricted or linked to more than one project.</p>` : ''}
+    <p class="field-help">Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received.</p>
+  </div>`;
 }
 
 function renderPackagePreviews(quote, packages = state.settings.packages) {
@@ -6518,7 +6632,28 @@ function renderQuotationQrCodes() {
   `).join('')}</div>` : '';
 }
 
-function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true) {
+// Payments received and the balance due, printed on the current invoice and its PDF.
+function renderInvoicePaperPayments(invoice) {
+  const totals = invoicePaymentTotals(invoice);
+  const currency = invoice.snapshot.companyDetails.currency;
+  const payments = [...invoice.payments].sort((first, second) => String(first.date || '').localeCompare(String(second.date || '')));
+  return `<div class="quote-section-label">Payments received to ${formatDate(localDateString())}</div>
+    <section class="quote-payments" aria-label="Payments received and balance due">
+      <table class="quote-payments-table">
+        <thead><tr><th>Date</th><th>Mode</th><th>Amount received</th></tr></thead>
+        <tbody>${payments.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td>${money(payment.amount, currency)}</td></tr>`).join('')
+          || '<tr><td colspan="3">No payments received yet.</td></tr>'}</tbody>
+      </table>
+      <div class="quote-totals">
+        <div class="quote-total-line"><span>Invoice total</span><strong>${money(totals.invoiceTotal, currency)}</strong></div>
+        <div class="quote-total-line"><span>Total received</span><strong>${money(totals.received, currency)}</strong></div>
+        ${totals.credit ? `<div class="quote-total-line"><span>Excess received</span><strong>${money(totals.credit, currency)}</strong></div>` : ''}
+        <div class="quote-total-line quote-total-grand"><span>Balance due</span><strong>${money(totals.due, currency)}</strong></div>
+      </div>
+    </section>`;
+}
+
+function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, invoice = null) {
   const terms = useCurrentTerms ? currentTermsHtml() : legacyTermsHtml(quote.terms);
   const template = isInvoice ? state.settings.invoiceTemplate : state.settings.quotationTemplate;
   const showField = (field) => !template.hiddenFields.includes(field);
@@ -6572,6 +6707,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true) 
         `).join('')}
       </section>
 
+      ${invoice ? renderInvoicePaperPayments(invoice) : ''}
       <div class="quote-section-label">${isInvoice ? 'Payment terms and conditions' : 'Terms and conditions'}</div>
       ${terms ? `<div class="quote-terms">${terms}</div>` : '<p class="quote-terms-empty">Payment and project terms will be agreed together.</p>'}
 
@@ -6934,7 +7070,7 @@ function renderPackageFinishOptionSettings(entry) {
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
-  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Project milestones'], ['vendors', 'Vendors'], ['expense-categories', 'Expense categories'], ['watermarks', 'PDF watermarks'],
+  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -7624,10 +7760,6 @@ function startInvoiceConversion(quoteId) {
 }
 
 function createInvoiceFromQuote(quoteId) {
-  if (!hasPermission('projects.edit')) {
-    showToast('Your assigned role cannot create the project required for this invoice.', true);
-    return;
-  }
   const quote = state.quotes.find((entry) => entry.id === quoteId);
   if (!quote) {
     showToast('The source quotation could not be found.', true);
@@ -7657,14 +7789,6 @@ function createInvoiceFromQuote(quoteId) {
     return;
   }
   const includeTax = pageContent.querySelector('[data-invoice-tax]')?.checked === true;
-  let estimatedCost;
-  try {
-    estimatedCost = projectCostAmount(Number(pageContent.querySelector('[data-invoice-project-estimate]')?.value), 'Estimated project cost', true);
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : 'Enter a valid estimated project cost.', true);
-    pageContent.querySelector('[data-invoice-project-estimate]')?.focus();
-    return;
-  }
   const taxRate = includeTax ? Number(source.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
   if (includeTax && taxRate <= 0) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
@@ -7729,18 +7853,11 @@ function createInvoiceFromQuote(quoteId) {
     createdAt: now,
     updatedAt: now
   };
-  const project = createInvoiceProject(invoice, state, estimatedCost);
-  if (state.projects.some((entry) => entry.id === project.id) || state.deletedProjectIds.includes(project.id)) {
-    showToast(`Could not create the project for ${invoice.number}: its project ID is already in use.`, true);
-    return;
-  }
-
   const previousInvoiceId = state.currentInvoiceId;
   const previousActivity = state.activityLog;
   const previousQuote = { ...quote };
   state.nextInvoiceSequence += 1;
   state.invoices.unshift(invoice);
-  state.projects.unshift(project);
   state.currentInvoiceId = invoice.id;
   if (!quote.approvals?.length) {
     quote.status = 'saved';
@@ -7752,14 +7869,13 @@ function createInvoiceFromQuote(quoteId) {
   if (!saveState()) {
     state.nextInvoiceSequence -= 1;
     state.invoices = state.invoices.filter((entry) => entry.id !== invoice.id);
-    state.projects = state.projects.filter((entry) => entry.id !== project.id);
     state.currentInvoiceId = previousInvoiceId;
     state.activityLog = previousActivity;
     Object.assign(quote, previousQuote);
     return;
   }
   showView('invoice');
-  showToast(`${invoice.number} and its Planning project were created from quotation ${quote.number}.`);
+  showToast(`${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`);
 }
 
 function readInvoiceDraftItems() {
@@ -9022,14 +9138,6 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     const merged = remoteState ? mergeDriveData(localState, remoteState) : hydrateState(JSON.parse(JSON.stringify(localState)));
     verifyPendingInvoiceChanges(state, merged, remoteState);
     verifyPendingQuoteDeletions(merged);
-    const createdProjects = hasPermissionForSettings(merged.settings, 'projects.edit')
-      && hasPermissionForSettings(merged.settings, 'view.invoiceDetails')
-      ? createMissingInvoiceProjects(merged)
-      : 0;
-    const projectConflicts = hasPermissionForSettings(merged.settings, 'projects.edit')
-      && hasPermissionForSettings(merged.settings, 'view.invoiceDetails')
-      ? findInvoiceProjectIdConflicts(merged)
-      : [];
     const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '' }, null, 2);
     await uploadDriveFile(
       token,
@@ -9049,10 +9157,8 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     }
     driveConnectionError = '';
     showView(currentView);
-    setDriveStatus(projectConflicts.length ? 'Connected: review invoice projects' : 'Saved in Google Drive', projectConflicts.length > 0);
-    showToast(projectConflicts.length
-      ? `Connected to ${storageCopy('Google Drive','the cloud workspace','the demo')}. ${projectConflicts.length} invoice project${projectConflicts.length === 1 ? '' : 's'} need review in Projects.`
-      : `Connected to ${storageCopy('Google Drive','the cloud workspace','the demo')} for ${window.quoteStudioWebEnabled ? driveAccountName : driveAccountEmail}. ${state.quotes.length} quotation${state.quotes.length === 1 ? '' : 's'} and ${state.leads.length} lead${state.leads.length === 1 ? '' : 's'} available.${createdProjects ? ` Created ${createdProjects} P0 bidding project${createdProjects === 1 ? '' : 's'} for existing invoices.` : ''}`, projectConflicts.length > 0);
+    setDriveStatus('Saved in Google Drive');
+    showToast(`Connected to ${storageCopy('Google Drive','the cloud workspace','the demo')} for ${window.quoteStudioWebEnabled ? driveAccountName : driveAccountEmail}. ${state.quotes.length} quotation${state.quotes.length === 1 ? '' : 's'} and ${state.leads.length} lead${state.leads.length === 1 ? '' : 's'} available.`);
   } catch (error) {
     const detail = error instanceof Error
       ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
@@ -9515,7 +9621,7 @@ function removeProjectTask(button) {
   const list = document.getElementById('projectTaskList');
   row?.remove();
   if (list && !list.querySelector('[data-project-task-row]')) {
-    list.innerHTML = '<p class="field-help">No tasks yet. Add a task or milestone to get started.</p>';
+    list.innerHTML = '<p class="field-help">No tasks yet. Add a task to get started.</p>';
   }
 }
 
@@ -9610,38 +9716,19 @@ function saveProjectFromForm() {
       return;
     }
   }
-  let estimatedCost;
-  let delivery;
+  let progress;
   try {
-    estimatedCost = projectCostAmount(Number(values.get('estimatedCost')), 'Estimated project cost', true);
-    const baseline = existing?.delivery || newProjectDelivery(state.settings, estimatedCost);
-    const milestones = Array.from(form.querySelectorAll('[data-project-milestone]')).map((row, index) => ({
-      ...baseline.milestones[index],
-      workWeight: Number(row.querySelector('[name="workWeight"]').value),
-      completion: Number(row.querySelector('[name="completion"]').value),
-      criterionMet: row.querySelector('[name="criterionMet"]').checked
-    }));
-    const costs = Array.from(form.querySelectorAll('[data-project-cost-row]')).map((row) => ({
-      id: row.dataset.costId || makeId('project-cost'),
-      date: parseDisplayDate(row.querySelector('[name="costDate"]').value) || '',
-      description: row.querySelector('[name="costDescription"]').value.trim(),
-      amount: Number(row.querySelector('[name="costAmount"]').value)
-    }));
-    delivery = normalizeProjectDelivery({
-      phase: String(values.get('deliveryPhase') || 'P0'),
-      milestones,
-      costs,
-      deletedCostIds: [...new Set([...baseline.deletedCostIds,
-        ...baseline.costs.filter((entry) => !costs.some((cost) => cost.id === entry.id)).map((entry) => entry.id)])],
-      remainingCost: values.get('remainingCost') === '' && !existing?.delivery ? estimatedCost : Number(values.get('remainingCost'))
-    });
-    const gate = projectDeliveryGate(delivery);
-    if (gate) throw new Error(gate);
+    // A changed milestone or work % that was not recorded with the button is recorded on save.
+    const update = readProjectProgressUpdate(form, true);
+    const history = update ? [...projectDraftProgress, update.entry] : projectDraftProgress;
+    const saved = existing?.progress || { history: [], deletedIds: [] };
+    progress = normalizeProjectProgress({ history, deletedIds: [...saved.deletedIds,
+      ...saved.history.filter((entry) => !history.some((item) => item.id === entry.id)).map((entry) => entry.id)] });
   } catch (error) {
-    showToast(error instanceof Error ? error.message : 'Project delivery could not be validated.', true);
+    showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
     return;
   }
-  const status = values.get('onHold') ? 'on_hold' : projectOverallStage(delivery.phase);
+  const status = values.get('onHold') ? 'on_hold' : projectStatusFor({ progress });
   const salespersonValue = String(values.get('salesperson') || '');
   const salesperson = !salespersonValue
     || state.settings.salesExecutives.includes(salespersonValue)
@@ -9674,8 +9761,7 @@ function saveProjectFromForm() {
     startDate,
     targetDate,
     budget: sourceInvoiceId ? existing?.budget || 0 : Math.round(Math.max(0, Number(values.get('budget')) || 0) * 100) / 100,
-    estimatedCost,
-    delivery,
+    progress,
     amountPaid: sourceInvoiceId ? existing?.amountPaid || 0 : projectPaymentTotals({ payments: projectDraftPayments }).received,
     payments: sourceInvoiceId ? existing?.payments || [] : projectDraftPayments.map((payment) => ({ ...payment })),
     notes: String(values.get('notes') || '').trim(),
@@ -9698,6 +9784,7 @@ function saveProjectFromForm() {
   projectDraftInvoiceId = '';
   projectDraftTasks = [];
   projectDraftPayments = [];
+  projectDraftProgress = [];
   showView('projects');
   showToast(existing ? `${project.name} was updated.` : `${project.name} was added to projects.`);
 }
@@ -9705,20 +9792,15 @@ function saveProjectFromForm() {
 function removeProject(projectId) {
   const project = state.projects.find((entry) => entry.id === projectId);
   if (!project || !window.confirm(`Remove project ${project.name} for ${project.clientName}? This cannot be undone.`)) return;
-  const automaticProjectId = project.sourceInvoiceId ? invoiceProjectId(project.sourceInvoiceId) : '';
-  const automaticIdInUse = state.projects.some((entry) => entry.id === automaticProjectId && entry.id !== projectId);
   state.projects = state.projects.filter((entry) => entry.id !== projectId);
-  state.deletedProjectIds = [...new Set([
-    ...(state.deletedProjectIds || []),
-    projectId,
-    ...(automaticProjectId && !automaticIdInUse ? [automaticProjectId] : [])
-  ])];
+  state.deletedProjectIds = [...new Set([...(state.deletedProjectIds || []), projectId])];
   if (editingProjectId === projectId) {
     editingProjectId = '';
     projectDraftLeadId = '';
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
+    projectDraftProgress = [];
   }
   saveState();
   showView('projects');
@@ -9819,13 +9901,13 @@ function handleAction(button) {
   }
 
   if (action === 'bookkeeping-tab') {
-    if (!['accounts', 'collections', 'expenses', 'vendors', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
+    if (!['accounts', 'collections', 'entries', 'vendors', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
     bookkeepingTab = button.dataset.bookTab;
     return showView('bookkeeping', { syncDrive: false });
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
   if (action === 'business-report-tab') {
-    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'vendors', 'spending', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
+    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
       return showToast('This report is unavailable.', true);
     }
     businessReportTab = button.dataset.reportTab;
@@ -10020,6 +10102,7 @@ function handleAction(button) {
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
+    projectDraftProgress = [];
     return showView('projects');
   }
   if (action === 'create-project-from-lead') {
@@ -10030,6 +10113,7 @@ function handleAction(button) {
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
+    projectDraftProgress = [];
     return showView('projects');
   }
   if (action === 'create-project-from-invoice') {
@@ -10044,6 +10128,7 @@ function handleAction(button) {
     projectDraftInvoiceId = invoice.id;
     projectDraftTasks = [];
     projectDraftPayments = [];
+    projectDraftProgress = [];
     return showView('projects');
   }
   if (action === 'view-invoice-project') {
@@ -10056,8 +10141,7 @@ function handleAction(button) {
   }
   if (action === 'project-phase-filter') {
     const phase = button.dataset.phase;
-    const validPhases = ['P0', 'P1', 'P2', 'P3', 'P4', ...PROJECT_STAGES.map(([id]) => id)];
-    if (!validPhases.includes(phase)) return showToast('This project phase is unavailable.', true);
+    if (phase !== 'on_hold' && !projectMilestoneLabels().some((entry) => entry.id === phase)) return showToast('This project milestone is unavailable.', true);
     projectStatusFilter = projectStatusFilter === phase ? '' : phase;
     const filter = document.getElementById('projectStageFilter');
     if (filter) filter.value = projectStatusFilter;
@@ -10071,6 +10155,7 @@ function handleAction(button) {
     projectDraftInvoiceId = project.sourceInvoiceId || '';
     projectDraftTasks = project.tasks.map((task) => ({ ...task }));
     projectDraftPayments = project.payments.map((payment) => ({ ...payment }));
+    projectDraftProgress = project.progress.history.map((entry) => ({ ...entry }));
     return showView('projects');
   }
   if (action === 'cancel-project-edit') {
@@ -10079,6 +10164,7 @@ function handleAction(button) {
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftPayments = [];
+    projectDraftProgress = [];
     return showView('projects');
   }
   if (action === 'add-project-task') return addProjectTask();
@@ -10086,16 +10172,19 @@ function handleAction(button) {
   if (action === 'add-project-payment') return addProjectPayment();
   if (action === 'remove-project-payment') return removeProjectPayment(button);
   if (action === 'delete-project') return removeProject(button.dataset.projectId);
-  if (action === 'add-project-cost') {
-    const list = document.getElementById('projectCostList');
-    if (!list) return showToast('Open the project editor before adding costs.', true);
-    list.insertAdjacentHTML('beforeend', renderProjectCostRow());
+  if (action === 'add-project-progress') return addProjectProgress();
+  if (action === 'remove-project-progress') return removeProjectProgress(button);
+  if (action === 'add-project-milestone') {
+    const list = document.getElementById('projectMilestoneList');
+    if (!list) return showToast('Open Settings > Projects before adding milestones.', true);
+    if (list.querySelectorAll('[data-milestone-setting]').length >= 12) return showToast('A project can have at most 12 milestones.', true);
+    list.insertAdjacentHTML('beforeend', renderProjectMilestoneRow());
+    list.lastElementChild?.querySelector('[name="name"]')?.focus();
     return;
   }
-  if (action === 'remove-project-cost') {
-    const row = button.closest('[data-project-cost-row]');
-    if (!row) return showToast('This project cost could not be found.', true);
-    if (row.dataset.costId && !window.confirm('Remove this recorded project cost? Save the project to apply this correction.')) return;
+  if (action === 'remove-project-milestone') {
+    const row = button.closest('[data-milestone-setting]');
+    if (!row) return showToast('This milestone could not be found.', true);
     row.remove();
     return;
   }
@@ -10303,14 +10392,19 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
-  if (target instanceof HTMLSelectElement && target.name === 'expenseType') {
-    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change expenses.', true);
-    const category = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === target.value && entry.active);
-    if (!category) return showToast('This expense category is unavailable. Review Settings.', true);
-    for (const fields of target.closest('form').querySelectorAll('[data-expense-fields]')) {
-      fields.hidden = fields.dataset.expenseFields !== category.type;
+  if (target instanceof HTMLSelectElement && target.name === 'entryKind') {
+    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change bookkeeping entries.', true);
+    const type = target.value.split('-')[0];
+    for (const fields of target.closest('form').querySelectorAll('[data-entry-fields]')) {
+      fields.hidden = fields.dataset.entryFields !== type;
       for (const input of fields.querySelectorAll('input, select')) input.disabled = fields.hidden;
     }
+    return;
+  }
+  if (target instanceof HTMLSelectElement && target.name === 'progressMilestone') {
+    const percent = target.form?.elements.namedItem('progressPercent');
+    const usual = target.selectedOptions[0]?.dataset.workPercent;
+    if (percent && usual !== undefined) percent.value = usual;
     return;
   }
   const periodForm = target.closest('[data-period-form]');

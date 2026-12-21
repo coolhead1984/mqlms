@@ -45,9 +45,11 @@ function makeDemoData() {
     base.settings.companyAddress = 'Sample business address';
     base.settings.defaultTax = 18;
     base.settings.expenseCategories.push(...[
-      ['sample-contractor', 'Sample contractor', 'vendor-expense'],
-      ['sample-rent', 'Sample office rent', 'office-expense'],
-      ['sample-payroll', 'Sample payroll', 'salary']
+      ['sample-contractor', 'Sample contractor', 'expense'],
+      ['sample-rent', 'Sample office rent', 'expense'],
+      ['sample-payroll', 'Sample payroll', 'expense'],
+      ['sample-consulting', 'Sample consultation fees', 'income'],
+      ['sample-loan', 'Sample bank loan', 'liability']
     ].map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: new Date().toISOString() })));
     base.settings.quotationTemplate.customFields = [{ label: 'Design reference', value: 'SAMPLE-001' }];
     base.settings.invoiceTemplate.customFields = [{ label: 'Payment reference', value: 'SAMPLE-INV' }];
@@ -136,27 +138,15 @@ function makeDemoData() {
     invoice.currentVersionId = invoice.versions[0].id;
     invoice.updatedAt = invoice.versions[0].recordedAt;
     sample.projects.forEach((project, index) => {
-      project.delivery = makeSampleProjectDelivery(sample.settings, project.estimatedCost, index);
-      project.status = projectOverallStage(project.delivery.phase);
+      const completed = projectWorkPercentAt(project, localDateString()) >= 100;
       project.salesperson = 'Sample Salesperson';
       project.address = sample.customers.find((customer) => customer.name === project.clientName).address;
-      project.targetDate = later(project.delivery.phase === 'completed' ? 0 : index === 2 ? -3 : 14 + index);
+      project.targetDate = later(completed ? 0 : index === 2 ? -3 : 14 + index);
       project.tasks[0].dueDate = later(index);
-      if (project.delivery.phase === 'completed') project.tasks[0].done = true;
+      if (completed) project.tasks[0].done = true;
       project.tasks[0].remarks = 'Fictional site visit and measurements.';
       project.tasks.push({ id: makeId('sample-task'), title: 'Sample design approval',
-        dueDate: later(7 + index), done: project.delivery.phase === 'completed', remarks: 'Review the sample design with the customer.' });
-      if (index < 5) {
-        const linkedInvoice = sample.invoices.find((entry) =>
-          entry.projectName === project.name && entry.clientName === project.clientName);
-        if (!linkedInvoice) throw new Error('A sample project could not be matched to its invoice.');
-        project.sourceInvoiceId = linkedInvoice.id;
-        project.estimatedCost = Math.round(invoicePaymentTotals(linkedInvoice).invoiceTotal * 0.65);
-        project.delivery = makeSampleProjectDelivery(sample.settings, project.estimatedCost, index);
-        project.status = projectOverallStage(project.delivery.phase);
-        project.payments = [];
-        project.amountPaid = 0;
-      }
+        dueDate: later(7 + index), done: completed, remarks: 'Review the sample design with the customer.' });
     });
     sample.leads.forEach((lead, index) => {
       lead.salesperson = 'Sample Salesperson';

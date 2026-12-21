@@ -46,12 +46,12 @@ test('a project with remaining tasks is not reported as 100% complete', () => {
   assert.match(html, /style="width:99\.5%"/);
 });
 
-test('the project graphs update with search and stage filters', () => {
+test('the project graphs update with search and milestone filters', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     state.projects = [
-      { name: 'Oak', status: 'planning', tasks: [{ done: true }], updatedAt: '2026-01-02' },
-      { name: 'Pine', status: 'completed', tasks: [{ done: false }], updatedAt: '2026-01-01' }
+      { name: 'Oak', status: 'planning', budget: 0, payments: [], tasks: [{ done: true }], updatedAt: '2026-01-02' },
+      { name: 'Pine', status: 'on_hold', budget: 0, payments: [], tasks: [{ done: false }], updatedAt: '2026-01-01' }
     ];
     const list = { replaceWith() {} };
     const progress = { innerHTML: '' };
@@ -63,7 +63,7 @@ test('the project graphs update with search and stage filters', () => {
     refreshProjectList();
     const search = progress.innerHTML;
     projectSearch = '';
-    projectStatusFilter = 'completed';
+    projectStatusFilter = 'on_hold';
     refreshProjectList();
     return JSON.stringify({ search, stage: progress.innerHTML, count: count.textContent });
   })()`, context));
@@ -75,63 +75,71 @@ test('the project graphs update with search and stage filters', () => {
   assert.equal(result.count, '1 project');
 });
 
-test('replacement samples and isolated demo contain configured projects covering only the new delivery phases', () => {
+test('replacement samples and the isolated demo cover every milestone with invoice-linked and independent projects', () => {
   const context = appContext();
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
   for (const source of ['makeSampleHistory(makeDefaultState())', 'makeDemoData()']) {
     const result = JSON.parse(vm.runInContext(`(() => {
       state = ${source};
       hasPermission = () => true;
+      const labels = projectMilestoneLabels();
       return JSON.stringify({
-        phases: [...new Set(state.projects.map((project) => project.delivery.phase))].sort(),
-        configured: state.projects.every((project) => project.estimatedCost > 0 && project.delivery.milestones.length === 4),
-        safe: state.projects.every((project) => !projectDeliveryGate(project.delivery)),
-        costs: state.projects.some((project) => project.delivery.costs.length),
+        milestones: [...new Set(state.projects.map((project) => projectProgressState(project, labels).label))].sort(),
+        statuses: [...new Set(state.projects.map((project) => project.status))].sort(),
+        linked: state.projects.filter((project) => project.sourceInvoiceId
+          && state.invoices.some((invoice) => invoice.id === project.sourceInvoiceId && !project.payments.length)).length,
+        independent: state.projects.filter((project) => !project.sourceInvoiceId && project.budget > 0).length,
+        dated: state.projects.every((project) => project.progress.history.every((entry) => entry.date <= localDateString())),
         html: renderProjects()
       });
     })()`, context));
-    assert.deepEqual(result.phases, ['P0', 'P1', 'P2', 'P3', 'P4', 'completed']);
-    assert.equal(result.configured, true);
-    assert.equal(result.safe, true);
-    assert.equal(result.costs, true);
-    assert.doesNotMatch(result.html, /<option value="(?:planning|design|materials|production|installation)"/);
-    assert.match(result.html, /project-command-card/);
-    assert.match(result.html, /Manager&#39;s attention queue|Manager's attention queue/);
+    assert.deepEqual(result.milestones, ['P0 - Bidding', 'P1 - 3D design', 'P2 - Material procurement',
+      'P3 - Final hardware installation', 'P4 - Work completion']);
+    assert.deepEqual(result.statuses, ['active', 'completed', 'planning']);
+    assert.equal(result.linked, 7);
+    assert.equal(result.independent, 3);
+    assert.equal(result.dated, true);
+    assert.match(result.html, /project-portfolio-table/);
+    assert.match(result.html, /<th>Advance held<\/th><th>Payment pending<\/th>/);
+    assert.doesNotMatch(result.html, /Estimated project cost|Funding shortfall|NaN|Infinity|undefined/);
   }
 });
 
-test('project overview separates currencies and sums funding shortfalls without offsetting other surpluses', () => {
+test('an advance is a liability until work is recorded, and every project is totalled in one table per currency', () => {
   const context = appContext();
-  const html = vm.runInContext(`(() => {
+  const result = JSON.parse(vm.runInContext(`(() => {
     state = makeDefaultState();
     hasPermission = () => true;
-    const project = (id,budget,received,cost,remaining) => {
-      const delivery = newProjectDelivery(state.settings, 800);
-      delivery.phase='P1';
-      delivery.milestones[0].completion=80;
-      delivery.costs=[{id:'cost-'+id,date:localDateString(),description:'Materials',amount:cost}];
-      delivery.remainingCost=remaining;
-      return {id,name:'Project '+id,clientName:'Client',phone:'1234567890',status:'design',
-        targetDate:'2020-01-01',tasks:[],budget,estimatedCost:800,delivery,payments:[{amount:received}]};
-    };
-    state.projects=[project('gap',1000,500,200,700),project('surplus',1000,1000,200,700)];
-    const snapshot=JSON.stringify(state);
-    const html=renderProjectOverview(state.projects);
-    if(snapshot!==JSON.stringify(state)) throw new Error('Rendering changed project data');
-    return html;
-  })()`, context);
-  assert.match(html, /Total project funding shortfalls<\/span><strong>₹400\.00/);
-  assert.match(html, /Target date overdue/);
-  assert.match(html, /Receipts ₹1,500\.00; actual costs ₹400\.00; remaining forecast ₹1,400\.00/);
-  assert.doesNotMatch(html, /NaN|Infinity/);
-  vm.runInContext(`
-    state.projects[1].sourceInvoiceId='usd-invoice';
-    state.invoices=[{id:'usd-invoice',snapshot:{items:[],presentationPackageId:'silver',companyDetails:{currency:'USD'}},payments:[]}];
-  `, context);
-  assert.match(vm.runInContext('renderProjectOverview(state.projects)', context), /USD - 1 projects/);
+    const project = (id, percent) => ({ id, name: 'Project ' + id, clientName: 'Client', phone: '1234567890', status: 'active',
+      targetDate: '2020-01-01', tasks: [], budget: 100000, payments: [{ amount: 20000 }], updatedAt: '2026-01-01',
+      progress: { deletedIds: [], history: percent === null ? [] : [{ id: 'update-' + id, date: '2026-01-05', at: '',
+        milestoneId: 'P1', milestoneLabel: 'P1 - 3D design', workPercent: percent, note: '' }] } });
+    state.projects = [project('advance', null), project('tenth', 10), project('half', 50)];
+    const snapshot = JSON.stringify(state);
+    const html = renderProjectOverview(state.projects) + renderProjectList(state.projects);
+    if (snapshot !== JSON.stringify(state)) throw new Error('Rendering changed project data');
+    const positions = state.projects.map((entry) => projectPosition(entry, projectFinancials(entry)));
+    state.projects[1].sourceInvoiceId = 'usd-invoice';
+    state.invoices = [{ id: 'usd-invoice', number: 'INV-USD', snapshot: { items: [], presentationPackageId: 'silver', companyDetails: { currency: 'USD' } }, payments: [] }];
+    return JSON.stringify({ html, positions, totals: [300000, 60000, 60000, 30000, 240000].map((value) => money(value)),
+      currencies: renderProjectList(state.projects) });
+  })()`, context));
+  assert.deepEqual(result.positions, [
+    { workPercent: 0, workValue: 0, advance: 20000, pending: 80000 },
+    { workPercent: 10, workValue: 10000, advance: 10000, pending: 80000 },
+    { workPercent: 50, workValue: 50000, advance: 0, pending: 80000 }
+  ]);
+  const totals = result.html.match(/<tfoot>[\s\S]*<\/tfoot>/)[0];
+  assert.match(totals, /Total INR \/ 3 projects/);
+  for (const amount of result.totals) assert.ok(totals.includes(`>${amount}<`), `${amount} is missing from the totals row`);
+  assert.match(result.html, /Overdue/);
+  assert.match(result.html, /50% of work completed/);
+  assert.doesNotMatch(result.html, /NaN|Infinity/);
+  assert.match(result.currencies, /Total USD \/ 1 project</);
+  assert.match(result.currencies, /Total INR \/ 2 projects</);
 });
 
-test('project overview and delivery cards refresh together when a phase is selected or cleared', () => {
+test('project overview and the project table refresh together when a milestone is selected or cleared', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     state=makeSampleHistory(makeDefaultState());
@@ -145,48 +153,151 @@ test('project overview and delivery cards refresh together when a phase is selec
     handleAction({dataset:{action:'project-phase-filter',phase:'P1'}});
     const selected={overview:overview.innerHTML,count:count.textContent,filter:filter.value};
     handleAction({dataset:{action:'project-phase-filter',phase:'P1'}});
-    return JSON.stringify({selected,clearedCount:count.textContent,clearedFilter:filter.value});
+    const cleared={count:count.textContent,filter:filter.value};
+    handleAction({dataset:{action:'project-phase-filter',phase:'missing'}});
+    return JSON.stringify({selected,cleared,rejected:filter.value});
   })()`, context));
   assert.equal(result.selected.count, '2 projects');
   assert.equal(result.selected.filter, 'P1');
   assert.match(result.selected.overview, /2 shown \/ 10 total/);
-  assert.equal(result.clearedCount, '10 projects');
-  assert.equal(result.clearedFilter, '');
+  assert.equal(result.cleared.count, '10 projects');
+  assert.equal(result.cleared.filter, '');
+  assert.equal(result.rejected, '');
 });
 
-test('unavailable financials remain excluded while known milestone work is visible on delivery cards', () => {
+test('unavailable invoice financials are left out of the totals while recorded work stays visible', () => {
   const context = appContext();
   const html = vm.runInContext(`(() => {
     state=makeSampleHistory(makeDefaultState());
-    const project=state.projects.find((entry)=>entry.delivery.phase==='P2');
+    const project=state.projects.find((entry)=>projectProgressState(entry).index===2);
     project.sourceInvoiceId='unavailable';
     hasPermission=()=>true;
     return renderProjectOverview([project])+renderProjectList([project]);
   })()`, context);
-  assert.match(html, /1 projects excluded from financial charts/);
-  assert.match(html, /weighted work complete/);
-  assert.match(html, /Linked invoice financials unavailable/);
-  assert.doesNotMatch(html, /Payment PDF|NaN|Infinity/);
+  assert.match(html, /1 project has no money figures/);
+  assert.match(html, /40% of work completed/);
+  assert.match(html, /linked invoice is unavailable/);
+  assert.doesNotMatch(html, /Payment PDF|<tfoot><tr>|NaN|Infinity/);
 });
 
-test('phase filters keep held projects and legacy stages in their own pipeline lanes', () => {
+test('milestone filters keep projects on hold in their own lane', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     state=makeSampleHistory(makeDefaultState());
     hasPermission=()=>true;
-    const [active,held]=state.projects.filter((project)=>project.delivery.phase==='P1');
+    const [active,held]=state.projects.filter((project)=>projectProgressState(project).index===1);
     active.id='active';
     held.id='held';
     held.status='on_hold';
-    state.projects=[active,held,{...active,id:'legacy',delivery:null}];
+    state.projects=[active,held];
     const html=renderProjectOverview(state.projects);
-    const filtered=Object.fromEntries(['P1','design','on_hold'].map((phase)=>{
+    const filtered=Object.fromEntries(['P1','on_hold','P2'].map((phase)=>{
       projectStatusFilter=phase;
       return [phase,filterProjects().map((project)=>project.id)];
     }));
     return JSON.stringify({html,filtered});
   })()`, context));
-  assert.deepEqual(result.filtered, { P1: ['active'], design: ['legacy'], on_hold: ['held'] });
+  assert.deepEqual(result.filtered, { P1: ['active'], on_hold: ['held'], P2: [] });
   assert.match(result.html, /data-phase="P1"[^>]*><span>P1<\/span><strong>1<\/strong>/);
-  assert.match(result.html, /Legacy Design/);
+  assert.match(result.html, /data-phase="on_hold"[^>]*><span>On hold<\/span><strong>1<\/strong>/);
+});
+
+test('earlier weighted milestone records become one carried-over progress update', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const base = makeDefaultState();
+    const earlier = [['P1','3D design',10],['P2','Material procurement',20],['P3','Final hardware installation',30],['P4','Work completion',40]];
+    base.settings.projectMilestones = earlier.map(([id,name,workWeight]) => ({ id, name, criterion: 'Confirmed', paymentPercent: 25, workWeight }));
+    const delivery = (phase, completion) => ({ phase, costs: [{ id: 'cost', date: '2026-01-01', description: 'Material', amount: 100 }],
+      deletedCostIds: [], remainingCost: 50,
+      milestones: earlier.map(([id,name,workWeight], index) => ({ id, name, workWeight, completion: completion[index], criterionMet: false })) });
+    base.projects = [
+      { id: 'weighted', status: 'materials', updatedAt: '2026-02-03T10:00:00.000Z', estimatedCost: 500, delivery: delivery('P2', [100, 50, 0, 0]) },
+      { id: 'finished', status: 'completed', updatedAt: '2026-02-04T10:00:00.000Z', delivery: delivery('completed', [100, 100, 100, 100]) },
+      { id: 'old-finished', status: 'completed', updatedAt: '2026-02-05T10:00:00.000Z' },
+      { id: 'bidding', status: 'planning', updatedAt: '2026-02-06T10:00:00.000Z', delivery: delivery('P0', [0, 0, 0, 0]) },
+      { id: 'held', status: 'on_hold', updatedAt: '2026-02-07T10:00:00.000Z' }
+    ];
+    const hydrated = hydrateState(base);
+    const again = hydrateState(JSON.parse(JSON.stringify(hydrated)));
+    const find = (id) => hydrated.projects.find((project) => project.id === id);
+    return JSON.stringify({
+      milestones: hydrated.settings.projectMilestones,
+      weighted: find('weighted'),
+      summary: ['weighted', 'finished', 'old-finished', 'bidding', 'held'].map((id) => [id, find(id).status,
+        find(id).progress.history.map((entry) => [entry.milestoneId, entry.workPercent])]),
+      stable: JSON.stringify(again.projects) === JSON.stringify(hydrated.projects)
+    });
+  })()`, context));
+  assert.deepEqual(result.milestones, [
+    { id: 'P0', name: 'Bidding', workPercent: 0 }, { id: 'P1', name: '3D design', workPercent: 10 },
+    { id: 'P2', name: 'Material procurement', workPercent: 30 }, { id: 'P3', name: 'Final hardware installation', workPercent: 60 },
+    { id: 'P4', name: 'Work completion', workPercent: 100 }
+  ]);
+  assert.deepEqual(result.summary, [
+    ['weighted', 'active', [['P2', 20]]], ['finished', 'completed', [['P4', 100]]], ['old-finished', 'completed', [['P4', 100]]],
+    ['bidding', 'planning', []], ['held', 'on_hold', []]
+  ]);
+  assert.equal(result.weighted.progress.history[0].date, '2026-02-03');
+  assert.equal(result.weighted.progress.history[0].milestoneLabel, 'P2 - Material procurement');
+  assert.equal('delivery' in result.weighted || 'estimatedCost' in result.weighted, false);
+  assert.equal(result.stable, true);
+});
+
+test('a progress update needs a known milestone, a valid percentage and a date that is not earlier than the latest update', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    projectDraftProgress = [];
+    const today = localDateString();
+    const read = (values) => {
+      const fields = { progressMilestone: 'P1', progressPercent: '10', progressDate: dateInputValue(today), progressNote: ' Design frozen ', ...values };
+      try {
+        return readProjectProgressUpdate({ elements: { namedItem: (name) => ({ value: fields[name] }) } });
+      } catch (error) {
+        return error.message;
+      }
+    };
+    const valid = read({});
+    const errors = [read({ progressPercent: '101' }), read({ progressPercent: '' }), read({ progressMilestone: 'missing' }),
+      read({ progressDate: '01/01/2999' })];
+    projectDraftProgress = [valid.entry];
+    const unchanged = read({});
+    const skippedOnSave = readProjectProgressUpdate({ elements: { namedItem: (name) => ({ value: { progressMilestone: 'P1', progressPercent: '10', progressDate: '' }[name] }) } }, true);
+    const moved = read({ progressMilestone: 'P2', progressPercent: '40' });
+    const earlier = read({ progressDate: '01/01/2020' });
+    return JSON.stringify({ valid, errors, unchanged: unchanged.changed, skippedOnSave, moved: [moved.changed, moved.entry.milestoneLabel], earlier, today });
+  })()`, context));
+  assert.equal(result.valid.changed, true);
+  assert.deepEqual([result.valid.entry.milestoneId, result.valid.entry.milestoneLabel, result.valid.entry.workPercent, result.valid.entry.date, result.valid.entry.note],
+    ['P1', 'P1 - 3D design', 10, result.today, 'Design frozen']);
+  assert.match(result.errors[0], /percentage from 0 to 100/);
+  assert.match(result.errors[1], /percentage from 0 to 100/);
+  assert.match(result.errors[2], /Choose the milestone/);
+  assert.match(result.errors[3], /cannot be in the future/);
+  assert.equal(result.unchanged, false);
+  assert.equal(result.skippedOnSave, null);
+  assert.deepEqual(result.moved, [true, 'P2 - Material procurement']);
+  assert.match(result.earlier, /latest update is dated/);
+});
+
+test('merging two copies of a project keeps updates from both and removals from either', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const update = (id, date, workPercent) => ({ id, date, at: '', milestoneId: 'P1', milestoneLabel: 'P1 - 3D design', workPercent, note: '' });
+    const first = makeDefaultState();
+    const second = makeDefaultState();
+    const project = (history, deletedIds, updatedAt) => ({ id: 'project', name: 'Work', clientName: 'Client', updatedAt,
+      progress: { history, deletedIds } });
+    first.projects = [project([update('a', '2026-01-01', 10), update('b', '2026-01-02', 20)], [], '2026-01-02T00:00:00.000Z')];
+    second.projects = [project([update('a', '2026-01-01', 10), update('c', '2026-01-03', 30)], ['b'], '2026-01-03T00:00:00.000Z')];
+    const merged = mergeDriveData(hydrateState(first), hydrateState(second)).projects[0];
+    const reverse = mergeDriveData(hydrateState(second), hydrateState(first)).projects[0];
+    return JSON.stringify({ ids: merged.progress.history.map((entry) => entry.id), deleted: merged.progress.deletedIds,
+      same: JSON.stringify(merged.progress) === JSON.stringify(reverse.progress), status: merged.status });
+  })()`, context));
+  assert.deepEqual(result.ids, ['a', 'c']);
+  assert.deepEqual(result.deleted, ['b']);
+  assert.equal(result.same, true);
+  assert.equal(result.status, 'active');
 });

@@ -2293,6 +2293,44 @@ textarea.form-control {
   background: #faf8f4;
 }
 
+.quote-payments {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.quote-payments .quote-totals,
+.quote-payments-table tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.quote-payments-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.quote-payments-table th,
+.quote-payments-table td {
+  padding: 5px;
+  border: 1px solid #e7e4de;
+  color: #3c382f;
+  font-size: 8px;
+  text-align: left;
+}
+
+.quote-payments-table th {
+  background: #f3f2ef;
+  font-size: 7px;
+  font-weight: 700;
+}
+
+.quote-payments-table th:last-child,
+.quote-payments-table td:last-child {
+  text-align: right;
+}
+
 .quote-totals-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2992,7 +3030,7 @@ textarea.form-control {
 
 .project-kpis {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -3026,10 +3064,7 @@ textarea.form-control {
 .project-tone-amber { border-top-color: var(--project-warm); }
 .project-tone-neutral { border-top-color: #8993a0; }
 
-.project-phase-board,
-.project-finance-board,
-.project-attention-board,
-.project-command-card {
+.project-phase-board {
   min-width: 0;
   padding: 16px;
   border: 1px solid var(--line);
@@ -3052,8 +3087,7 @@ textarea.form-control {
 }
 
 .project-board-heading p,
-.project-board-heading > span,
-.project-insight-note {
+.project-board-heading > span {
   margin: 5px 0 0;
   color: var(--ink-soft);
   font-size: 11px;
@@ -3085,124 +3119,46 @@ textarea.form-control {
 .project-phase-lane[aria-pressed="true"] { border-color: var(--project-blue); background: #eaf1f8; }
 .project-phase-lane:hover { background: #edf3f8; }
 
-.project-insight-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: 12px;
-  margin: 14px 0 20px;
-}
-
-.project-finance-board { background: linear-gradient(135deg, #f7fafc, #fff 60%); }
-.project-cash-top { display: flex; align-items: center; gap: 20px; }
-
-.project-collection-ring,
-.project-work-ring {
-  position: relative;
-  display: grid;
-  flex: 0 0 auto;
-  place-content: center;
-  width: 104px;
-  height: 104px;
-  border-radius: 50%;
-  background: conic-gradient(var(--project-teal) 0 var(--collection), #e5ebee var(--collection) 100%);
-  text-align: center;
-}
-
-.project-collection-ring::before,
-.project-work-ring::before {
-  position: absolute;
-  inset: 8px;
-  border-radius: 50%;
-  background: #fff;
-  content: "";
-}
-
-.project-collection-ring strong,
-.project-collection-ring span,
-.project-work-ring strong,
-.project-work-ring span { position: relative; }
-.project-collection-ring strong { font-size: 23px; }
-.project-collection-ring span,
-.project-work-ring span { color: var(--ink-soft); font-size: 10px; }
-.project-cash-values { display: grid; flex: 1; gap: 8px; margin: 0; }
-.project-cash-values > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px; }
-.project-cash-values dt { color: var(--ink-soft); font-size: 11px; }
-.project-cash-values dd { margin: 0; font-size: 12px; font-weight: 700; }
-.project-runway-bars { display: grid; gap: 9px; margin-top: 15px; }
-.project-runway-bars > div { display: grid; grid-template-columns: 85px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11px; }
-.project-runway-track { display: flex; overflow: hidden; height: 12px; border-radius: 5px; background: #e8edf1; }
-.project-runway-track i { display: block; height: 100%; }
-.project-bar-received { background: var(--project-teal); }
-.project-bar-actual { background: var(--project-blue); }
-.project-bar-remaining { background: repeating-linear-gradient(135deg, #e6b56e 0 4px, #f7d6a7 4px 8px); }
-.project-chart-key { display: flex; flex-wrap: wrap; gap: 14px; color: var(--ink-soft); font-size: 10px; }
-.project-chart-key span::before { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; background: var(--project-blue); content: ""; }
-.project-chart-key span:last-child::before { background: #e6b56e; }
-
-.project-funding-callout,
-.project-card-funding {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #fff0e9;
-  color: #953d2f;
-  font-size: 11px;
-}
-
-.project-funding-callout strong { font-size: 18px; }
-.project-attention-board ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.project-attention-board li { display: grid; gap: 4px; padding-bottom: 9px; border-bottom: 1px solid var(--line); }
-.project-attention-board li span { color: #974537; font-size: 11px; line-height: 1.5; }
-.project-attention-board li button { justify-self: start; padding-left: 0; }
-.project-clear-state { padding: 18px; border-radius: 9px; background: #ecf6f0; color: #315b43; font-size: 12px; }
-
-.project-command-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr));
-  align-items: start;
-  gap: 12px;
-}
-
-.project-command-card { overflow-wrap: anywhere; border-top: 3px solid var(--project-teal); }
-.project-card-overdue { border-top-color: var(--red); }
-.project-command-card > header { display: flex; justify-content: space-between; gap: 12px; }
-.project-command-card h3 { margin: 0; font-size: 16px; }
-.project-command-card header p { margin: 5px 0 8px; color: var(--ink-soft); font-size: 11px; }
-.project-work-ring { width: 64px; height: 64px; background: conic-gradient(var(--project-blue) 0 var(--work), #e5ebee var(--work) 100%); }
-.project-work-ring::before { inset: 5px; }
-.project-work-ring strong { font-size: 15px; }
 .project-phase-badge,
 .project-risk-badge { display: inline-block; padding: 4px 7px; border-radius: 5px; background: #edf3f9; color: #2c5277; font-size: 10px; line-height: 1.4; }
 .project-risk-badge { background: #fff1e7; color: #90431f; }
-.project-milestone-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
-.project-milestone-strip span { display: flex; justify-content: space-between; gap: 3px; margin-bottom: 5px; color: var(--ink-soft); font-size: 10px; }
 .project-milestone-track { overflow: hidden; height: 7px; border-radius: 4px; background: #e6ecf0; }
 .project-milestone-track i { display: block; height: 100%; background: linear-gradient(90deg, #7297ba, #347466); }
-.project-card-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 13px 0; }
-.project-card-facts dt { color: var(--ink-soft); font-size: 10px; }
-.project-card-facts dd { margin: 4px 0 0; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.project-card-funding strong { font-size: 16px; }
-.project-card-funding.is-surplus { background: #ecf6f0; color: #315b43; }
-.project-card-estimate { margin: 7px 0; color: var(--ink-soft); font-size: 10px; line-height: 1.5; }
-.project-card-next { padding: 10px; border-left: 3px solid #cda058; border-radius: 5px; background: #fcf8ee; }
-.project-card-next > span { color: #805514; font-size: 10px; font-weight: 700; text-transform: uppercase; }
-.project-card-next p { margin: 4px 0 0; font-size: 11px; line-height: 1.5; }
-.project-card-alerts,
-.project-card-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 10px; }
-.project-card-meta { color: var(--ink-soft); font-size: 10px; }
-.project-card-meta .is-overdue { color: #a13e32; font-weight: 700; }
-.project-command-card footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
-.project-card-notes,
 .project-task-diagnostics,
 .project-overview-details { margin: 12px 0; color: var(--ink-soft); font-size: 11px; }
-.project-card-notes summary,
 .project-task-diagnostics summary,
 .project-overview-details summary { cursor: pointer; }
 .project-overview-details[open] > summary { margin-bottom: 12px; }
+
+.project-phase-board { margin-bottom: 20px; }
+.project-portfolio { margin-bottom: 20px; }
+.project-portfolio-table { min-width: 1080px; background: #fff; font-size: 12px; }
+.project-portfolio-table td { vertical-align: top; }
+.project-portfolio-table th:nth-child(n + 4):nth-child(-n + 8) { text-align: right; }
+.project-portfolio-table td:first-child { min-width: 180px; overflow-wrap: anywhere; }
+.project-portfolio-table .field-help { margin-top: 4px; }
+.project-work-cell { display: grid; grid-template-columns: minmax(60px, 1fr) auto; align-items: center; gap: 8px; min-width: 110px; }
+.project-work-cell strong { font-variant-numeric: tabular-nums; }
+
+.project-payment-entry.project-progress-entry {
+  grid-template-columns: minmax(170px, 1.2fr) minmax(110px, .6fr) minmax(130px, .7fr) minmax(160px, 1fr) auto;
+}
+
+.project-milestone-list { display: grid; gap: 10px; counter-reset: project-milestone -1; }
+.project-milestone-setting {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  counter-increment: project-milestone;
+}
+.project-milestone-setting::before {
+  padding-bottom: 9px;
+  color: #315d8b;
+  font-size: 15px;
+  font-weight: 700;
+  content: "P" counter(project-milestone);
+}
 
 @media screen and (max-width: 1120px) {
   .project-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -3212,14 +3168,10 @@ textarea.form-control {
   .project-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .project-kpi { padding: 10px; }
   .project-kpi > strong { font-size: 23px; }
-  .project-cash-top { gap: 12px; }
-  .project-collection-ring { width: 80px; height: 80px; }
-  .project-runway-bars > div { grid-template-columns: 68px minmax(0, 1fr) auto; font-size: 10px; }
-  .project-card-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .project-phase-board,
-  .project-finance-board,
-  .project-attention-board,
-  .project-command-card { padding: 12px; }
+  .project-phase-board { padding: 12px; }
+  .project-payment-entry.project-progress-entry,
+  .project-milestone-setting { grid-template-columns: minmax(0, 1fr); }
+  .project-milestone-setting::before { padding-bottom: 0; }
 }
 
 .project-task-progress {
@@ -3685,6 +3637,10 @@ textarea.form-control {
 .project-invoice-paper h2 {
   margin: 0 0 9px;
   font-size: 14px;
+}
+
+.project-invoice-paper .project-invoice-table + h2 {
+  margin-top: 22px;
 }
 
 .project-invoice-table {
@@ -6389,7 +6345,7 @@ textarea.form-control {
   .application .page-content .page-heading { align-items: center; margin-bottom: 18px; }
   .application .page-content .page-heading h1 { font-size: clamp(24px, 2.4vw, 31px); }
   .application .page-content .page-heading p { display: block; }
-  .application .page-content :is(.section-card, .panel, .dashboard-chart-card, .stat-card, .project-command-card, .project-phase-board, .project-finance-board, .project-attention-board) {
+  .application .page-content :is(.section-card, .panel, .dashboard-chart-card, .stat-card, .project-phase-board) {
     border-radius: 12px;
     box-shadow: 0 4px 18px rgb(31 42 55 / 4%);
   }

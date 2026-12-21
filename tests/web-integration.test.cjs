@@ -225,7 +225,7 @@ test('bookkeeping setup and entries persist through the web workspace and reload
     submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
       openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100.25',
       bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
-    submitBookkeeping({dataset:{bookkeepingForm:'salary'},reportValidity:()=>true,values:{
+    submitBookkeeping({dataset:{bookkeepingForm:'entry'},reportValidity:()=>true,values:{entryKind:'expense',ledgerAccountId:'salary',
       date:'2025-01-10',accountId:'bank1',amount:'20.50',party:'Employee',description:'Salary'}});
   `, context);
   await vm.runInContext('persistDriveHistory()', context);
