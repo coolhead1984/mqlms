@@ -2981,14 +2981,7 @@ textarea.form-control {
   display: none;
 }
 
-.lead-stage-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 9px;
-  margin-bottom: 17px;
-}
-
-.status-pie-chart {
+.lead-pipeline-chart {
   margin-bottom: 17px;
   padding: 16px;
   border: 1px solid var(--line);
@@ -2996,81 +2989,132 @@ textarea.form-control {
   background: var(--paper);
 }
 
-.status-pie-heading {
-  margin: 0 0 14px;
-  font-size: 13px;
-}
-
-.status-pie-content {
+.lead-pipeline-heading {
   display: flex;
   align-items: center;
-  gap: 24px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 16px;
+  border-radius: 8px;
+  background: linear-gradient(110deg, #fff5e4, #f8fafc);
 }
 
-.status-pie {
-  display: grid;
-  width: 156px;
-  height: 156px;
-  flex: 0 0 156px;
-  place-items: center;
-  border-radius: 50%;
+.lead-pipeline-heading h2 {
+  margin: 4px 0;
+  font-size: 32px;
+  font-variant-numeric: tabular-nums;
 }
 
-.status-pie > span {
-  display: grid;
-  width: 94px;
-  height: 94px;
-  align-content: center;
-  justify-items: center;
-  border-radius: 50%;
-  background: var(--paper);
-}
-
-.status-pie strong {
-  color: var(--ink);
-  font-size: 23px;
-}
-
-.status-pie small {
+.lead-pipeline-heading p:not(.eyebrow) {
+  margin: 0;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 
-.status-pie-legend {
+.lead-pipeline-rows {
   display: grid;
-  width: min(100%, 440px);
-  gap: 9px;
+  gap: 4px;
 }
 
-.status-pie-legend-row {
+.lead-pipeline-row {
   display: grid;
-  grid-template-columns: 10px minmax(90px, 1fr) 35px 40px;
+  grid-template-columns: minmax(100px, 1fr) minmax(60px, 3fr) 48px 48px;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.lead-pipeline-row:hover,
+.lead-pipeline-row.is-selected {
+  border-color: #e5c99f;
+  background: #fffaf1;
+}
+
+.lead-pipeline-label {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lead-pipeline-track,
+.lead-pipeline-track > span {
+  height: 10px;
+  border-radius: 6px;
+}
+
+.lead-pipeline-track {
+  overflow: hidden;
+  background: #f0f2f4;
+}
+
+.lead-pipeline-track > span {
+  display: block;
+  background: var(--lead-stage-color);
+}
+
+.lead-pipeline-count,
+.lead-pipeline-percent {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.lead-pipeline-count {
+  font-size: 20px;
+}
+
+.lead-pipeline-percent {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lead-insights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.lead-insights > details { min-width: 0; }
+.lead-filter-details { margin-bottom: 17px; }
+.lead-advanced-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+.lead-filter-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sales-performance-heading h2 { font-size: 22px; }
+.sales-performance-rows { display: grid; gap: 8px; }
+.sales-performance-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(40px, 2fr) repeat(3, 50px);
   align-items: center;
   gap: 8px;
-  color: var(--ink-soft);
-  font-size: 10px;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--line);
 }
-
-.status-pie-legend-row strong,
-.status-pie-percent {
-  color: var(--ink);
-  text-align: right;
-}
-
-.status-pie-legend-row strong {
-  font-size: 10px;
-}
-
-.status-pie-percent {
-  color: var(--muted);
-}
-
-.status-pie-legend-swatch {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--status-pie-color);
-}
+.sales-performance-name { overflow-wrap: anywhere; font-size: 12px; }
+.sales-performance-metric { display: grid; gap: 4px; text-align: right; font-variant-numeric: tabular-nums; }
+.sales-performance-metric strong { font-size: 18px; }
+.sales-performance-metric small { color: var(--muted); font-size: 9px; }
+.sales-performance-track { position: relative; height: 10px; overflow: hidden; border-radius: 6px; background: #f0f2f4; }
+.sales-performance-track > span { position: absolute; top: 0; left: 0; height: 100%; border-radius: 6px; }
+.sales-generated-bar { background: #d88d31; }
+.sales-converted-bar { background: #729171; }
+.sales-performance-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 0 10px 12px; font-size: 11px; color: var(--muted); }
+.sales-performance-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sales-performance-legend span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #d88d31; }
+.sales-performance-legend span:last-child::before { background: #729171; }
 
 .page-content:has(> .project-command-page) {
   max-width: none;
@@ -3399,39 +3443,6 @@ textarea.form-control {
 
 .invoice-payment-table .project-invoice-amount {
   text-align: right;
-}
-
-.lead-stage-card {
-  display: flex;
-  min-width: 0;
-  min-height: 67px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 7px;
-  padding: 11px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #fff;
-  color: var(--ink-soft);
-  cursor: pointer;
-  text-align: left;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-
-.lead-stage-card:hover,
-.lead-stage-card.is-selected {
-  border-color: #e5c99f;
-  background: #fffaf1;
-}
-
-.lead-stage-card span {
-  font-size: 11px;
-}
-
-.lead-stage-card strong {
-  color: #88551f;
-  font-size: 17px;
-  font-weight: 650;
 }
 
 .lead-editor {
@@ -4156,13 +4167,6 @@ textarea.form-control {
     min-width: 720px;
   }
 
-  .lead-stage-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .status-pie-content {
-    gap: 16px;
-  }
 }
 
 @media (max-width: 820px) {
@@ -4425,20 +4429,12 @@ textarea.form-control {
     grid-column: span 1;
   }
 
-  .lead-stage-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .role-assignment-form {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .role-assignment-row {
     grid-template-columns: minmax(0, 1fr) minmax(85px, .5fr) 30px;
-  }
-
-  .status-pie-content {
-    flex-wrap: wrap;
   }
 
   .lead-form-grid {
@@ -4459,26 +4455,6 @@ textarea.form-control {
 
   .project-task-row {
     grid-template-columns: minmax(0, 1fr) 32px;
-  }
-
-  .status-pie-content {
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .status-pie {
-    width: 116px;
-    height: 116px;
-    flex-basis: 116px;
-  }
-
-  .status-pie > span {
-    width: 72px;
-    height: 72px;
-  }
-
-  .status-pie strong {
-    font-size: 18px;
   }
 
   .project-payment-entry {
@@ -5233,8 +5209,7 @@ textarea.form-control {
 
   .workflow-steps,
   .stat-grid,
-  .dashboard-chart-grid,
-  .lead-stage-grid {
+  .dashboard-chart-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -6556,8 +6531,19 @@ textarea.form-control {
   .application .mobile-form-details > .form-grid { padding: 0 14px 14px; }
   .application .mobile-export-details { margin: 0; }
   .application .mobile-export-actions { display: grid; padding: 0 14px 14px; }
-  .application .mobile-overview .status-pie-chart { margin: 0; border: 0; }
-  .application .lead-stage-grid,
+  .application .mobile-overview .lead-pipeline-chart { margin: 0; border: 0; }
+  .application .lead-pipeline-chart { padding: 12px; }
+  .application .lead-pipeline-heading { padding: 12px; }
+  .application .lead-pipeline-row { grid-template-columns: minmax(0, 1fr) 40px 44px; gap: 8px; }
+  .application .lead-pipeline-track { grid-column: 1 / -1; grid-row: 2; }
+  .application .lead-insights { grid-template-columns: minmax(0, 1fr); margin-bottom: 16px; gap: 12px; }
+  .application .lead-insights > .mobile-overview { margin: 0; }
+  .application .lead-advanced-filters { grid-template-columns: minmax(0, 1fr); padding: 0 14px 14px; }
+  .application .lead-filter-actions .button { flex: 1; }
+  .application .sales-performance-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .application .sales-performance-name { grid-column: 1 / -1; }
+  .application .sales-performance-track { grid-column: 1 / -1; grid-row: 3; }
+  .application .sales-performance-metric { text-align: left; }
   .application .project-phase-lanes {
     display: flex;
     gap: 8px;
@@ -6565,8 +6551,7 @@ textarea.form-control {
     padding-bottom: 10px;
     overscroll-behavior-x: contain;
   }
-  .application :is(.lead-stage-card, .project-phase-lane) { min-width: 112px; flex: 0 0 auto; }
-  .application .lead-stage-card { min-height: 62px; }
+  .application .project-phase-lane { min-width: 112px; flex: 0 0 auto; }
   .application .lead-form-actions {
     position: static;
     display: flex;

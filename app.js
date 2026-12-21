@@ -442,6 +442,7 @@ const ACTION_PERMISSIONS = {
   'delete-lead': 'leads.edit',
   'export-leads-xls': 'leads.export',
   'export-all-leads-xls': 'leads.export',
+  'clear-lead-filters': 'view.leads',
   'new-project': 'projects.edit',
   'create-project-from-lead': 'projects.edit',
   'create-project-from-invoice': 'projects.edit',
@@ -2061,6 +2062,9 @@ let selectedQuoteApprovalId = '';
 let selectedQuoteApprovalQuoteId = '';
 let leadSearch = '';
 let leadStatusFilter = '';
+let leadGeneratedByFilter = '';
+let leadDateFrom = '';
+let leadDateTo = '';
 let editingLeadId = '';
 let projectSearch = '';
 let projectStatusFilter = '';
@@ -2284,6 +2288,9 @@ function hydrateState(value) {
         && !leadStatuses.has(lead.status) && !deletedLeadStatuses.has(lead.status)) {
         throw new Error('A lead references a missing pipeline stage. Restore a valid workspace backup before syncing.');
       }
+      if (lead.leadDate !== undefined && lead.leadDate !== '' && !validAccountingDate(lead.leadDate)) {
+        throw new Error('A lead has an invalid date. Restore a valid workspace backup before syncing.');
+      }
       return {
         id: lead.id,
         name: String(lead.name || ''),
@@ -2293,6 +2300,7 @@ function hydrateState(value) {
         source: String(lead.source || ''),
         googleLocation: String(lead.googleLocation || ''),
         salesperson: String(lead.salesperson || ''),
+        leadDate: leadRecordDate(lead),
         status: leadStatuses.has(lead.status) ? lead.status : 'new',
         followUpDate: /^\d{4}-\d{2}-\d{2}$/.test(String(lead.followUpDate || '')) ? lead.followUpDate : '',
         notes: String(lead.notes || ''),
@@ -3202,6 +3210,9 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   if (!preserveSearch && currentView !== 'leads') {
     leadSearch = '';
     leadStatusFilter = '';
+    leadGeneratedByFilter = '';
+    leadDateFrom = '';
+    leadDateTo = '';
     editingLeadId = '';
   }
   if (!preserveSearch && currentView !== 'projects') {
@@ -4609,7 +4620,7 @@ function makeSampleHistory(base) {
       clientName: customer.name, projectName: quote.projectName, snapshot, versions, currentVersionId: versions[versions.length - 1].id,
       payments, createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
-      source: 'Sample', googleLocation: customer.googleLocation, salesperson: '', status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
+      source: 'Sample', googleLocation: customer.googleLocation, salesperson: `sample.sales${index % 3 + 1}`, leadDate: leadRecordDate(customer), status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
     const progress = makeSampleProjectProgress(base.settings, index - 1, 45 - index * 2);
     const workCompleted = projectWorkPercentAt({ progress }, localDateString()) >= 100;
@@ -5686,27 +5697,9 @@ function completeQuoteSection(sectionName, quote) {
 
 function renderLeads() {
   const stagesList = leadStages();
-  const leadStageCounts = stagesList.map(([value, label]) => [
-    label,
-    state.leads.filter((lead) => lead.status === value).length
-  ]);
-  const stages = stagesList.map(([value, label]) => {
-    const count = state.leads.filter((lead) => lead.status === value).length;
-    return `<button class="lead-stage-card ${leadStatusFilter === value ? 'is-selected' : ''}" type="button" data-lead-filter="${escapeHtml(value)}" aria-pressed="${leadStatusFilter === value}">
-      <span>${escapeHtml(label)}</span><strong>${count}</strong>
-    </button>`;
-  }).join('');
   const editingLead = state.leads.find((lead) => lead.id === editingLeadId);
   const matches = filterLeads();
-  const salespersonOptions = [
-    `<option value="">Unassigned</option>`,
-    ...(editingLead?.salesperson && !state.settings.salesExecutives.includes(editingLead.salesperson)
-      ? [`<option value="${escapeHtml(editingLead.salesperson)}" selected>Previously assigned: ${escapeHtml(editingLead.salesperson)}</option>`]
-      : []),
-    ...state.settings.salesExecutives.map((name) =>
-      `<option value="${escapeHtml(name)}" ${editingLead?.salesperson === name ? 'selected' : ''}>${escapeHtml(name)}</option>`
-    )
-  ].join('');
+  const overviewLeads = filterLeads({ignoreStage:true});
   const stageOptions = stagesList.map(([value, label]) =>
     `<option value="${escapeHtml(value)}" ${editingLead?.status === value ? 'selected' : ''}>${escapeHtml(label)}</option>`
   ).join('');
@@ -5719,8 +5712,6 @@ function renderLeads() {
       <div><p class="eyebrow">From first hello to happy customer</p><h1>Lead management</h1><p>Keep prospect follow-ups and sales progress organized, separately from quotations.</p></div>
       <button class="button button-primary" type="button" data-action="new-lead"><span class="plus-sign" aria-hidden="true">+</span> Add a lead</button>
     </div>
-    <details class="mobile-overview" open><summary>Lead overview</summary>${renderStatusPieChart(leadStageCounts, 'leads', 'Leads', ['#d88d31', '#729171', '#6684a2', '#b87969', '#8d78a3', '#bd6e65'])}</details>
-    <div class="lead-stage-grid" aria-label="Lead pipeline stages">${stages}</div>
     ${editingLeadId ? `
       <section class="section-card lead-editor">
         <div class="section-card-heading"><div><h2>${editingLead ? 'Edit lead' : 'New lead'}</h2><p>Lead records are stored independently and are not linked to quotations.</p></div></div>
@@ -5732,15 +5723,14 @@ function renderLeads() {
               <button class="button button-secondary" type="button" data-action="use-lead-location">Use current location</button>
               <a data-lead-location-map href="${escapeHtml(googleMapsUrl(editingLead?.googleLocation))}" target="_blank" rel="noopener noreferrer" ${googleMapsUrl(editingLead?.googleLocation) ? '' : 'hidden'}>View on Google Maps</a>
             </div><p class="field-help" data-lead-location-status role="status" aria-live="polite">${googleMapsUrl(editingLead?.googleLocation) ? 'Location added. Tap to update it to your current location.' : 'Attach your current location with permission from your device.'}</p></div>
+            <label class="field-group"><span class="field-label">Date (DD/MM/YYYY) *</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="leadDate" required placeholder="DD/MM/YYYY" value="${escapeHtml(dateInputValue(editingLead ? leadRecordDate(editingLead) : localDateString()))}"></label>
           </div>
           <details class="mobile-form-details" open><summary>More lead details</summary><div class="form-grid lead-form-grid">
             <label class="field-group"><span class="field-label">Project / requirement</span><input class="form-control" name="project" maxlength="180" value="${escapeHtml(editingLead?.project || '')}" placeholder="e.g. 3-bedroom apartment"></label>
             <label class="field-group"><span class="field-label">Pipeline stage</span><select class="form-control" name="status">${stageOptions}</select></label>
             <label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="followUpDate" value="${escapeHtml(dateInputValue(editingLead?.followUpDate || ''))}"></label>
             <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(editingLead?.email || '')}" autocomplete="email"></label>
-            <label class="field-group"><span class="field-label">Lead source</span><input class="form-control" name="source" maxlength="100" value="${escapeHtml(editingLead?.source || '')}" placeholder="e.g. Referral, website"></label>
             <label class="field-group"><span class="field-label">Google Maps link (optional)</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(editingLead?.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."><span class="field-help">Filled by Use current location. You can also enter a Google Maps link for a different site.</span></label>
-            <label class="field-group"><span class="field-label">Generated by</span><select class="form-control" name="salesperson">${salespersonOptions}</select><span class="field-help">Manage sales executives in Settings.</span></label>
             <label class="field-group form-span-2"><span class="field-label">Notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Conversation notes, preferences, next steps">${escapeHtml(editingLead?.notes || '')}</textarea></label>
           </div></details>
           <div class="lead-form-actions">
@@ -5762,15 +5752,65 @@ function renderLeads() {
       <button class="button button-secondary button-small" type="button" data-action="export-all-leads-xls">Export all contacts (.xls)</button>
       </div></details>
     </div>
+    <details class="mobile-form-details lead-filter-details" open><summary>More filters</summary>
+      <form id="leadFiltersForm" class="lead-advanced-filters">
+        <label class="field-group"><span class="field-label">Generated by</span><select class="form-control" name="generatedBy" id="leadGeneratedByFilter">${leadGeneratedByOptions()}</select></label>
+        <label class="field-group"><span class="field-label">Date from (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="dateFrom" id="leadDateFrom" placeholder="DD/MM/YYYY" value="${dateInputValue(leadDateFrom)}"></label>
+        <label class="field-group"><span class="field-label">Date to (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="dateTo" id="leadDateTo" placeholder="DD/MM/YYYY" value="${dateInputValue(leadDateTo)}"></label>
+        <div class="lead-filter-actions"><button class="button button-secondary" type="submit">Apply filters</button><button class="button" type="button" data-action="clear-lead-filters">Clear all</button></div>
+      </form>
+    </details>
+    <div class="lead-insights">
+      <details class="mobile-overview" open><summary id="leadOverviewSummary">Lead overview · ${overviewLeads.length} ${overviewLeads.length === 1 ? 'lead' : 'leads'}</summary>${renderLeadPipeline(overviewLeads)}</details>
+      <details class="mobile-overview" open><summary>Sales user performance</summary>${renderSalesPerformance(overviewLeads)}</details>
+    </div>
     <section class="panel">${renderLeadList(matches)}</section>
   `;
 }
 
-function filterLeads() {
+function leadRecordDate(lead) {
+  if (lead.leadDate) return validAccountingDate(lead.leadDate) ? lead.leadDate : '';
+  const created = new Date(lead.createdAt || lead.updatedAt || '');
+  return Number.isFinite(created.getTime()) ? localDateString(created) : '';
+}
+
+function leadGeneratedByOptions() {
+  const names = new Set(state.leads.map((lead) => lead.salesperson || ''));
+  if (leadGeneratedByFilter === 'unassigned') names.add('');
+  else if (leadGeneratedByFilter.startsWith('user:')) names.add(leadGeneratedByFilter.slice(5));
+  return '<option value="">All users</option>' + [...names].sort((first, second) => first.localeCompare(second)).map((name) => {
+    const key = name ? `user:${name}` : 'unassigned';
+    return `<option value="${escapeHtml(key)}" ${key === leadGeneratedByFilter ? 'selected' : ''}>${escapeHtml(name || 'Not recorded')}</option>`;
+  }).join('');
+}
+
+function filterLeads({ignoreStage = false} = {}) {
   return state.leads
-    .filter((lead) => !leadStatusFilter || lead.status === leadStatusFilter)
-    .filter((lead) => `${lead.name} ${lead.phone} ${lead.email} ${lead.project} ${lead.source} ${lead.googleLocation} ${lead.salesperson} ${lead.notes}`.toLowerCase().includes(leadSearch.toLowerCase()))
+    .filter((lead) => ignoreStage || !leadStatusFilter || lead.status === leadStatusFilter)
+    .filter((lead) => !leadGeneratedByFilter || (lead.salesperson ? `user:${lead.salesperson}` : 'unassigned') === leadGeneratedByFilter)
+    .filter((lead) => !leadDateFrom || leadRecordDate(lead) >= leadDateFrom)
+    .filter((lead) => !leadDateTo || (leadRecordDate(lead) && leadRecordDate(lead) <= leadDateTo))
+    .filter((lead) => `${lead.name} ${lead.phone} ${lead.email} ${lead.project} ${lead.googleLocation} ${lead.salesperson} ${lead.notes}`.toLowerCase().includes(leadSearch.toLowerCase()))
     .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
+}
+
+function applyLeadFilters(form) {
+  if (!hasPermission('view.leads')) return showToast('Your assigned role cannot filter leads.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return;
+  const values = new FormData(form);
+  const from = parseDisplayDate(values.get('dateFrom'));
+  const to = parseDisplayDate(values.get('dateTo'));
+  const generatedBy = String(values.get('generatedBy') || '');
+  if (from === null || to === null || (from && to && from > to)) {
+    return showToast('Enter a valid date range with the start date on or before the end date.', true);
+  }
+  if (generatedBy && !state.leads.some((lead) => (lead.salesperson ? `user:${lead.salesperson}` : 'unassigned') === generatedBy)) {
+    return showToast('Select a valid Generated by filter.', true);
+  }
+  leadGeneratedByFilter = generatedBy;
+  leadDateFrom = from;
+  leadDateTo = to;
+  refreshLeadList({refreshInsights:true});
 }
 
 function exportLeadsToExcel(includeAll = false) {
@@ -5786,7 +5826,7 @@ function exportLeadsToExcel(includeAll = false) {
     ['Email', (lead) => lead.email],
     ['Project / requirement', (lead) => lead.project],
     ['Google Maps location', (lead) => lead.googleLocation],
-    ['Lead source', (lead) => lead.source],
+    ['Date', (lead) => formatDate(leadRecordDate(lead))],
     ['Generated by', (lead) => lead.salesperson],
     ['Pipeline stage', (lead) => leadStages().find(([value]) => value === lead.status)?.[1] || 'New'],
     ['Follow-up date', (lead) => lead.followUpDate ? formatDate(lead.followUpDate) : ''],
@@ -5814,29 +5854,54 @@ function exportLeadsToExcel(includeAll = false) {
   showToast(`${leads.length} lead${leads.length === 1 ? '' : 's'} exported to Excel.`);
 }
 
-function renderStatusPieChart(stages, entity, title, colors) {
-  const total = stages.reduce((sum, [, count]) => sum + count, 0);
-  let position = 0;
-  const segments = stages.map(([, count], index) => {
-    const start = position;
-    position += total ? count / total * 100 : 0;
-    return `${colors[index % colors.length]} ${start}% ${position}%`;
-  });
-  const legend = stages.map(([label, count], index) => `
-    <div class="status-pie-legend-row">
-      <span class="status-pie-legend-swatch" style="--status-pie-color:${colors[index % colors.length]}"></span>
-      <span>${escapeHtml(label)}</span><strong>${count}</strong>
-      <span class="status-pie-percent">${total ? Math.round(count / total * 100) : 0}%</span>
-    </div>
-  `).join('');
-  return `<section class="status-pie-chart" aria-label="${title} by status">
-    <h2 class="status-pie-heading">${title} by status</h2>
-    <div class="status-pie-content">
-      <div class="status-pie" role="img" aria-label="${escapeHtml(`${total} ${entity} by status: ${stages.map(([label, count]) => `${label} ${count}`).join(', ')}`)}" style="background:${total ? `conic-gradient(${segments.join(', ')})` : '#f0f2f4'}">
-        <span><strong>${total}</strong><small>total ${entity}</small></span>
-      </div>
-      <div class="status-pie-legend">${legend}</div>
-    </div>
+function renderLeadPipeline(leads = filterLeads({ignoreStage:true})) {
+  const total = leads.length;
+  const colors = ['#d88d31', '#729171', '#6684a2', '#b87969', '#8d78a3', '#bd6e65'];
+  const rows = leadStages().map(([value, label], index) => {
+    const count = leads.filter((lead) => lead.status === value).length;
+    const percent = total ? count / total * 100 : 0;
+    return `<button class="lead-pipeline-row ${leadStatusFilter === value ? 'is-selected' : ''}"
+      type="button" data-lead-filter="${escapeHtml(value)}" aria-pressed="${leadStatusFilter === value}"
+      aria-label="${escapeHtml(`${label}: ${count} of ${total} leads (${Math.round(percent)}%). Filter leads.`)}"
+      style="--lead-stage-color:${colors[index % colors.length]}">
+      <span class="lead-pipeline-label">${escapeHtml(label)}</span>
+      <span class="lead-pipeline-track" aria-hidden="true"><span style="width:${percent}%"></span></span>
+      <strong class="lead-pipeline-count">${count}</strong><span class="lead-pipeline-percent">${Math.round(percent)}%</span>
+    </button>`;
+  }).join('');
+  return `<section class="lead-pipeline-chart" id="leadPipelineChart" aria-label="Lead pipeline">
+    <div class="lead-pipeline-heading"><div><p class="eyebrow">Pipeline snapshot</p><h2>${total} ${total === 1 ? 'lead' : 'leads'}</h2>
+      <p>${total ? 'Select a stage to filter the lead list.' : state.leads.length ? 'No leads match these filters.' : 'Add your first lead to start building your pipeline.'}</p></div>
+      <span class="field-help">Counts &amp; share of selected leads</span></div>
+    <div class="lead-pipeline-rows">${rows}</div>
+  </section>`;
+}
+
+function renderSalesPerformance(leads = filterLeads({ignoreStage:true})) {
+  const users = new Map();
+  for (const lead of leads) {
+    const name = lead.salesperson || '';
+    const user = users.get(name) || {name, generated:0, converted:0};
+    user.generated += 1;
+    if (lead.status === 'converted') user.converted += 1;
+    users.set(name, user);
+  }
+  const ranked = [...users.values()].sort((first, second) => second.generated - first.generated || first.name.localeCompare(second.name));
+  const maximum = ranked.reduce((largest, user) => Math.max(largest, user.generated), 1);
+  const rows = ranked.map((user) => {
+    const rate = Math.round(user.converted / user.generated * 100);
+    return `<div class="sales-performance-row" role="listitem">
+      <strong class="sales-performance-name">${escapeHtml(user.name || 'Not recorded')}</strong>
+      <span class="sales-performance-track" aria-hidden="true"><span class="sales-generated-bar" style="width:${user.generated / maximum * 100}%"></span><span class="sales-converted-bar" style="width:${user.converted / maximum * 100}%"></span></span>
+      <span class="sales-performance-metric"><strong>${user.generated}</strong><small>Generated</small></span>
+      <span class="sales-performance-metric"><strong>${user.converted}</strong><small>Converted</small></span>
+      <span class="sales-performance-metric"><strong>${rate}%</strong><small>Conversion</small></span>
+    </div>`;
+  }).join('');
+  return `<section class="lead-pipeline-chart sales-performance-chart" id="leadPerformanceChart" aria-label="Sales user performance">
+    <div class="lead-pipeline-heading sales-performance-heading"><div><p class="eyebrow">Sales activity</p><h2>Sales user performance</h2><p>Generated leads and their current conversions. Date, user and search filters apply; stage filter affects the list only.</p></div></div>
+    <div class="sales-performance-legend"><span>Generated</span><span>Converted</span></div>
+    ${rows ? `<div class="sales-performance-rows" role="list">${rows}</div>` : '<p class="search-empty">No leads available for these filters.</p>'}
   </section>`;
 }
 
@@ -5870,23 +5935,22 @@ function updateLeadDuplicateWarning() {
 
 function renderLeadList(matches = filterLeads()) {
   return `<div class="quote-table-wrap" id="leadListTable">
-      ${matches.length ? `<table class="list-table lead-table"><thead><tr><th>Lead / Project</th><th>Contact</th><th>Source</th><th>Google Maps</th><th>Generated by</th><th>Stage</th><th>Follow-up</th><th></th></tr></thead><tbody>${matches.map((lead) => `
+      ${matches.length ? `<table class="list-table lead-table"><thead><tr><th>Lead / Project</th><th>Contact</th><th>Date</th><th>Google Maps</th><th>Generated by</th><th>Stage</th><th>Follow-up</th><th></th></tr></thead><tbody>${matches.map((lead) => `
         <tr>
           <td>${escapeHtml(lead.name)}${lead.project ? `<span class="field-help">${escapeHtml(lead.project)}</span>` : ''}</td>
           <td>${[lead.phone, lead.email].filter(Boolean).map((value) => `<span class="lead-contact-line">${escapeHtml(value)}</span>`).join('') || '—'}</td>
-          <td>${escapeHtml(lead.source || '—')}</td>
+          <td>${formatDate(leadRecordDate(lead))}</td>
           <td>${googleMapsUrl(lead.googleLocation) ? `<a href="${escapeHtml(googleMapsUrl(lead.googleLocation))}" target="_blank" rel="noopener noreferrer">Open map</a>` : '—'}</td>
           <td>${escapeHtml(lead.salesperson || '—')}</td>
           <td><span class="status-pill lead-status-${escapeHtml(lead.status)}">${escapeHtml(leadStages().find(([value]) => value === lead.status)?.[1] || 'New')}</span></td>
           <td>${formatDate(lead.followUpDate)}</td>
           <td><div class="table-actions">
             <button class="table-action" type="button" data-action="edit-lead" data-lead-id="${escapeHtml(lead.id)}">Edit</button>
-            ${lead.status !== 'lost' ? `<button class="table-action" type="button" data-action="create-project-from-lead" data-lead-id="${escapeHtml(lead.id)}">Create project</button>` : ''}
             ${lead.status !== 'converted' && lead.status !== 'lost' ? `<button class="table-action" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(lead.id)}">Convert</button>` : ''}
             <button class="table-action table-action-danger" type="button" data-action="delete-lead" data-lead-id="${escapeHtml(lead.id)}" aria-label="Delete lead ${escapeHtml(lead.name)}">Remove</button>
           </div></td>
         </tr>
-      `).join('')}</tbody></table>` : `<div class="search-empty">${state.leads.length ? 'No leads match your search and stage filter.' : 'No leads yet. Add a lead to start tracking follow-ups and sales progress.'}</div>`}
+      `).join('')}</tbody></table>` : `<div class="search-empty">${state.leads.length ? 'No leads match your filters.' : 'No leads yet. Add a lead to start tracking follow-ups and sales progress.'}</div>`}
     </div>`;
 }
 
@@ -9967,6 +10031,8 @@ function saveLeadFromForm() {
     showToast('Select a valid lead pipeline stage.', true);
     return;
   }
+  const leadDate = parseDisplayDate(values.get('leadDate'));
+  if (!leadDate) return showToast('Enter a valid date for the lead in DD/MM/YYYY format.', true);
   const googleLocation = String(values.get('googleLocation') || '').trim();
   if (googleLocation && !googleMapsUrl(googleLocation)) {
     showToast('Enter a valid Google Maps link for the lead.', true);
@@ -9976,14 +10042,12 @@ function saveLeadFromForm() {
     id: existing?.id || makeId('lead'),
     name,
     phone,
+    leadDate,
     email: String(values.get('email') || '').trim(),
     project: String(values.get('project') || '').trim(),
-    source: String(values.get('source') || '').trim(),
+    source: existing?.source || '',
     googleLocation,
-    salesperson: state.settings.salesExecutives.includes(String(values.get('salesperson') || ''))
-      || String(values.get('salesperson') || '') === existing?.salesperson
-      ? String(values.get('salesperson') || '')
-      : '',
+    salesperson: existing ? existing.salesperson : currentActor().actor,
     status,
     followUpDate: parseDisplayDate(values.get('followUpDate')) || '',
     notes: String(values.get('notes') || '').trim(),
@@ -10635,6 +10699,18 @@ function handleAction(button) {
     }
     return;
   }
+  if (action === 'clear-lead-filters') {
+    leadSearch = '';
+    leadStatusFilter = '';
+    leadGeneratedByFilter = '';
+    leadDateFrom = '';
+    leadDateTo = '';
+    for (const id of ['leadSearch','leadStageFilter','leadGeneratedByFilter','leadDateFrom','leadDateTo']) {
+      const input = document.getElementById(id);
+      if (input) { input.value = ''; input.setCustomValidity?.(''); }
+    }
+    return refreshLeadList({refreshInsights:true});
+  }
   if (action === 'use-lead-location') return useLeadCurrentLocation(button);
   if (action === 'edit-lead') {
     if (!state.leads.some((lead) => lead.id === leadId)) return;
@@ -10809,7 +10885,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
-function refreshLeadList() {
+function refreshLeadList({refreshInsights = false} = {}) {
   const list = document.getElementById('leadListTable');
   if (!list) return;
   const matches = filterLeads();
@@ -10817,6 +10893,15 @@ function refreshLeadList() {
   template.innerHTML = renderLeadList(matches);
   const replacement = template.querySelector('#leadListTable');
   if (replacement) list.replaceWith(replacement);
+  if (refreshInsights) {
+    const leads = filterLeads({ignoreStage:true});
+    const pipeline = document.getElementById('leadPipelineChart');
+    const performance = document.getElementById('leadPerformanceChart');
+    if (pipeline) pipeline.outerHTML = renderLeadPipeline(leads);
+    if (performance) performance.outerHTML = renderSalesPerformance(leads);
+    const summary = document.getElementById('leadOverviewSummary');
+    if (summary) summary.textContent = `Lead overview · ${leads.length} ${leads.length === 1 ? 'lead' : 'leads'}`;
+  }
   applyRoleUi();
   const count = document.getElementById('leadResultCount');
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'lead' : 'leads'}`;
@@ -10895,6 +10980,10 @@ document.addEventListener('submit', (event) => {
   if (replacingHistory) {
     event.preventDefault();
     return;
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'leadFiltersForm') {
+    event.preventDefault();
+    return applyLeadFilters(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-expense-category-form')) {
     event.preventDefault();
@@ -11178,7 +11267,7 @@ document.addEventListener('input', (event) => {
 
   if (target.id === 'leadSearch') {
     leadSearch = target.value;
-    refreshLeadList();
+    refreshLeadList({refreshInsights:true});
     return;
   }
 

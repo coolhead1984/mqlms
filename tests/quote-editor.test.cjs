@@ -944,14 +944,18 @@ test('mobile presentation labels record cards and preserves expanded optional fi
   assert.deepEqual(result.labels, ['Client', 'Amount']);
 });
 
-test('mobile lead disclosure keeps every existing form field available', () => {
+test('mobile lead disclosure retains editable fields without a generated-by selector', () => {
   const context = appContext();
   const html = vm.runInContext("state=hydrateState(makeDefaultState()); editingLeadId='new'; renderLeads()", context);
   assert.match(html, /class="mobile-form-details"/);
-  for (const field of ['name','phone','project','status','followUpDate','email','source','googleLocation','salesperson','notes']) {
+  for (const field of ['name','phone','leadDate','project','status','followUpDate','email','googleLocation','notes']) {
     assert.equal([...html.matchAll(new RegExp(`name="${field}"`, 'g'))].length, 1);
   }
   assert.match(html, /name="phone"[^>]*required/);
+  assert.doesNotMatch(html, /name="salesperson"/);
+  assert.doesNotMatch(html, /name="source"|create-project-from-lead/);
+  const today = vm.runInContext('dateInputValue(localDateString())', context);
+  assert.ok(html.includes(`name="leadDate" required placeholder="DD/MM/YYYY" value="${today}"`));
   const primaryFields = html.slice(html.indexOf('<form id="leadForm"'), html.indexOf('<details class="mobile-form-details"'));
   assert.match(primaryFields, /data-action="use-lead-location"/);
   assert.doesNotMatch(primaryFields, /name="(?:project|status|followUpDate|email|source|googleLocation|salesperson|notes)"/);
@@ -985,7 +989,7 @@ test('current location attaches a valid Maps link and waits for Save lead to per
   Object.setPrototypeOf(form, context.HTMLFormElement.prototype);
   form.reportValidity = () => true;
   context.FormData = class {
-    get(name) { return { name: 'Mobile Lead', phone: '1234567890', status: 'new', googleLocation: input.value }[name] || ''; }
+    get(name) { return { name: 'Mobile Lead', phone: '1234567890', leadDate: '21/12/2026', status: 'new', googleLocation: input.value }[name] || ''; }
   };
   vm.runInContext("state=makeDefaultState(); editingLeadId='new'; validateDateFields=()=>true; saveState=()=>true; handleAction(locationButton); handleAction(locationButton); saveLeadFromForm()", context);
   assert.equal(requests.length, 1);
