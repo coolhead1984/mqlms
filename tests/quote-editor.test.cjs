@@ -99,6 +99,28 @@ test('quotation editor distinguishes and numbers item and heading cards in their
   assert.match(result.after[1], /quote-line-heading[\s\S]*Line 2 · Floor heading/);
 });
 
+test('quotation preview fits A4 uniformly and uses PDF typography without enlarging the page', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    currentView = 'builder';
+    const classes = [];
+    const paper = {classList:{add:(name) => classes.push(name)}};
+    const sheet = {style:{},querySelector:() => paper};
+    const label = {};
+    const preview = {clientWidth:400,querySelector:(selector) => selector === '.quote-preview-page' ? sheet : label};
+    pageContent.querySelector = () => preview;
+    fitQuotePreview();
+    const narrow = {scale:Number(sheet.style.zoom),label:label.textContent};
+    preview.clientWidth = 1000;
+    fitQuotePreview();
+    return JSON.stringify({narrow,wide:Number(sheet.style.zoom),classes});
+  })()`, context));
+  assert.ok(Math.abs(result.narrow.scale * (210 * 96 / 25.4) - 400) < 0.01);
+  assert.equal(result.narrow.label, 'A4 · 50%');
+  assert.equal(result.wide, 1);
+  assert.ok(result.classes.includes('pdf-render'));
+});
+
 test('quotation and invoice item editors group identity and pricing fields without losing rates', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

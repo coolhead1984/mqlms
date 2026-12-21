@@ -3242,6 +3242,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else pageContent.innerHTML = renderSettings();
 
   applyRoleUi();
+  fitQuotePreview();
   updateHorizontalScrollRegions();
   const sectionNav = ['reports', 'bookkeeping', 'settings'].includes(currentView)
     ? pageContent.querySelector('.accounting-tabs, .settings-nav')
@@ -3271,6 +3272,23 @@ function updateHorizontalScrollRegions() {
 }
 
 window.addEventListener('resize', updateHorizontalScrollRegions);
+window.addEventListener('resize', fitQuotePreview);
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(fitQuotePreview).observe(pageContent);
+}
+
+function fitQuotePreview() {
+  if (currentView !== 'builder') return;
+  const preview = pageContent.querySelector('.quote-builder .preview-column');
+  const page = preview?.querySelector('.quote-preview-page');
+  if (!page || !preview.clientWidth) return;
+  const paper = page.querySelector('.quotation-paper');
+  paper.classList.add('pdf-render');
+  const scale = Math.min(1, preview.clientWidth / (210 * 96 / 25.4));
+  page.style.zoom = String(scale);
+  const label = preview.querySelector('.preview-zoom');
+  if (label) label.textContent = `A4 · ${Math.round(scale * 100)}%`;
+}
 
 function applyRoleUi() {
   pageContent.querySelectorAll('[data-action]').forEach((button) => {
@@ -6556,7 +6574,7 @@ function renderBuilder(quote) {
 
       <aside class="preview-column" aria-label="Live quotation preview">
         <div class="preview-heading"><span>YOUR CLIENT'S VIEW</span><span class="preview-zoom">A4 · live preview</span></div>
-        ${renderQuotationPaper(quote)}
+        <div class="quote-preview-page">${renderQuotationPaper(quote)}</div>
       </aside>
     </div>
   `;
@@ -7566,7 +7584,8 @@ function updateQuote(quote, key, value) {
 function renderLivePreview(quote) {
   const preview = pageContent.querySelector('.preview-column');
   if (!preview) return;
-  preview.innerHTML = `<div class="preview-heading"><span>YOUR CLIENT'S VIEW</span><span class="preview-zoom">A4 · live preview</span></div>${renderQuotationPaper(quote)}`;
+  preview.innerHTML = `<div class="preview-heading"><span>YOUR CLIENT'S VIEW</span><span class="preview-zoom">A4 · live preview</span></div><div class="quote-preview-page">${renderQuotationPaper(quote)}</div>`;
+  fitQuotePreview();
 }
 
 function refreshQuoteEditor(quote) {

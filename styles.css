@@ -1393,7 +1393,7 @@ textarea.form-control {
 
 .quote-builder {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(310px, min(38%, 500px));
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   align-items: start;
   gap: 18px;
 }
@@ -1918,6 +1918,37 @@ textarea.form-control {
 .preview-zoom {
   color: #a0988a;
   font-size: 9px;
+}
+
+@media screen {
+  .quote-builder .preview-column {
+    max-height: calc(100vh - 98px);
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .quote-builder .preview-heading {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 8px 2px;
+    background: var(--background, #f7f5f0);
+  }
+
+  .quote-preview-page {
+    width: 210mm;
+    min-height: 297mm;
+    padding: 10.5mm 12mm;
+    margin: 0 auto;
+    background: #fff;
+    box-shadow: var(--shadow);
+  }
+
+  @container (max-width: 850px) {
+    .quote-builder .preview-column {
+      max-height: none;
+    }
+  }
 }
 
 .quotation-paper {
@@ -4637,6 +4668,14 @@ textarea.form-control {
     position: static !important;
   }
 
+  .quote-preview-page {
+    zoom: 1 !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
   .quote-builder {
     grid-template-columns: none !important;
   }
@@ -5322,25 +5361,6 @@ textarea.form-control {
     min-height: 44px;
   }
 
-  .quote-builder .preview-column {
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .quote-builder .preview-zoom::after {
-    content: " - swipe to view";
-  }
-
-  .quote-builder .quotation-paper:not(.pdf-render) {
-    min-width: 620px;
-    margin: 0;
-  }
-
-  .quote-builder .quotation-paper:not(.pdf-render) .quote-items-table th,
-  .quote-builder .quotation-paper:not(.pdf-render) .quote-items-table td {
-    font-size: 10px;
-  }
 }
 
 @media screen and (max-width: 530px) {
