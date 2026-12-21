@@ -3333,7 +3333,37 @@ function applyRoleUi() {
     const permission = permissionForInput(input);
     if (permission && !hasPermission(permission)) input.disabled = true;
   });
+  updateMobileLayout();
 }
+
+function updateMobileLayout() {
+  const mobile = window.matchMedia?.('(max-width: 820px)').matches || false;
+  pageContent.querySelectorAll('.mobile-form-details, .mobile-overview').forEach((details) => {
+    if (details.dataset.mobileLayout === String(mobile)) return;
+    details.open = !mobile;
+    details.dataset.mobileLayout = String(mobile);
+  });
+  pageContent.querySelectorAll('table.list-table, table.project-portfolio-table').forEach((table) => {
+    const headers = table.tHead?.rows[0]?.cells;
+    if (!headers) return;
+    table.classList.add('mobile-record-table');
+    for (const section of [...table.tBodies, ...(table.tFoot ? [table.tFoot] : [])]) {
+      for (const row of section.rows) {
+        let column = 0;
+        for (const cell of row.cells) {
+          cell.dataset.mobileLabel = headers[column]?.textContent.trim() || '';
+          column += cell.colSpan;
+        }
+      }
+    }
+  });
+}
+
+window.addEventListener('resize', updateMobileLayout);
+document.addEventListener('invalid', (event) => {
+  const details = event.target.closest('.mobile-form-details');
+  if (details) details.open = true;
+}, true);
 
 function renderCloudAccess() {
   if (window.quoteStudioDemoEnabled) {
@@ -3923,7 +3953,7 @@ function saveBookkeeping(next, message) {
     state.bookkeeping = previous;
     return false;
   }
-  showView('bookkeeping', { syncDrive: false });
+  showView(currentView === 'settings' && settingsPage === 'bookkeeping' ? 'settings' : 'bookkeeping', { syncDrive: false });
   showToast(`${message} ${storageCopy('Waiting for the cloud save.', 'Waiting for the cloud save.', 'Changes are saved in this demo tab.')}`);
   return true;
 }
@@ -4158,20 +4188,32 @@ function bookkeepingVendorReportData(data, period, through) {
   return { groups: [...groups.values()], accounts: [...accounts.values()], totals };
 }
 
-function renderBookkeeping() {
+function renderBookkeepingOpeningBalances() {
+  if (!hasPermission('view.accounting')) return '<p class="report-notice">Your assigned role cannot view bookkeeping opening balances.</p>';
   const book = normalizeBookkeeping(state.bookkeeping);
-  const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record income, expenses, liabilities, bank movements and owner transactions.</p></div></div>`;
-  if (!book) {
-    if (!hasPermission('accounting.edit')) return `${heading}<p class="report-notice">An administrator must set up opening balances.</p>`;
-    return `${heading}<section class="section-card"><div class="section-card-heading"><div><h2>Set opening balances</h2><p>Enter balances at the start of the chosen date. Earlier payments are not added again.</p></div></div>
-      <div class="section-card-body"><form data-bookkeeping-form="setup"><div class="form-grid form-grid-three">
+  if (book) {
+    return `<section class="section-card"><div class="section-card-heading"><div><h2>Bookkeeping opening balances</h2><p>Recorded at the start of ${escapeHtml(book.openingDate)} in ${escapeHtml(book.currency)}.</p></div></div>
+      <div class="section-card-body"><div class="stat-grid">${book.accounts.map((account) =>
+        `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(account.openingCents / 100, book.currency)}</div></div></article>`).join('')}</div>
+      <p class="field-help">First-time setup is complete. Opening balances, account names and currency cannot be changed here. These are opening balances, not current balances; use Bookkeeping to record later movements.</p></div></section>`;
+  }
+  if (!hasPermission('accounting.edit')) return '<p class="report-notice">A bookkeeping editor must set up opening balances.</p>';
+  const enabled = driveHistoryReady && navigator.onLine;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Set opening balances</h2><p>Enter balances at the start of the chosen date. Earlier payments are not added again.</p></div></div>
+      <div class="section-card-body">${enabled ? '' : '<p class="report-notice">Connect to the workspace before setting opening balances.</p>'}
+      <form data-bookkeeping-form="setup"><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}><div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="openingDate" value="${localDateString()}" required></label>
         ${[['bank1', 'Bank 1'], ['bank2', 'Bank 2'], ['cash', 'Cash locker']].map(([id, label]) => `
           <label class="field-group"><span class="field-label">${label} name</span><input class="form-control" name="${id}Name" value="${label}" maxlength="100" required></label>
           <label class="field-group"><span class="field-label">${label} opening balance (${escapeHtml(state.settings.currency)})</span><input class="form-control" name="${id}Balance" type="number" min="0" max="1000000000" step="0.01" value="0" required></label>`).join('')}
         </div><p class="field-help">Opening balances and currency cannot be changed after setup. Check them before saving.</p>
-        <button class="button button-primary" type="submit">Start bookkeeping</button></form></div></section>`;
-  }
+        <button class="button button-primary" type="submit">Start bookkeeping</button></fieldset></form></div></section>`;
+}
+
+function renderBookkeeping() {
+  const book = normalizeBookkeeping(state.bookkeeping);
+  const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record income, expenses, liabilities, bank movements and owner transactions.</p></div></div>`;
+  if (!book) return `${heading}${renderBookkeepingOpeningBalances()}`;
   let data;
   try {
     data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
@@ -5676,7 +5718,7 @@ function renderLeads() {
       <div><p class="eyebrow">From first hello to happy customer</p><h1>Lead management</h1><p>Keep prospect follow-ups and sales progress organized, separately from quotations.</p></div>
       <button class="button button-primary" type="button" data-action="new-lead"><span class="plus-sign" aria-hidden="true">+</span> Add a lead</button>
     </div>
-    ${renderStatusPieChart(leadStageCounts, 'leads', 'Leads', ['#d88d31', '#729171', '#6684a2', '#b87969', '#8d78a3', '#bd6e65'])}
+    <details class="mobile-overview" open><summary>Lead overview</summary>${renderStatusPieChart(leadStageCounts, 'leads', 'Leads', ['#d88d31', '#729171', '#6684a2', '#b87969', '#8d78a3', '#bd6e65'])}</details>
     <div class="lead-stage-grid" aria-label="Lead pipeline stages">${stages}</div>
     ${editingLeadId ? `
       <section class="section-card lead-editor">
@@ -5685,15 +5727,17 @@ function renderLeads() {
           <div class="form-grid lead-form-grid">
             ${personNameField('Name', editingLead?.name, 'name="name" maxlength="120" autocomplete="name"')}
             <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required value="${escapeHtml(editingLead?.phone || '')}" autocomplete="tel"></label>
-            <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(editingLead?.email || '')}" autocomplete="email"></label>
             <label class="field-group"><span class="field-label">Project / requirement</span><input class="form-control" name="project" maxlength="180" value="${escapeHtml(editingLead?.project || '')}" placeholder="e.g. 3-bedroom apartment"></label>
+            <label class="field-group"><span class="field-label">Pipeline stage</span><select class="form-control" name="status">${stageOptions}</select></label>
+            <label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="followUpDate" value="${escapeHtml(dateInputValue(editingLead?.followUpDate || ''))}"></label>
+          </div>
+          <details class="mobile-form-details" open><summary>Contact, source &amp; notes</summary><div class="form-grid lead-form-grid">
+            <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" name="email" maxlength="180" value="${escapeHtml(editingLead?.email || '')}" autocomplete="email"></label>
             <label class="field-group"><span class="field-label">Lead source</span><input class="form-control" name="source" maxlength="100" value="${escapeHtml(editingLead?.source || '')}" placeholder="e.g. Referral, website"></label>
             <label class="field-group"><span class="field-label">Google Maps location</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(editingLead?.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."><span class="field-help">Paste the Google Maps share link for the project location.</span></label>
             <label class="field-group"><span class="field-label">Generated by</span><select class="form-control" name="salesperson">${salespersonOptions}</select><span class="field-help">Manage sales executives in Settings.</span></label>
-            <label class="field-group"><span class="field-label">Pipeline stage</span><select class="form-control" name="status">${stageOptions}</select></label>
-            <label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="followUpDate" value="${escapeHtml(dateInputValue(editingLead?.followUpDate || ''))}"></label>
             <label class="field-group form-span-2"><span class="field-label">Notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Conversation notes, preferences, next steps">${escapeHtml(editingLead?.notes || '')}</textarea></label>
-          </div>
+          </div></details>
           <div class="lead-form-actions">
             ${editingLead && editingLead.status !== 'converted' && editingLead.status !== 'lost' ? `<button class="button button-secondary" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(editingLead.id)}">Convert to customer</button>` : ''}
             <span class="lead-action-spacer"></span>
@@ -5708,8 +5752,10 @@ function renderLeads() {
       <label class="search-field"><span class="field-label" hidden>Search leads</span><input class="form-control" id="leadSearch" type="search" placeholder="Search leads, contact or project…" value="${escapeHtml(leadSearch)}" aria-label="Search leads" autocomplete="off"></label>
       <label class="lead-filter"><span class="field-label" hidden>Filter leads by stage</span><select class="form-control" id="leadStageFilter" aria-label="Filter leads by stage">${filterOptions}</select></label>
       <span class="field-help" id="leadResultCount">${matches.length} ${matches.length === 1 ? 'lead' : 'leads'}</span>
+      <details class="mobile-form-details mobile-export-details" open><summary>Export contacts</summary><div class="mobile-export-actions">
       <button class="button button-secondary button-small" type="button" data-action="export-leads-xls">Export filtered leads (.xls)</button>
       <button class="button button-secondary button-small" type="button" data-action="export-all-leads-xls">Export all contacts (.xls)</button>
+      </div></details>
     </div>
     <section class="panel">${renderLeadList(matches)}</section>
   `;
@@ -6235,9 +6281,9 @@ function renderProjects() {
       <label class="lead-filter"><span class="field-label" hidden>Filter projects by milestone</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by milestone">${filterOptions}</select></label>
       <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
     </div>
-    ${editingProjectId ? '<details class="project-overview-details"><summary>Portfolio overview</summary>' : ''}
+    <details class="${editingProjectId ? 'project-overview-details' : 'mobile-overview'}" ${editingProjectId ? '' : 'open'}><summary>Portfolio overview</summary>
     <div id="projectOverview">${renderProjectOverview(matches)}</div>
-    ${editingProjectId ? '</details>' : ''}
+    </details>
     ${editingProjectId ? `
       <section class="section-card project-editor">
         <div class="section-card-heading"><div><h2>${editingProject ? 'Edit project' : 'New project'}</h2><p>${invoiceId ? (sourceInvoice ? `Linked to invoice ${escapeHtml(sourceInvoice.number)}. ${linkedFinance ? 'Invoice totals and customer payments update here automatically.' : 'Financial details are unavailable.'}` : 'Linked invoice unavailable or not permitted. Financial details cannot be displayed.') : sourceLead ? `Created from lead: ${escapeHtml(sourceLead.name)}` : 'Track the work from the first milestone to completion.'}</p></div></div>
@@ -7174,7 +7220,7 @@ function renderPackageFinishOptionSettings(entry) {
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
-  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
+  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -7195,12 +7241,14 @@ function renderSettings() {
       <div><p class="eyebrow">Workspace configuration</p><h1>Settings</h1><p>Choose a section to manage its settings.</p></div>
     </div>
     <nav class="settings-nav" aria-label="Settings sections">
-      ${SETTINGS_PAGES.filter(([id]) => !window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin')))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
+      ${SETTINGS_PAGES.filter(([id]) => (id !== 'bookkeeping' || hasPermission('view.accounting'))
+        && (!window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin'))))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
     ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
+    ${settingsPage === 'bookkeeping' ? renderBookkeepingOpeningBalances() : ''}
     ${settingsPage === 'vendors' ? renderVendorSettings() : ''}
     ${settingsPage === 'expense-categories' ? renderExpenseCategorySettings() : ''}
     <div class="settings-layout">
@@ -10173,6 +10221,7 @@ function handleAction(button) {
   if (action === 'settings-section') {
     const page = button.dataset.settingsPage;
     if (!SETTINGS_PAGES.some(([id]) => id === page)) return showToast('This Settings section is not available.', true);
+    if (page === 'bookkeeping' && !hasPermission('view.accounting')) return showToast('Your assigned role cannot view bookkeeping opening balances.', true);
     settingsPage = page;
     return showView('settings', { syncDrive: false });
   }

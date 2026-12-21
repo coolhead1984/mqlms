@@ -920,6 +920,40 @@ test('header shows the signed-in name as text and clears it on sign-out', () => 
   assert.equal(result.signedOut.hidden, true);
 });
 
+test('mobile presentation labels record cards and preserves expanded optional fields until desktop', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const details = {dataset:{},open:true};
+    const cells = [{dataset:{},colSpan:1},{dataset:{},colSpan:1}];
+    const table = {tHead:{rows:[{cells:[{textContent:'Client'},{textContent:'Amount'}]}]},
+      tBodies:[{rows:[{cells}]}],classList:{add() {}}};
+    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : [details];
+    window.matchMedia = () => ({matches:true});
+    updateMobileLayout();
+    const collapsed = !details.open;
+    details.open = true;
+    updateMobileLayout();
+    const retained = details.open;
+    window.matchMedia = () => ({matches:false});
+    updateMobileLayout();
+    return JSON.stringify({collapsed,retained,desktop:details.open,labels:cells.map((cell) => cell.dataset.mobileLabel)});
+  })()`, context));
+  assert.equal(result.collapsed, true);
+  assert.equal(result.retained, true);
+  assert.equal(result.desktop, true);
+  assert.deepEqual(result.labels, ['Client', 'Amount']);
+});
+
+test('mobile lead disclosure keeps every existing form field available', () => {
+  const context = appContext();
+  const html = vm.runInContext("state=hydrateState(makeDefaultState()); editingLeadId='new'; renderLeads()", context);
+  assert.match(html, /class="mobile-form-details"/);
+  for (const field of ['name','phone','project','status','followUpDate','email','source','googleLocation','salesperson','notes']) {
+    assert.equal([...html.matchAll(new RegExp(`name="${field}"`, 'g'))].length, 1);
+  }
+  assert.match(html, /name="phone"[^>]*required/);
+});
+
 test('mobile navigation can reopen after selecting a section', () => {
   const context = appContext();
   vm.runInContext(`

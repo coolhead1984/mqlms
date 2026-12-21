@@ -2657,7 +2657,8 @@ textarea.form-control {
   display: none;
 }
 
-.catalog-fields {
+.catalog-fields,
+.bookkeeping-setup-fields {
   border: 0;
   margin: 0;
   padding: 0;
@@ -4927,7 +4928,8 @@ textarea.form-control {
 
 .mobile-menu-button,
 .mobile-nav-backdrop,
-.mobile-bottom-nav {
+.mobile-bottom-nav,
+.mobile-sign-out {
   display: none;
 }
 
@@ -6431,6 +6433,17 @@ textarea.form-control {
 .financial-summary-values dt { color: var(--ink-soft); font-size: 11px; }
 .financial-summary-values dd { margin: 5px 0 0; font-weight: 700; overflow-wrap: anywhere; }
 
+.mobile-form-details > summary,
+.mobile-overview > summary {
+  display: none;
+}
+
+.mobile-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 @media screen {
   .application .page-content { max-width: none; padding: 20px 24px 32px; }
   .application .page-content .page-heading { align-items: center; margin-bottom: 18px; }
@@ -6456,4 +6469,179 @@ textarea.form-control {
   .application .page-content :is(.section-card-heading, .section-card-body, .panel-heading, .dashboard-chart-card) { padding: 12px; }
   .application .page-content .stat-value { font-size: 20px; }
   .dashboard-financial-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media screen and (max-width: 820px) {
+  .application [hidden] { display: none !important; }
+  .application .topbar {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 4px 10px;
+    padding: 8px max(14px, env(safe-area-inset-right)) 8px max(14px, env(safe-area-inset-left));
+  }
+  .application .topbar .breadcrumb { display: block; font-size: 15px; font-weight: 600; }
+  .application .topbar-right,
+  .application .topbar-right:has(> .button:not([hidden])) {
+    grid-column: 1 / -1;
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+  .application .topbar-right:has(#accountName[hidden]):not(:has(#webSignOutAction:not([hidden]))) { display: none; }
+  .application .topbar-right :is(#newLeadAction, #newQuoteAction) { display: none; }
+  .application .topbar-right .account-name { max-width: calc(100% - 90px); font-size: 13px; }
+  .application .topbar-right #webSignOutAction { min-width: 76px; min-height: 44px; font-size: 13px; }
+  .application .topbar:has(#webSignOutAction:not([hidden])) .breadcrumb { display: block; }
+  .application .mobile-sign-out:not([hidden]) {
+    display: flex;
+    justify-content: center;
+    margin: 16px 0;
+    flex-shrink: 0;
+  }
+  .application .mobile-bottom-nav { grid-template-columns: repeat(auto-fit, minmax(54px, 1fr)); }
+  .application .page-content { padding: 18px 14px calc(96px + env(safe-area-inset-bottom)); }
+  .application .page-content .page-heading { align-items: stretch; gap: 12px; }
+  .application .page-heading h1 { font-size: 25px; line-height: 1.2; }
+  .application .page-heading p { font-size: 13px; line-height: 1.6; }
+  .application .page-heading > .button { width: 100%; }
+  .application .page-content :is(.section-card-heading, .section-card-body, .panel-heading) { padding: 16px; }
+  .application .page-content .section-card-heading { flex-wrap: wrap; gap: 10px; }
+  .application .page-content .section-card-heading p { font-size: 12px; line-height: 1.5; }
+  .application .form-grid { gap: 16px; }
+  .application .form-control { border-radius: 9px; padding: 12px; }
+  .application .field-group { min-width: 0; }
+  .application .field-help { line-height: 1.5; overflow-wrap: anywhere; }
+  .application .button { white-space: normal; line-height: 1.35; }
+  .application .toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .application .bulk-toolbar { flex-wrap: wrap; gap: 10px; }
+  .application .accounting-tabs,
+  .application .settings-nav { margin-bottom: 14px; }
+  .application .accounting-tabs .button,
+  .application .settings-nav .button { white-space: nowrap; }
+  .application .mobile-form-details,
+  .application .mobile-overview {
+    margin: 16px 0;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+  }
+  .application :is(.mobile-form-details, .mobile-overview) > summary {
+    display: list-item;
+    min-height: 48px;
+    padding: 14px;
+    cursor: pointer;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .application .mobile-form-details > .form-grid { padding: 0 14px 14px; }
+  .application .mobile-export-details { margin: 0; }
+  .application .mobile-export-actions { display: grid; padding: 0 14px 14px; }
+  .application .mobile-overview .status-pie-chart { margin: 0; border: 0; }
+  .application .lead-stage-grid,
+  .application .project-phase-lanes {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 10px;
+    overscroll-behavior-x: contain;
+  }
+  .application :is(.lead-stage-card, .project-phase-lane) { min-width: 112px; flex: 0 0 auto; }
+  .application .lead-stage-card { min-height: 62px; }
+  .application .lead-form-actions {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 16px -8px -8px;
+    padding: 10px 8px;
+    border-top: 1px solid var(--line);
+    background: #fff;
+  }
+  .application .lead-form-actions .button { flex: 1 1 110px; }
+  .application .lead-action-spacer { display: none; }
+  .application .invoice-payment-entry,
+  .application .invoice-payment-edit { grid-template-columns: minmax(0, 1fr); }
+  .application .catalog-headings { display: none; }
+  .application .catalog-item-row {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px 0;
+  }
+  .application .catalog-item-row .field-group:nth-of-type(-n+2),
+  .application .catalog-row-actions { grid-column: 1 / -1; }
+  .application .catalog-item-row .field-label { display: block !important; }
+  .application .catalog-toolbar-actions { flex-wrap: wrap; }
+  .application .project-task-row { grid-template-columns: minmax(0, 1fr); }
+  .application .print-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .application table.mobile-record-table {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+    border: 0;
+  }
+  .application .mobile-record-table :is(thead, tbody, tfoot) { display: block; }
+  .application .mobile-record-table thead tr { display: block; }
+  .application .mobile-record-table thead th:not(:has(input)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .application .mobile-record-table thead th:has(input):not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+  .application .mobile-record-table thead th:has(input)::after { content: "Select all eligible records"; font-size: 13px; }
+  .application .mobile-record-table :is(tbody, tfoot) tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .application .mobile-record-table td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .application .mobile-record-table td::before {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--ink-soft);
+    content: attr(data-mobile-label);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .application .mobile-record-table td:has(.table-actions),
+  .application .mobile-record-table td:has([data-bulk-select]),
+  .application .mobile-record-table td[colspan],
+  .application .mobile-record-table td:first-child:not(:has(input)),
+  .application .mobile-record-table td:has([data-bulk-select]) + td { grid-column: 1 / -1; }
+  .application .mobile-record-table td:has([data-bulk-select]) { display: flex; align-items: center; gap: 8px; }
+  .application .mobile-record-table td:has([data-bulk-select])::after { content: "Select record"; color: var(--ink-soft); font-size: 12px; }
+  .application .mobile-record-table .table-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .application .mobile-record-table .table-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  .application .mobile-record-table .quote-group-row th { grid-column: 1 / -1; padding: 0; font-size: 12px; }
+  .application .dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

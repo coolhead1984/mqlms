@@ -105,6 +105,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   breadcrumbMarkup = (label) => originalBreadcrumb(label === 'Connect to Google Drive' ? 'Sign in' : label);
   const originalShowView = showView;
   const signOutButton = document.getElementById('webSignOutAction');
+  const mobileSignOutButton = document.getElementById('mobileSignOutAction');
   if (!signOutButton) throw new Error('The web sign-out control is missing.');
   showView = (view, options) => {
     const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings']
@@ -113,10 +114,12 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       updateNavigation();
       pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>No module access</h1><p>Ask an Admin to configure your role.</p></div></div>';
       signOutButton.hidden = false;
+      if (mobileSignOutButton) mobileSignOutButton.hidden = false;
       return;
     }
     const result = originalShowView(driveHistoryReady ? (hasPermission(permissionForView(view)) ? view : home) : 'dashboard', options);
     signOutButton.hidden = !driveHistoryReady;
+    if (mobileSignOutButton) mobileSignOutButton.hidden = !driveHistoryReady;
     return result;
   };
   const originalMerge = mergeDriveData;

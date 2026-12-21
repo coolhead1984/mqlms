@@ -530,12 +530,15 @@ test('signing out clears web session data before another user can sign in', asyn
   });
   await waitFor(() => vm.runInContext('driveHistoryReady', context));
   const stateKey = vm.runInContext('STORAGE_KEY', context);
+  assert.equal(vm.runInContext("document.getElementById('mobileSignOutAction').hidden", context), false);
+  assert.equal(vm.runInContext("document.getElementById('webSignOutAction').hidden", context), false);
   assert.match(sessionStorage.getItem(stateKey), /Private company/);
   handlers.click.find((entry) => entry.capture).handler({
     target: { closest: (selector) => selector === '[data-web-sign-out]' },
     preventDefault() {}
   });
   await waitFor(() => !vm.runInContext('driveHistoryReady', context));
+  assert.equal(vm.runInContext("document.getElementById('mobileSignOutAction').hidden", context), true);
   assert.equal(sessionStorage.getItem(stateKey), null);
   assert.notEqual(vm.runInContext('state.settings.companyName', context), 'Private company');
 });

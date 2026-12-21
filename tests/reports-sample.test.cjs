@@ -71,6 +71,72 @@ test('Settings navigation shows one section and preserves master-data editing in
   assert.match(viewerCatalog, /data-action="export-catalog-csv"/);
 });
 
+test('Settings bookkeeping initializes opening balances once and displays them read-only', () => {
+  const context = appContext();
+  context.FormData = class {
+    get(key) {
+      return { openingDate: '2026-01-01', bank1Name: 'Primary bank', bank1Balance: '1234.56',
+        bank2Name: 'Second bank', bank2Balance: '0', cashName: 'Petty cash', cashBalance: '50.25' }[key] || '';
+    }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    driveHistoryReady = true;
+    currentView = 'settings';
+    settingsPage = 'bookkeeping';
+    let shown = '';
+    showView = (view) => {shown = view;};
+    const before = renderSettings();
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:() => true});
+    const saved = hydrateState(JSON.parse(JSON.stringify(state)));
+    const after = renderSettings();
+    const original = JSON.stringify(state.bookkeeping);
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:() => true});
+    return JSON.stringify({before,after,book:saved.bookkeeping,shown,
+      unchanged:JSON.stringify(state.bookkeeping) === original,message:lastMessage});
+  })()`, context));
+  assert.match(result.before, /data-settings-page="bookkeeping" aria-current="page"/);
+  assert.match(result.before, /data-bookkeeping-form="setup"/);
+  assert.equal(result.shown, 'settings');
+  assert.equal(result.book.openingDate, '2026-01-01');
+  assert.deepEqual(result.book.accounts.map((account) => account.openingCents), [123456, 0, 5025]);
+  assert.match(result.after, /First-time setup is complete/);
+  assert.match(result.after, /Primary bank/);
+  assert.doesNotMatch(result.after, /data-bookkeeping-form="setup"/);
+  assert.equal(result.unchanged, true);
+  assert.match(result.message, /already set up/);
+});
+
+test('Settings opening balances respect bookkeeping permissions, connection and failed saves', () => {
+  const context = appContext();
+  context.FormData = class {
+    get(key) { return { openingDate:'2026-01-01',bank1Name:'Bank 1',bank2Name:'Bank 2',cashName:'Cash',
+      bank1Balance:'10',bank2Balance:'0',cashBalance:'0' }[key] || ''; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    settingsPage = 'bookkeeping';
+    currentView = 'settings';
+    driveHistoryReady = false;
+    const offline = renderBookkeepingOpeningBalances();
+    driveHistoryReady = true;
+    saveState = () => false;
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:() => true});
+    const rollback = state.bookkeeping === null;
+    hasPermission = (permission) => ['view.accounting','view.settings','settings.edit'].includes(permission);
+    const viewer = renderBookkeepingOpeningBalances();
+    hasPermission = (permission) => ['view.settings','settings.edit'].includes(permission);
+    const hidden = renderSettings();
+    handleAction({dataset:{action:'settings-section',settingsPage:'bookkeeping'}});
+    return JSON.stringify({offline,rollback,viewer,hidden,message:lastMessage});
+  })()`, context));
+  assert.match(result.offline, /bookkeeping-setup-fields" disabled/);
+  assert.equal(result.rollback, true);
+  assert.doesNotMatch(result.viewer, /data-bookkeeping-form="setup"/);
+  assert.doesNotMatch(result.hidden, /data-settings-page="bookkeeping"/);
+  assert.match(result.message, /cannot view bookkeeping/);
+});
+
 test('export all library items preserves CSV text and all configured package rates', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
