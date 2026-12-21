@@ -401,6 +401,55 @@ test('quotation validation rejects invalid legacy contact details but permits in
   assert.equal(vm.runInContext('state.quotes[0].clientPhone', context), '123');
 });
 
+test('saving a quotation discards untouched empty items without a validation error', () => {
+  const context = editContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    driveHistoryReady = true;
+    saveState = () => true;
+    const quote = quoteEdit.quote;
+    quote.clientName = 'Test Customer';
+    quote.clientPhone = '1234567890';
+    quote.items = [
+      {id:'heading',type:'header',title:'Bedroom'},
+      {id:'valid',type:'item',name:'Wardrobe',description:'',quantity:1,sft:1,
+        rates:Object.fromEntries(state.settings.packages.map((entry) => [entry.id,100]))},
+      {id:'blank',type:'item',name:'  ',description:'',catalogId:'',quantity:1,sft:1,rate:0,
+        rates:Object.fromEntries(state.settings.packages.map((entry) => [entry.id,0]))}
+    ];
+    let errors = [];
+    showToast = (message, error) => { if (error) errors.push(message); };
+    handleAction({dataset:{action:'save-quote'}});
+    return JSON.stringify({ids:state.quotes[0].items.map((item) => item.id),
+      status:state.quotes[0].status,errors});
+  })()`, context));
+  assert.deepEqual(result.ids, ['heading', 'valid']);
+  assert.equal(result.status, 'saved');
+  assert.deepEqual(result.errors, []);
+});
+
+test('empty item cleanup retains partially entered items and requires a billable item', () => {
+  for (const fields of [{ description: 'Customer requested shelving' }, { rate: 200 }, { quantity: 2 }, { catalogId: 'selected' }]) {
+    const context = editContext();
+    const result = JSON.parse(vm.runInContext(`(() => {
+      const quote = quoteEdit.quote;
+      quote.clientName = 'Test Customer';
+      quote.clientPhone = '1234567890';
+      quote.items = [{id:'partial',type:'item',name:'',description:'',quantity:1,sft:1,rate:0,
+        ...${JSON.stringify(fields)}}];
+      const valid = validateForPrint(quote);
+      return JSON.stringify({valid,ids:quote.items.map((item) => item.id),message:lastMessage});
+    })()`, context));
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.ids, ['partial']);
+    assert.match(result.message, /Enter a name/);
+  }
+  const context = editContext();
+  vm.runInContext(`quoteEdit.quote.clientName='Test Customer'; quoteEdit.quote.clientPhone='1234567890';
+    quoteEdit.quote.items=[{id:'blank',type:'item',name:'',quantity:1,sft:1,rate:0}];`, context);
+  assert.equal(vm.runInContext('validateForPrint(quoteEdit.quote)', context), false);
+  assert.match(vm.runInContext('lastMessage', context), /Add at least one line item/);
+});
+
 test('related copies have one approved snapshot and revised drafts do not alter it', () => {
   const context = appContext();
   vm.runInContext(`

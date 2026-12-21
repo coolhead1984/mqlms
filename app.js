@@ -7612,6 +7612,16 @@ function focusQuoteLineName(lineId) {
 }
 
 function validateForPrint(quote) {
+  if (quote === quoteEdit?.quote && !quote.approvals?.length) {
+    const items = quote.items.filter((item) => item.type !== 'item'
+      || String(item.name || '').trim() || String(item.description || '').trim() || item.catalogId
+      || Number(item.rate) || Object.values(item.rates || {}).some((rate) => Number(rate))
+      || ![0, 1].includes(Number(item.quantity ?? 1)) || ![0, 1].includes(Number(item.sft ?? 1)));
+    if (items.length !== quote.items.length) {
+      quote.items = items;
+      showView('builder', { syncDrive: false });
+    }
+  }
   const clientName = pageContent.querySelector('[data-quote-field="clientName"]');
   const clientPhone = pageContent.querySelector('[data-quote-field="clientPhone"]');
   if (!clientName && !splitPersonName(quote.clientName).name.trim()) {
