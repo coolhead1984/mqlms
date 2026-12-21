@@ -952,6 +952,112 @@ test('mobile lead disclosure keeps every existing form field available', () => {
     assert.equal([...html.matchAll(new RegExp(`name="${field}"`, 'g'))].length, 1);
   }
   assert.match(html, /name="phone"[^>]*required/);
+  const primaryFields = html.slice(html.indexOf('<form id="leadForm"'), html.indexOf('<details class="mobile-form-details"'));
+  assert.match(primaryFields, /data-action="use-lead-location"/);
+  assert.doesNotMatch(primaryFields, /name="(?:project|status|followUpDate|email|source|googleLocation|salesperson|notes)"/);
+});
+
+function leadLocationContext() {
+  const context = appContext();
+  vm.runInContext("driveHistoryReady=true; driveAccountEmail='sales@example.test'", context);
+  const input = { value: '' };
+  const link = { hidden: true, href: '' };
+  const status = { textContent: '' };
+  const button = { dataset: { action: 'use-lead-location' }, disabled: false, textContent: 'Use current location' };
+  const form = {
+    elements: { namedItem: () => input },
+    querySelector: (selector) => selector.includes('location-map') ? link : selector.includes('location-status') ? status : button
+  };
+  button.closest = () => form;
+  context.document.getElementById = () => form;
+  context.locationButton = button;
+  context.window.isSecureContext = true;
+  const requests = [];
+  context.navigator.geolocation = {
+    getCurrentPosition: (success, failure, options) => requests.push({ success, failure, options })
+  };
+  return { context, input, link, status, button, form, requests };
+}
+
+test('current location attaches a valid Maps link and waits for Save lead to persist it', () => {
+  const { context, input, link, button, form, requests } = leadLocationContext();
+  context.HTMLFormElement = class {};
+  Object.setPrototypeOf(form, context.HTMLFormElement.prototype);
+  form.reportValidity = () => true;
+  context.FormData = class {
+    get(name) { return { name: 'Mobile Lead', phone: '1234567890', status: 'new', googleLocation: input.value }[name] || ''; }
+  };
+  vm.runInContext("state=makeDefaultState(); editingLeadId='new'; validateDateFields=()=>true; saveState=()=>true; handleAction(locationButton); handleAction(locationButton); saveLeadFromForm()", context);
+  assert.equal(requests.length, 1);
+  assert.equal(button.disabled, true);
+  assert.equal(input.value, '');
+  assert.equal(vm.runInContext('state.leads.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /Wait for the current location/);
+  assert.equal(requests[0].options.enableHighAccuracy, true);
+  assert.equal(requests[0].options.maximumAge, 0);
+  requests[0].success({ coords: { latitude: 12.1234567, longitude: -77.9876543 } });
+  assert.equal(input.value, 'https://www.google.com/maps/search/?api=1&query=12.123457,-77.987654');
+  assert.equal(vm.runInContext('googleMapsUrl(locationButton.closest().elements.namedItem().value)', context), input.value);
+  assert.equal(link.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(vm.runInContext('state.leads.length', context), 0);
+  vm.runInContext('saveLeadFromForm()', context);
+  assert.equal(vm.runInContext('state.leads[0].googleLocation', context), input.value);
+});
+
+test('location failures preserve an existing link and allow retry', () => {
+  for (const [code, message] of [[1, /permission was denied/], [2, /location is unavailable/], [3, /timed out/]]) {
+    const { context, input, button, requests, status } = leadLocationContext();
+    input.value = 'https://maps.app.goo.gl/previous';
+    vm.runInContext('handleAction(locationButton)', context);
+    requests[0].failure({ code });
+    assert.equal(input.value, 'https://maps.app.goo.gl/previous');
+    assert.equal(button.disabled, false);
+    assert.match(status.textContent, message);
+    assert.match(vm.runInContext('lastMessage', context), message);
+    vm.runInContext('handleAction(locationButton)', context);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test('location callbacks do not change another form, a manually changed link or unauthorized lead data', () => {
+  for (const change of ['form', 'link', 'permission', 'account']) {
+    const { context, input, button, requests } = leadLocationContext();
+    vm.runInContext('handleAction(locationButton)', context);
+    if (change === 'form') context.document.getElementById = () => null;
+    if (change === 'link') input.value = 'https://maps.app.goo.gl/manual';
+    if (change === 'permission') vm.runInContext('hasPermission=()=>false', context);
+    if (change === 'account') vm.runInContext("driveAccountEmail='other@example.test'", context);
+    const previous = input.value;
+    requests[0].success({ coords: { latitude: 0, longitude: 0 } });
+    assert.equal(input.value, previous);
+    assert.equal(button.disabled, false);
+  }
+});
+
+test('location requires browser support, a secure connection and lead edit permission', () => {
+  for (const failure of ['unsupported', 'insecure', 'permission', 'exception']) {
+    const { context, button, requests } = leadLocationContext();
+    if (failure === 'unsupported') delete context.navigator.geolocation;
+    if (failure === 'insecure') context.window.isSecureContext = false;
+    if (failure === 'permission') vm.runInContext('hasPermission=()=>false', context);
+    if (failure === 'exception') context.navigator.geolocation.getCurrentPosition = () => { throw new Error('Location blocked'); };
+    vm.runInContext('handleAction(locationButton)', context);
+    assert.equal(requests.length, 0);
+    assert.equal(button.disabled, false);
+    assert.match(vm.runInContext('lastMessage', context), /does not support|HTTPS|does not have permission|Location blocked/);
+  }
+});
+
+test('current location accepts zero coordinates and rejects invalid coordinates', () => {
+  for (const [latitude, longitude, valid] of [[0, 0, true], [NaN, 10, false], [91, 10, false], [10, 181, false]]) {
+    const { context, input, button, requests, status } = leadLocationContext();
+    vm.runInContext('handleAction(locationButton)', context);
+    requests[0].success({ coords: { latitude, longitude } });
+    assert.equal(Boolean(input.value), valid);
+    assert.equal(button.disabled, false);
+    if (!valid) assert.match(status.textContent, /invalid location/);
+  }
 });
 
 test('mobile navigation can reopen after selecting a section', () => {

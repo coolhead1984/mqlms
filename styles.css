@@ -3451,6 +3451,23 @@ textarea.form-control {
   min-height: 73px;
 }
 
+.lead-location-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.lead-location-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.lead-location-actions > a[hidden] {
+  display: none;
+}
+
 .lead-form-actions {
   display: flex;
   align-items: center;
