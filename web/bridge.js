@@ -26,6 +26,8 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let saveGeneration = 0;
   let savedGeneration = 0;
   let savedWorkspace = null;
+  const hydrateWorkspace = (data) => hydrateState(webRole !== 'admin' && !client.modules.quotes
+    && data && !Object.hasOwn(data,'quotes') ? {...data,quotes:[]} : data);
   const writeSnapshot = (value) => {
     const normalized = hydrateState(value);
     const {currentView,currentQuoteId,currentInvoiceId,...businessData} = normalized;
@@ -155,7 +157,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
     }
     file.id = String(result.revision);
-    return hydrateState(result.data);
+    return hydrateWorkspace(result.data);
   };
   uploadDriveFile = async (_token, _folder, name, content, mimeType, fileId = '') => {
     if (name !== 'quote-studio-backup.json' || mimeType !== 'application/json' || typeof content !== 'string') {
@@ -262,7 +264,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       }
       if (!workspace.data) throw new Error('An administrator must initialize the workspace first.');
       observedRevision = workspace.revision;
-      state = hydrateState(workspace.data);
+      state = hydrateWorkspace(workspace.data);
       driveAccountEmail = user.email;
       driveAccountName = user.username;
       savedWorkspace = writeSnapshot(state);

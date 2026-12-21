@@ -64,7 +64,8 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_context')) {
         body = workspace;
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
-        body = remote.data === null ? [] : [{ revision: remote.revision, data: structuredClone(remote.data) }];
+        body = remote.data === null ? [] : [{ revision: remote.revision,
+          data: structuredClone(remote.projectRead ? remote.projectRead(remote.data) : remote.data) }];
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace') || url.endsWith('/rest/v1/rpc/quote_studio_reset_demo')) {
         const request = JSON.parse(options.body);
         remote.lastWrite = structuredClone(request.workspace_data);
@@ -551,6 +552,14 @@ test('Design and Sales land only in their modules and restricted saves send no o
       const {context,handlers,remote} = harness(storage(),role);
       remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
       remote.revision = 1;
+      if (role === 'sales') remote.data.quotes = JSON.parse(vm.runInContext('JSON.stringify(makeDemoData().quotes)',context));
+      const originalQuotes = structuredClone(remote.data.quotes);
+      if (role === 'sales') remote.projectRead = (data) => ({
+        version:data.version, workspaceResetId:data.workspaceResetId, bookkeepingResetId:data.bookkeepingResetId,
+        leads:data.leads, deletedLeadIds:data.deletedLeadIds,
+        settings:{companyName:data.settings.companyName,currency:data.settings.currency,
+          salesExecutives:data.settings.salesExecutives,leadPipelineStages:data.settings.leadPipelineStages}
+      });
       handlers.submit.find((entry) => entry.capture).handler({
         target:{id:'webSignInForm',values:{username:'test.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
       });
@@ -558,6 +567,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
       await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError',context));
       assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('driveConnectionError',context));
       assert.equal(vm.runInContext('currentView',context),home);
+      if (role === 'sales') assert.equal(vm.runInContext('state.quotes.length',context),0);
       for (const permission of allowed) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),true);
       for (const permission of denied) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),false);
       assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
@@ -569,6 +579,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
       assert.equal(saved.ledgerJournals,undefined);
       assert.equal(saved.projects,undefined);
       assert.equal(role === 'sales' ? saved.quotes : saved.leads,undefined);
+      if (role === 'sales') assert.deepEqual(remote.data.quotes,originalQuotes);
     }
 });
 
@@ -578,6 +589,12 @@ test('custom read-only and unassigned roles can connect and sign out without wri
         remote.modules = modules;
         remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
         remote.revision = 1;
+        if (!modules.quotes) remote.projectRead = (data) => ({
+          version:data.version,
+          settings:modules.settings ? Object.fromEntries(Object.entries(data.settings)
+            .filter(([key])=>!['roleAssignments','googleDriveClientId'].includes(key)))
+            : {companyName:data.settings.companyName,currency:data.settings.currency}
+        });
         handlers.submit.find((entry)=>entry.capture).handler({
           target:{id:'webSignInForm',values:{username:'review.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
         });
@@ -594,6 +611,29 @@ test('custom read-only and unassigned roles can connect and sign out without wri
         });
         await waitFor(()=>!vm.runInContext('driveHistoryReady',context));
       }
+});
+
+test('scoped login normalization does not accept corrupt workspace or incomplete quotation access data',async () => {
+  for (const [role,modules,data] of [
+    [true,{}, {version:1,settings:{}}],
+    ['reviewer',{quotes:'view'}, {version:1,settings:{}}],
+    ['sales',{leads:'edit'}, {version:1,settings:{},quotes:{}}],
+    ['sales',{leads:'edit'}, {settings:{}}],
+    ['sales',{leads:'edit'}, {version:1}]
+  ]) {
+    const {context,handlers,remote} = harness(storage(),role);
+    remote.modules = modules;
+    remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+    remote.revision = 1;
+    remote.projectRead = ()=>data;
+    handlers.submit.find((entry)=>entry.capture).handler({
+      target:{id:'webSignInForm',values:{username:'test.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+    });
+    await waitFor(()=>vm.runInContext('driveHistoryReady || driveConnectionError',context));
+    assert.equal(vm.runInContext('driveHistoryReady',context),false);
+    assert.match(vm.runInContext('driveConnectionError',context),/not a compatible Quote Studio data file/);
+    assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
+  }
 });
 
 test('Design payment deletion verifies its writable scope without replacing unrelated history',async () => {
