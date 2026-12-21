@@ -1,6 +1,7 @@
 'use strict';
 
 const webAccess = typeof module !== 'undefined' && module.exports ? require('./access.js') : globalThis.QuoteStudioAccess;
+const manageUsersPath = '/functions/v1/manage-users';
 
 function validatePublishableKey(key) {
   if (typeof key !== 'string' || !key) throw new Error('The Supabase publishable key is required.');
@@ -74,6 +75,9 @@ class QuoteStudioWebClient {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw new Error('The workspace service timed out. Check your connection and try again.');
       }
+      if (path === manageUsersPath && error instanceof TypeError) {
+        throw new Error('Could not reach user management. Check your connection, the manage-users deployment, and its APP_ORIGIN setting.', { cause: error });
+      }
       throw error;
     }
     if (!response.ok) {
@@ -92,7 +96,10 @@ class QuoteStudioWebClient {
         throw error;
       }
       if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
-      if (path === '/functions/v1/manage-users' && typeof detail?.error === 'string') throw new Error(detail.error);
+      if (path === manageUsersPath) {
+        if (response.status === 404) throw new Error('User management is not deployed. Deploy the manage-users Edge Function in the Supabase project used by this site.');
+        if (typeof detail?.error === 'string') throw new Error(detail.error);
+      }
       if (path.startsWith('/auth/v1/token') && [400,401].includes(response.status)) throw new Error('Invalid username or password.');
       throw new Error(`The workspace service rejected the request (${response.status}).`);
     }
@@ -214,7 +221,7 @@ class QuoteStudioWebClient {
   }
 
   async configureUser(data) {
-    return this.request('/functions/v1/manage-users', { method:'POST', token:await this.accessToken(), body:data });
+    return this.request(manageUsersPath, { method:'POST', token:await this.accessToken(), body:data });
   }
 }
 

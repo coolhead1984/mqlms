@@ -116,6 +116,19 @@ test('reports an authentication timeout without creating a session', async () =>
   assert.equal(client.session, null);
 });
 
+test('reports when the user management function has not been deployed', async () => {
+  const { client } = createClient([{ status: 404, body: { code: 'NOT_FOUND' } }]);
+  client.setSession(session());
+  await assert.rejects(client.configureUser({ action: 'create' }), /Deploy the manage-users Edge Function/);
+});
+
+test('gives deployment and origin checks when the browser cannot reach user management', async () => {
+  const { client } = createClient([]);
+  client.setSession(session());
+  client.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(client.configureUser({ action: 'create' }), /manage-users deployment, and its APP_ORIGIN/);
+});
+
 test('username login resolves to an internal authentication alias while legacy Admin email login stays supported',async () => {
   const {client,calls} = createClient([{status:200,body:session()},{status:200,body:session()}]);
   await client.signIn(' Design.One ','password');

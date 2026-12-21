@@ -75,6 +75,8 @@ Deploy in this order:
 
 The Edge Function is required for account creation, username changes and password resets. If authentication changes succeed but a subsequent role update fails, the UI reports the partial result explicitly. New account creation is rolled back when role setup fails. Real and demo Admins manage only their own workspace's members. Sample-history replacement preserves users/roles; use Settings to create separate demo test accounts rather than installing shared default passwords.
 
+If **Add user** reports a fetch error even though sign-in works, check the `OPTIONS` request to `/functions/v1/manage-users` in the browser's Network tab. `404` (`Requested function was not found`) means the function must be deployed in the same project as `SUPABASE_URL`. A successful preflight returns `204` with `Access-Control-Allow-Origin` matching the site's origin exactly. Set `APP_ORIGIN` to the origin shown in the address bar (scheme and hostname, plus port if used; no trailing slash or path).
+
 To try the preview in a new Supabase project:
 
 1. Run `web/workspace.sql` in the project's SQL editor **before deploying the updated web build**; without this migration, sign-in fails. Create separate test users in Supabase Authentication, then use the SQL editor to add each real administrator's UUID to `public.quote_studio_admins` and each real viewer's UUID to `public.quote_studio_viewers`. For a demo administrator, create a separate Auth user and insert its UUID into `public.quote_studio_members` with `workspace = 'demo'` and `role = 'admin'`:
