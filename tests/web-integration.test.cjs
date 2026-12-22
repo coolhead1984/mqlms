@@ -240,6 +240,53 @@ test('bookkeeping setup and entries persist through the web workspace and reload
   assert.equal(result, 7975);
 });
 
+test('Admin bank configuration is verified in cloud and preserves existing transactions', async () => {
+  const {context,handlers,remote} = harness();
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
+      openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100',
+      bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
+    submitBookkeeping({dataset:{bookkeepingForm:'owner-in'},reportValidity:()=>true,values:{
+      date:'2025-01-10',accountId:'bank1',amount:'20',party:'Owner'}});
+  `,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const entries = structuredClone(remote.data.bookkeeping.entries);
+  await vm.runInContext(`saveBankConfiguration({reportValidity:()=>true,values:{
+    accountId:'',name:'Later Bank',openingBalance:'50.25',openingDate:'2025-02-01'}})`,context);
+  assert.equal(remote.data.bookkeeping.accounts.length,4);
+  assert.equal(remote.data.bookkeeping.accounts[3].openingDate,'2025-02-01');
+  assert.equal(remote.data.bookkeeping.accounts[3].openingCents,5025);
+  assert.deepEqual(remote.data.bookkeeping.entries,entries);
+  assert.equal(remote.data.activityLog[0].entityType,'bookkeeping-account');
+  await vm.runInContext(`saveBankConfiguration({reportValidity:()=>true,values:{
+    accountId:'bank1',name:'Renamed Bank',openingBalance:'120'}})`,context);
+  assert.equal(remote.data.bookkeeping.accounts[0].name,'Renamed Bank');
+  assert.equal(remote.data.bookkeeping.accounts[0].openingCents,12000);
+  assert.deepEqual(remote.data.bookkeeping.entries,entries);
+  assert.equal(vm.runInContext("bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31').balances.get('bank1')",context),14000);
+  assert.equal(vm.runInContext("bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31').balances.get(state.bookkeeping.accounts[3].id)",context),0);
+  assert.match(remote.data.activityLog[0].label,/Bank A.*Renamed Bank/);
+  const revision = remote.revision;
+  await vm.runInContext(`saveBankConfiguration({reportValidity:()=>true,values:{
+    accountId:'',name:'Renamed Bank',openingBalance:'0',openingDate:'2025-02-01'}})`,context);
+  assert.equal(remote.revision,revision);
+  assert.match(vm.runInContext('toast.textContent',context),/already exists/);
+  remote.data.bookkeeping.accounts[0].name = 'Changed elsewhere';
+  remote.revision += 1;
+  await vm.runInContext(`saveBankConfiguration({reportValidity:()=>true,values:{
+    accountId:'bank1',name:'Stale rename',openingBalance:'130'}})`,context);
+  assert.equal(remote.revision,revision + 1);
+  assert.equal(remote.data.bookkeeping.accounts[0].name,'Changed elsewhere');
+  assert.match(vm.runInContext('toast.textContent',context),/changed elsewhere/i);
+  assert.equal(vm.runInContext('driveHistoryReady',context),false);
+});
+
 test('bookkeeping reset preserves invoices and rejects stale bookkeeping after verification', async () => {
   const { context, handlers, remote } = harness();
   context.confirm = () => true;

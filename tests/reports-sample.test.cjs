@@ -71,7 +71,7 @@ test('Settings navigation shows one section and preserves master-data editing in
   assert.match(viewerCatalog, /data-action="export-catalog-csv"/);
 });
 
-test('Settings bookkeeping initializes opening balances once and displays them read-only', () => {
+test('Settings bookkeeping initializes opening balances once and offers account management to Admin', () => {
   const context = appContext();
   context.FormData = class {
     get(key) {
@@ -100,7 +100,8 @@ test('Settings bookkeeping initializes opening balances once and displays them r
   assert.equal(result.shown, 'settings');
   assert.equal(result.book.openingDate, '2026-01-01');
   assert.deepEqual(result.book.accounts.map((account) => account.openingCents), [123456, 0, 5025]);
-  assert.match(result.after, /First-time setup is complete/);
+  assert.match(result.after, /data-bank-config-form/);
+  assert.match(result.after, /Add bank account/);
   assert.match(result.after, /Primary bank/);
   assert.doesNotMatch(result.after, /data-bookkeeping-form="setup"/);
   assert.equal(result.unchanged, true);
@@ -135,6 +136,20 @@ test('Settings opening balances respect bookkeeping permissions, connection and 
   assert.doesNotMatch(result.viewer, /data-bookkeeping-form="setup"/);
   assert.doesNotMatch(result.hidden, /data-settings-page="bookkeeping"/);
   assert.match(result.message, /cannot view bookkeeping/);
+});
+
+test('bank configuration is hidden and rejected for a bookkeeping editor who is not Admin', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    driveAccountEmail = 'editor@example.test';
+    state.settings.roleAssignments = [{email:driveAccountEmail,role:'sales'}];
+    hasPermission = (permission) => permission === 'view.accounting' || permission === 'accounting.edit';
+    driveHistoryReady = true;
+  `, context);
+  assert.doesNotMatch(vm.runInContext('renderBookkeepingOpeningBalances()',context),/data-bank-config-form/);
+  await vm.runInContext("saveBankConfiguration({reportValidity:()=>true})",context);
+  assert.match(vm.runInContext('lastMessage',context),/Only an Admin/);
 });
 
 test('export all library items preserves CSV text and all configured package rates', () => {

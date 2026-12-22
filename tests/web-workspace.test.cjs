@@ -258,6 +258,8 @@ test('bookkeeping editors append entries but cannot reset or rewrite financial h
   await db.query("select public.quote_studio_save_workspace(0,$1::jsonb)",[JSON.stringify({bookkeeping:book,invoices:[]})]);
   await asUser(db,editor);
   for (const changed of [{},null,{...book,entries:[]},{...book,currency:'USD'},
+    {...book,accounts:[...book.accounts,{id:'bank3',name:'New bank',openingCents:100,openingDate:'2026-02-01'}]},
+    {...book,accounts:book.accounts.map((account) => account.id === 'bank1' ? {...account,name:'Renamed',openingCents:100} : account)},
     {...book,entries:[{...book.entries[0],amountCents:1}]}]) {
     await assert.rejects(db.query("select public.quote_studio_save_workspace(1,$1::jsonb)",[JSON.stringify({bookkeeping:changed})]),/Only Admin can reset/);
   }

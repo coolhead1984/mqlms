@@ -114,7 +114,7 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
       unallocated:fullData.unallocated.length});
   })()`, context));
   const { quoteArea, quoteTotals, catalogHtml, materialsHtml, previewHtml, ...summary } = result;
-  assert.deepEqual(summary, {balances:[['bank1',11300000],['bank2',4650000],['cash',500000]],
+  assert.deepEqual(summary, {balances:[['bank1',11300000],['bank2',4550000],['cash',500000],['sample-bank',400000]],
     collections:3000000, spending:1600000, receivables:2000000, advances:3000000, payable:500000,
     counts:[10,13,10,13,10,16], linked:true, linkedProjects:7, matchedProjects:true, multiPackage:true,
     finishes:true, selectedFinishes:true, titledClients:true, leadStatuses:true, customLeadStage:true, projectTasks:true,
@@ -211,6 +211,54 @@ test('bookkeeping calculates period activity, allocations, partial bills and his
   assert.match(result.reports['profit-loss'], /Expenses paid: <strong>₹30\.00<\/strong>/);
   assert.match(result.reports.owners, /Contributions/);
   assert.match(result.reports['balance-sheet'], /not a formal balance sheet/i);
+});
+
+test('added banks start on their own dates and reject transactions before opening', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    const bank = {id:'new-bank',name:'New bank',openingCents:5000,openingDate:'2025-01-15'};
+    const transfer = makeEntry('transfer','new-transfer',{date:'2025-01-20',accountId:'bank1',toAccountId:'new-bank',amountCents:500});
+    state.bookkeeping = normalizeBookkeeping({...book,accounts:[...book.accounts,bank],entries:[...book.entries,transfer]});
+    const before = bookkeepingData(state,period,'2025-01-14').balances.get('new-bank');
+    const after = bookkeepingData(state,period,'2025-01-20').balances.get('new-bank');
+    let invalidTransfer = false;
+    try { normalizeBookkeeping({...state.bookkeeping,entries:[...book.entries,{...transfer,date:'2025-01-14'}]}); } catch (error) { invalidTransfer = /invalid/i.test(error.message); }
+    state.bookkeeping.entries = state.bookkeeping.entries.map((entry) => entry.id === 'allocation' ? {...entry,accountId:'new-bank'} : entry);
+    const invalidReceipt = bookkeepingData(state,period,'2025-01-20').receipts.find((entry) => entry.paymentId === 'paid');
+    bookkeepingTab = 'collections';
+    const html = renderBookkeeping();
+    return JSON.stringify({before,after,invalidTransfer,invalidReceipt,html});
+  })()`, context));
+  assert.equal(result.before, 0);
+  assert.equal(result.after, 5500);
+  assert.equal(result.invalidTransfer, true);
+  assert.equal(result.invalidReceipt.accountId, '');
+  assert.equal(result.invalidReceipt.invalidAccountId, 'new-bank');
+  assert.match(result.html, /Payment predates its assigned account; reassign it/);
+});
+
+test('bookkeeping rejects new entries and allocations dated before an account opens', () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key]; } };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.bookkeeping = normalizeBookkeeping({...book,accounts:[...book.accounts,{id:'new-bank',name:'New bank',openingCents:0,openingDate:'2025-01-15'}]});
+    driveHistoryReady = true;
+    let message = '';
+    showToast = (text) => { message = text; };
+    const form = (type,values) => ({dataset:{bookkeepingForm:type},reportValidity:()=>true,values});
+    submitBookkeeping(form('allocation',{accountId:'new-bank',invoiceId:'invoice',paymentId:'paid'}));
+    const allocationError = message;
+    submitBookkeeping(form('transfer',{date:'2025-01-14',accountId:'bank1',toAccountId:'new-bank',amount:'1'}));
+    const destinationError = message;
+    submitBookkeeping(form('owner-in',{date:'2025-01-14',accountId:'new-bank',amount:'1',party:'Owner'}));
+    return JSON.stringify({allocationError,destinationError,sourceError:message,count:state.bookkeeping.entries.length});
+  })()`, context));
+  assert.match(result.allocationError, /before the selected account opening date/);
+  assert.match(result.destinationError, /before the destination account opening date/);
+  assert.match(result.sourceError, /before the selected account opening date/);
+  assert.equal(result.count, 6);
 });
 
 test('bookkeeping rejects conflicting allocations and invalid bill histories when merging', () => {

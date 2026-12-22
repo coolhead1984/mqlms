@@ -2665,6 +2665,26 @@ textarea.form-control {
   min-width: 0;
 }
 
+.bank-config-list {
+  display: grid;
+  gap: 10px;
+}
+
+.bank-config-item {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 12px;
+}
+
+.bank-config-item > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.bank-config-item[open] > summary {
+  margin-bottom: 12px;
+}
+
 .catalog-toolbar-actions,
 .catalog-row-actions {
   display: flex;

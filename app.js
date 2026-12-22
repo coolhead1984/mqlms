@@ -503,6 +503,7 @@ function permissionForInput(target) {
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
   if (target.closest('#leadForm')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('[data-bank-config-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]')) return 'accounting.edit';
   if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
   if (target.closest('#accountingForm') || target.closest('#ledgerJournalForm')) return 'accounting.edit';
@@ -963,16 +964,19 @@ function normalizeBookkeeping(value) {
   const invalid = () => { throw new Error('Bookkeeping data is invalid. Preserve the workspace backup before reconnecting.'); };
   if (typeof value !== 'object' || value.version !== 1 || !validAccountingDate(value.openingDate)
     || !CURRENCY_OPTIONS.some(([code]) => code === value.currency) || !Array.isArray(value.accounts)
-    || value.accounts.length !== 3 || !Array.isArray(value.entries)) invalid();
+    || value.accounts.length < 3 || !Array.isArray(value.entries)) invalid();
   const accounts = value.accounts.map((account) => {
     if (!account || typeof account.id !== 'string' || !account.id || typeof account.name !== 'string'
       || !account.name.trim() || account.name.length > 100 || !Number.isSafeInteger(account.openingCents)
-      || account.openingCents < 0 || account.openingCents > ACCOUNTING_MAX_CENTS) invalid();
-    return { id: account.id, name: account.name, openingCents: account.openingCents };
+      || account.openingCents < 0 || account.openingCents > ACCOUNTING_MAX_CENTS
+      || (account.openingDate !== undefined && (!validAccountingDate(account.openingDate) || account.openingDate < value.openingDate))) invalid();
+    return { id: account.id, name: account.name, openingCents: account.openingCents,
+      ...(account.openingDate !== undefined ? { openingDate: account.openingDate } : {}) };
   });
   if (new Set(accounts.map((account) => account.id)).size !== accounts.length
     || new Set(accounts.map((account) => account.name.trim().toLocaleLowerCase())).size !== accounts.length) invalid();
   const ids = new Set(accounts.map((account) => account.id));
+  const accountDates = new Map(accounts.map((account) => [account.id, account.openingDate || value.openingDate]));
   const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES];
   const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
@@ -1020,6 +1024,8 @@ function normalizeBookkeeping(value) {
     if (entry.type === 'vendor-payment' && (entry.date < byId.get(entry.billId).date || (voided.has(entry.billId) && !voided.has(entry.id)))) invalid();
     if (entry.type === 'void' && (!byId.has(entry.targetId) || byId.get(entry.targetId).type === 'void')) invalid();
     if (!['bill', 'allocation', 'void'].includes(entry.type) && entry.date < value.openingDate) invalid();
+    if (cashTypes.includes(entry.type) && (entry.date < accountDates.get(entry.accountId)
+      || (entry.type === 'transfer' && entry.date < accountDates.get(entry.toAccountId)))) invalid();
     if (entry.type === 'allocation' && !voided.has(entry.id)) {
       const key = `${entry.invoiceId}\u0000${entry.paymentId}`;
       if (activeAllocations.has(key)) throw new Error('Conflicting account assignments for an invoice payment. Preserve both copies and resolve the conflict.');
@@ -1064,7 +1070,9 @@ function bookkeepingData(data, period, through) {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))) {
     allocations.set(`${entry.invoiceId}\u0000${entry.paymentId}`, entry.accountId);
   }
-  const balances = new Map(book.accounts.map((account) => [account.id, account.openingCents]));
+  const accountDates = new Map(book.accounts.map((account) => [account.id, account.openingDate || book.openingDate]));
+  const balances = new Map(book.accounts.map((account) => [account.id,
+    through >= accountDates.get(account.id) ? account.openingCents : 0]));
   const change = (accountId, amount) => {
     const total = balances.get(accountId) + amount;
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping balances exceed the supported precision.');
@@ -1094,10 +1102,14 @@ function bookkeepingData(data, period, through) {
       }
       if (payment.date > through) continue;
       receivedThrough += cents;
-      const accountId = allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
+      let accountId = allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
+      const invalidAccountId = accountId && payment.date >= book.openingDate && payment.date < accountDates.get(accountId) ? accountId : '';
+      if (invalidAccountId) accountId = '';
       receipts.push({ invoiceId: invoice.id, paymentId: payment.id, number: invoice.number,
-        party: invoice.clientName, date: payment.date, amountCents: cents, accountId });
-      if (payment.date >= book.openingDate && accountId) change(accountId, cents);
+        party: invoice.clientName, date: payment.date, amountCents: cents, accountId, invalidAccountId });
+      if (payment.date >= book.openingDate && accountId) {
+        change(accountId, cents);
+      }
     }
     if (!validAccountingDate(issued)) {
       missingInvoiceDates += 1;
@@ -3968,6 +3980,53 @@ function bookkeepingAccountOptions(book, selected = '') {
   ).join('')}`;
 }
 
+async function saveBankConfiguration(form) {
+  if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can manage bank accounts and opening balances.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const id = String(values.get('accountId') || '');
+  const name = String(values.get('name') || '').trim();
+  const book = normalizeBookkeeping(state.bookkeeping);
+  const existing = book?.accounts.find((account) => account.id === id);
+  if (!book || (id && !existing)) return showToast('The account is unavailable. Reconnect and try again.', true);
+  let openingCents;
+  try {
+    openingCents = bookkeepingAmount(String(values.get('openingBalance') || ''), true);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Enter a valid opening balance.', true);
+  }
+  const openingDate = existing ? (existing.openingDate || book.openingDate) : String(values.get('openingDate') || '');
+  if (!name || name.length > 100 || !validAccountingDate(openingDate) || openingDate < book.openingDate || openingDate > localDateString()) {
+    return showToast('Enter an account name and a valid opening date between the bookkeeping start and today.', true);
+  }
+  if (book.accounts.some((account) => account.id !== id && account.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase())) {
+    return showToast('An account with that name already exists.', true);
+  }
+  if (existing && existing.name === name && existing.openingCents === openingCents) return showToast('No account changes to save.');
+  if (existing && existing.openingCents !== openingCents && !window.confirm(`Change the opening balance for ${existing.name}? Past and current balance reports will be recalculated. This does not change transactions.`)) return;
+  const expected = JSON.stringify({ ...book, entries: [] });
+  const accountId = id || makeId('bank');
+  await commitLedgerChange((data) => {
+    if (roleForSettings(data.settings) !== 'admin') throw new Error('Your Admin role changed. Reconnect before saving.');
+    const latest = normalizeBookkeeping(data.bookkeeping);
+    if (!latest || JSON.stringify({ ...latest, entries: [] }) !== expected) {
+      throw new Error('Bank settings changed elsewhere. Reconnect and review them before saving.');
+    }
+    const account = existing
+      ? { ...existing, name, openingCents }
+      : { id: accountId, name, openingCents, openingDate };
+    data.bookkeeping = normalizeBookkeeping({ ...latest, accounts: existing
+      ? latest.accounts.map((item) => item.id === id ? account : item)
+      : [...latest.accounts, account] });
+    const label = existing
+      ? `Account ${existing.name} → ${name}; opening balance ${money(existing.openingCents / 100, book.currency)} → ${money(openingCents / 100, book.currency)}`
+      : `Bank ${name}; opening balance ${money(openingCents / 100, book.currency)} on ${openingDate}`;
+    data.activityLog = [{ id: makeId('activity'), action: existing ? 'updated' : 'created',
+      entityType: 'bookkeeping-account', entityId: accountId, label, ...currentActor(), at: new Date().toISOString() },
+    ...data.activityLog].slice(0, 500);
+  }, 'Bank settings saved and verified.', '*');
+}
+
 function bookkeepingEntry(type, values = {}) {
   return {
     id: makeId('book'), type, date: values.date || localDateString(), createdAt: new Date().toISOString(),
@@ -4047,6 +4106,7 @@ function submitBookkeeping(form) {
       const payment = invoice?.payments.find((item) => item.id === paymentId);
       if (!payment || invoice.snapshot.companyDetails.currency !== book.currency) throw new Error('The invoice payment is unavailable in this bookkeeping currency.');
       if (!validAccountingDate(payment.date) || payment.date < book.openingDate) throw new Error('Only payments dated on or after the opening date can be allocated.');
+      if (payment.date < (account.openingDate || book.openingDate)) throw new Error('The payment date cannot be before the selected account opening date.');
       const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
       replacedAllocations = book.entries.filter((item) => item.type === 'allocation' && item.invoiceId === invoiceId
         && item.paymentId === paymentId && !voided.has(item.id)).map((item) => bookkeepingEntry('void', { targetId: item.id }));
@@ -4054,13 +4114,16 @@ function submitBookkeeping(form) {
     } else {
       const date = read('date');
       if (!validAccountingDate(date) || date < book.openingDate) throw new Error('Choose a valid date on or after the opening date.');
+      if (date < (account.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the selected account opening date.');
       const amountCents = bookkeepingAmount(read('amount'));
       const party = read('party');
       const description = read('description');
       if (party.length > 160 || description.length > 500) throw new Error('The name or description is too long.');
       if (type === 'transfer') {
         const toAccountId = read('toAccountId');
-        if (!book.accounts.some((item) => item.id === toAccountId) || accountId === toAccountId) throw new Error('Choose two different accounts.');
+        const destination = book.accounts.find((item) => item.id === toAccountId);
+        if (!destination || accountId === toAccountId) throw new Error('Choose two different accounts.');
+        if (date < (destination.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the destination account opening date.');
         entry = bookkeepingEntry(type, { date, amountCents, accountId, toAccountId, description });
       } else if (type === 'vendor-payment') {
         const billId = read('billId');
@@ -4245,10 +4308,23 @@ function renderBookkeepingOpeningBalances() {
   if (!hasPermission('view.accounting')) return '<p class="report-notice">Your assigned role cannot view bookkeeping opening balances.</p>';
   const book = normalizeBookkeeping(state.bookkeeping);
   if (book) {
-    return `<section class="section-card"><div class="section-card-heading"><div><h2>Bookkeeping opening balances</h2><p>Recorded at the start of ${escapeHtml(book.openingDate)} in ${escapeHtml(book.currency)}.</p></div></div>
-      <div class="section-card-body"><div class="stat-grid">${book.accounts.map((account) =>
-        `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(account.openingCents / 100, book.currency)}</div></div></article>`).join('')}</div>
-      <p class="field-help">First-time setup is complete. Opening balances, account names and currency cannot be changed here. These are opening balances, not current balances; use Bookkeeping to record later movements.</p></div></section>`;
+    const admin = currentRole() === 'admin' && hasPermission('*');
+    const enabled = driveHistoryReady && navigator.onLine;
+    const accountForm = (account) => `<form data-bank-config-form><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}>
+      <input type="hidden" name="accountId" value="${escapeHtml(account?.id || '')}">
+      <div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Account name</span><input class="form-control" name="name" maxlength="100" required value="${escapeHtml(account?.name || '')}"></label>
+        <label class="field-group"><span class="field-label">Opening balance (${escapeHtml(book.currency)})</span><input class="form-control" name="openingBalance" type="number" min="0" max="1000000000" step="0.01" value="${account ? (account.openingCents / 100).toFixed(2) : '0.00'}" required></label>
+        ${account ? `<div class="field-group"><span class="field-label">Opening date</span><span>${escapeHtml(account.openingDate || book.openingDate)}</span></div>`
+          : `<label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="openingDate" min="${escapeHtml(book.openingDate)}" max="${localDateString()}" value="${localDateString()}" required></label>`}
+      </div><button class="button button-secondary" type="submit">${account ? 'Save account' : 'Add bank account'}</button></fieldset></form>`;
+    return `<section class="section-card"><div class="section-card-heading"><div><h2>Bank and cash accounts</h2><p>Opening balances in ${escapeHtml(book.currency)}; current balances include recorded movements.</p></div></div>
+      <div class="section-card-body">${!enabled && admin ? '<p class="report-notice">Connect to the workspace before changing accounts.</p>' : ''}
+      ${admin ? `<div class="bank-config-list">${book.accounts.map((account) => `<details class="bank-config-item"><summary>${escapeHtml(account.name)} · ${money(account.openingCents / 100, book.currency)} opening</summary>${accountForm(account)}</details>`).join('')}
+        <details class="bank-config-item"><summary>Add a bank account</summary>${accountForm(null)}</details></div>`
+        : `<div class="stat-grid">${book.accounts.map((account) =>
+          `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(account.openingCents / 100, book.currency)}</div><div class="stat-detail">From ${escapeHtml(account.openingDate || book.openingDate)}</div></div></article>`).join('')}</div><p class="field-help">Only an Admin can manage accounts and opening balances.</p>`}
+      <p class="field-help">Opening balances are recorded at the start of each account's opening date. Changing one recalculates past and current balance reports. Record later movements in Bookkeeping; do not include them twice. Currency cannot be changed after setup.</p></div></section>`;
   }
   if (!hasPermission('accounting.edit')) return '<p class="report-notice">A bookkeeping editor must set up opening balances.</p>';
   const enabled = driveHistoryReady && navigator.onLine;
@@ -4286,15 +4362,17 @@ function renderBookkeeping() {
   let content = '';
   if (bookkeepingTab === 'accounts') {
     content = `<div class="stat-grid">${book.accounts.map((account) => `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(data.balances.get(account.id) / 100, book.currency)}</div></div></article>`).join('')}</div>
-      <p class="field-help">Balances start on ${escapeHtml(book.openingDate)} and exclude unallocated payments. Transfers are not income or spending.</p>
+      <p class="field-help">Each account starts on its opening date. Balances exclude unallocated payments. Transfers are not income or spending.</p>
       <div class="stat-grid">${[['Customer advances held (liability)', data.customerAdvances], ['Vendor bills due (liability)', data.billRows.reduce((total, bill) => total + bill.dueCents, 0)], ['Other liabilities', data.liabilitiesCents]].map(([label, cents]) =>
         `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${money(cents / 100, book.currency)}</div></div></article>`).join('')}</div>
       <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
+      ${renderBookkeepingOpeningBalances()}
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       <section class="section-card"><div class="section-card-heading"><h2>Transfers</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => entry.type === 'transfer'))}</div></section>`;
   } else if (bookkeepingTab === 'collections') {
     content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received</h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Amount</th><th>Account</th></tr></thead><tbody>
       ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td>
+        ${receipt.invalidAccountId ? '<p class="report-notice">Payment predates its assigned account; reassign it.</p>' : ''}
         ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
       </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
   } else if (bookkeepingTab === 'entries') {
@@ -4538,6 +4616,8 @@ function addSampleBookkeeping(sample) {
   const date = localDateString();
   const opening = new Date();
   opening.setDate(opening.getDate() - 90);
+  const laterOpening = new Date();
+  laterOpening.setDate(laterOpening.getDate() - 30);
   const accounts = normalizeExpenseCategories(sample.settings.expenseCategories);
   const defaults = new Set(defaultExpenseCategories().map((entry) => entry.id));
   // Prefer the workspace's own ledger accounts so configured names appear in the samples.
@@ -4569,7 +4649,8 @@ function addSampleBookkeeping(sample) {
     accounts: [
       { id: 'bank1', name: 'Bank 1', openingCents: 10000000 },
       { id: 'bank2', name: 'Bank 2', openingCents: 2000000 },
-      { id: 'cash', name: 'Cash', openingCents: 500000 }
+      { id: 'cash', name: 'Cash', openingCents: 500000 },
+      { id: 'sample-bank', name: 'Sample added bank', openingCents: 300000, openingDate: localDateString(laterOpening) }
     ],
     entries: [
       ...allocations, bill,
@@ -4588,6 +4669,7 @@ function addSampleBookkeeping(sample) {
       ...ledgerEntry('liability-out', liability, { accountId: 'bank2', party: 'Sample Lender',
         description: 'Fictional loan repayment', amountCents: 500000 }),
       create('transfer', { accountId: 'bank1', toAccountId: 'cash', description: 'Fictional cash transfer', amountCents: 200000 }),
+      create('transfer', { accountId: 'bank2', toAccountId: 'sample-bank', description: 'Fictional bank transfer', amountCents: 100000 }),
       create('owner-in', { accountId: 'bank2', party: 'Sample Owner', description: 'Fictional owner contribution', amountCents: 1000000 }),
       create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
     ]
@@ -11100,6 +11182,10 @@ document.addEventListener('submit', (event) => {
   if (event.target instanceof HTMLFormElement && event.target.dataset.bookkeepingForm !== undefined) {
     event.preventDefault();
     return event.target.dataset.bookkeepingForm === 'bill' ? saveVendorBill(event.target) : submitBookkeeping(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.bankConfigForm !== undefined) {
+    event.preventDefault();
+    return void saveBankConfiguration(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'accountingForm') {
     event.preventDefault();
