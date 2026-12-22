@@ -3450,6 +3450,17 @@ textarea.form-control {
   scroll-margin-top: 80px;
 }
 
+.password-field {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.password-field .form-control {
+  flex: 1;
+  min-width: 0;
+}
+
 .sales-capture {
   box-sizing: border-box;
   width: min(100%, 30rem);

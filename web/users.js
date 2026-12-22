@@ -35,7 +35,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
     return `<form data-cloud-user-form class="form-grid form-grid-three">
       <input type="hidden" name="userId" value="${escapeHtml(user.user_id || '')}">
       <label class="field-group"><span class="field-label">Username</span><input class="form-control" name="username" autocomplete="off" required maxlength="40" value="${escapeHtml(user.username || '')}"></label>
-      <label class="field-group"><span class="field-label">${user.user_id ? 'New password (leave blank to keep)' : 'Password'}</span><input class="form-control" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" ${user.user_id ? '' : 'required'}></label>
+      <label class="field-group"><span class="field-label">${user.user_id ? 'New password (leave blank to keep)' : 'Password'}</span><span class="password-field"><input class="form-control" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="72" ${user.user_id ? '' : 'required'}><button class="button button-secondary button-small" type="button" data-toggle-password aria-pressed="false">Show</button></span></label>
       <label class="field-group"><span class="field-label">Role</span>${own ? '<input type="hidden" name="role" value="admin"><input class="form-control" readonly value="Admin">'
         : `<select class="form-control" name="role" required>${roleOptions(user.role || 'designer')}</select>`}</label>
       <label class="field-group"><span class="field-label">Account access</span>${own ? '<input type="hidden" name="active" value="on">Your Admin account stays active.'
@@ -80,8 +80,21 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
           `<details><summary>${escapeHtml(role.name)}</summary>${roleForm(role)}</details>`).join('')}
     </div></section>`;
   };
+  const setPasswordVisible = (form, visible) => {
+    const input = form?.querySelector('[name="password"]');
+    const toggle = form?.querySelector('[data-toggle-password]');
+    if (!input || !toggle) return;
+    input.type = visible ? 'text' : 'password';
+    toggle.textContent = visible ? 'Hide' : 'Show';
+    toggle.setAttribute('aria-pressed', String(visible));
+  };
   document.addEventListener('click',(event) => {
     if (event.target.closest('[data-cloud-users-refresh]') && isAdmin()) void refresh();
+    const toggle = event.target.closest('[data-toggle-password]');
+    if (toggle && isAdmin()) {
+      const form = toggle.closest('[data-cloud-user-form]');
+      setPasswordVisible(form, form?.querySelector('[name="password"]')?.type === 'password');
+    }
   });
   document.addEventListener('submit',(event) => {
     const form = event.target;
@@ -99,6 +112,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
             username:QuoteStudioAccess.normalizeUsername(values.get('username')),role:values.get('role'),
             active:values.get('active') === 'on',...(values.get('password') ? {password:values.get('password')} : {})});
           form.querySelector('[name="password"]').value = '';
+          setPasswordVisible(form, false);
           showToast('User configuration saved. Sign in with the configured username.');
         } else {
           const modules = Object.fromEntries(QuoteStudioAccess.modules.map(([id]) => [id,values.get(`module-${id}`)])
