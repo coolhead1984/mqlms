@@ -20,6 +20,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let webWorkspace = '';
   let verifiedUserId = '';
   let recoveryAuthorized = false;
+  let legacySalesRecovery = false;
   let storageCleanupError = '';
   let initialConnect = false;
   let startupInitialized = false;
@@ -47,6 +48,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       try {
         appStorage.setItem(recoveryKey, JSON.stringify({
           userId: verifiedUserId, workspace: webWorkspace, role: webRole, modules: client.modules,
+          ...(webRole === 'sales' ? { salesLeadScope:true } : {}),
           state, quotationDrafts: storedQuoteEdits, invoiceDrafts: invoiceEditRecovery
         }));
         recoveryAuthorized = true;
@@ -89,9 +91,10 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       <p class="cloud-intro">Sign in with your assigned real or demo workspace account.</p>
       ${driveConnectionError ? `<div class="drive-connection-error" role="alert">${escapeHtml(driveConnectionError)}</div>` : ''}
       ${appStorage.getItem(recoveryKey) && recoveryAuthorized ? `<div class="drive-connection-error" role="alert">
+        ${legacySalesRecovery ? '<p>This older recovery may contain other users’ leads. Keep this tab open and contact an Admin before discarding it.</p>' : `
         <p>Unsaved local changes need review. Download a recovery copy before discarding them and reconnecting.</p>
         <button class="button button-secondary" type="button" data-web-retry>Retry cloud save</button>
-        <button class="button button-secondary" type="button" data-web-recovery>Download recovery</button>
+        <button class="button button-secondary" type="button" data-web-recovery>Download recovery</button>`}
         <button class="button button-secondary" type="button" data-web-discard>Discard local recovery</button>
       </div>` : ''}
       <form id="webSignInForm">
@@ -181,6 +184,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   async function connect(retryRecovery = false) {
     if (storageCleanupError) throw new Error(storageCleanupError);
     recoveryAuthorized = false;
+    legacySalesRecovery = false;
     const user = await client.verifyAccess();
     const recovery = appStorage.getItem(recoveryKey);
     if (recovery) {
@@ -197,6 +201,10 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
         throw new Error('Local recovery belongs to another account or workspace. Sign in to the original workspace to review it.');
       }
       recoveryAuthorized = true;
+      if (user.role === 'sales' && saved.salesLeadScope !== true) {
+        legacySalesRecovery = true;
+        throw new Error('Older Sales recovery requires Admin review before reconnecting.');
+      }
       try {
         state = hydrateState(saved.state);
         if (!saved.quotationDrafts || typeof saved.quotationDrafts !== 'object'
@@ -275,6 +283,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       }
       driveConnectionError = '';
       currentView = 'dashboard';
+      salesLeadPage = -1;
       showView(currentView, { syncDrive: false });
       setDriveStatus(webReadOnly ? 'Connected · read only' : 'Connected to cloud workspace');
       return;
@@ -331,6 +340,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
     if (event.target.closest('[data-web-recovery]')) {
       if (!recoveryAuthorized) return showToast('Sign in as the account that created this recovery.', true);
+      if (legacySalesRecovery) return showToast('Older Sales recovery requires Admin review.', true);
       const contents = appStorage.getItem(recoveryKey);
       if (!contents) return showToast('No local recovery is available.', true);
       const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));

@@ -602,6 +602,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
       if (role === 'sales') remote.data.quotes = JSON.parse(vm.runInContext('JSON.stringify(makeDemoData().quotes)',context));
       const originalQuotes = structuredClone(remote.data.quotes);
       if (role === 'sales') remote.projectRead = (data) => ({
+        salesLeadScope:true,
         version:data.version, workspaceResetId:data.workspaceResetId, bookkeepingResetId:data.bookkeepingResetId,
         leads:data.leads, deletedLeadIds:data.deletedLeadIds,
         settings:{companyName:data.settings.companyName,currency:data.settings.currency,
@@ -614,7 +615,30 @@ test('Design and Sales land only in their modules and restricted saves send no o
       await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError',context));
       assert.equal(vm.runInContext('driveHistoryReady',context),true,vm.runInContext('driveConnectionError',context));
       assert.equal(vm.runInContext('currentView',context),home);
-      if (role === 'sales') assert.equal(vm.runInContext('state.quotes.length',context),0);
+      if (role === 'sales') {
+        assert.equal(vm.runInContext('state.quotes.length',context),0);
+        const page = vm.runInContext('renderLeads()',context);
+        for (const field of ['name','phone','googleLocation','buildingPhoto','notes']) assert.match(page,new RegExp(`name="${field}"`));
+        assert.match(page,/name="buildingPhoto"[^>]*required/);
+        assert.doesNotMatch(page,/name="notes"[^>]*required/);
+        assert.match(page,/name="status" required/);
+        assert.doesNotMatch(page,/value="converted"/);
+        assert.doesNotMatch(page,/personTitle|leadSearch|leadStageFilter|leadDate|name="email"/);
+        const history = vm.runInContext('salesLeadPage=0; renderLeads()',context);
+        assert.match(history, /My leads/);
+        assert.doesNotMatch(history, /leadForm|leadSearch/);
+        vm.runInContext("salesLeadPage=-1; handleAction({id:'',dataset:{action:'sales-lead-page',index:'0'}})",context);
+        assert.equal(vm.runInContext('salesLeadPage',context),0);
+        vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-page',index:'-1'}})",context);
+        assert.equal(vm.runInContext('salesLeadPage',context),-1);
+        vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'}]; salesLeadPage=0",context);
+        assert.match(vm.runInContext('renderLeads()',context),/data-sales-lead-status data-lead-id="own-lead"/);
+        vm.runInContext("updateSalesLeadStatus('own-lead','contacted')",context);
+        assert.equal(vm.runInContext('state.leads[0].status',context),'contacted');
+        vm.runInContext("updateSalesLeadStatus('own-lead','converted')",context);
+        assert.equal(vm.runInContext('state.leads[0].status',context),'contacted');
+        vm.runInContext("state.leads=[]; salesLeadPage=-1",context);
+      }
       for (const permission of allowed) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),true);
       for (const permission of denied) assert.equal(vm.runInContext(`hasPermission(${JSON.stringify(permission)})`,context),false);
       assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
@@ -664,9 +688,9 @@ test('scoped login normalization does not accept corrupt workspace or incomplete
   for (const [role,modules,data] of [
     [true,{}, {version:1,settings:{}}],
     ['reviewer',{quotes:'view'}, {version:1,settings:{}}],
-    ['sales',{leads:'edit'}, {version:1,settings:{},quotes:{}}],
-    ['sales',{leads:'edit'}, {settings:{}}],
-    ['sales',{leads:'edit'}, {version:1}]
+    ['sales',{leads:'edit'}, {salesLeadScope:true,version:1,settings:{},quotes:{}}],
+    ['sales',{leads:'edit'}, {salesLeadScope:true,settings:{}}],
+    ['sales',{leads:'edit'}, {salesLeadScope:true,version:1}]
   ]) {
     const {context,handlers,remote} = harness(storage(),role);
     remote.modules = modules;

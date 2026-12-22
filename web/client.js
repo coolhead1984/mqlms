@@ -163,6 +163,9 @@ class QuoteStudioWebClient {
       || !rows[0].data || typeof rows[0].data !== 'object' || Array.isArray(rows[0].data)) {
       throw new Error('The saved workspace is invalid.');
     }
+    if (this.role === 'sales' && rows[0].data.salesLeadScope !== true) {
+      throw new Error('An Admin must apply the latest workspace migration before Sales can access leads.');
+    }
     this.lastRead = rows[0].data;
     return { revision, data: rows[0].data };
   }

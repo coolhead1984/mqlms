@@ -2078,6 +2078,7 @@ let leadGeneratedByFilter = '';
 let leadDateFrom = '';
 let leadDateTo = '';
 let editingLeadId = '';
+let salesLeadPage = -1;
 let projectSearch = '';
 let projectStatusFilter = '';
 let editingProjectId = '';
@@ -2312,6 +2313,8 @@ function hydrateState(value) {
         source: String(lead.source || ''),
         googleLocation: String(lead.googleLocation || ''),
         salesperson: String(lead.salesperson || ''),
+        ...(lead.ownerUserId ? { ownerUserId: String(lead.ownerUserId) } : {}),
+        ...(leadBuildingImage(lead.buildingImage) ? { buildingImage: lead.buildingImage } : {}),
         leadDate: leadRecordDate(lead),
         status: leadStatuses.has(lead.status) ? lead.status : 'new',
         followUpDate: /^\d{4}-\d{2}-\d{2}$/.test(String(lead.followUpDate || '')) ? lead.followUpDate : '',
@@ -5818,7 +5821,73 @@ function completeQuoteSection(sectionName, quote) {
   setQuoteSectionOpen(sectionName, false);
 }
 
+function isSalesCapture() {
+  return Boolean(window.quoteStudioWebEnabled) && currentRole() === 'sales';
+}
+
+function leadBuildingImage(value) {
+  return typeof value === 'string' && value.length <= 174800
+    && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : '';
+}
+
+function salesLeadStages() {
+  return leadStages().filter(([id]) => id !== 'converted');
+}
+
+function salesLeadStatusSelect(selected = 'new', leadId = '') {
+  return `<select class="form-control" ${leadId ? `data-sales-lead-status data-lead-id="${escapeHtml(leadId)}" aria-label="Status"` : 'name="status" required'}>
+    ${salesLeadStages().map(([id, label]) => `<option value="${escapeHtml(id)}" ${id === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
+  </select>`;
+}
+
+function renderSalesLeads() {
+  const canEdit = hasPermission('leads.edit');
+  const history = salesLeadPage >= 0 || !canEdit;
+  const leads = history ? [...state.leads].sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt))) : [];
+  const index = Math.min(Math.max(0, salesLeadPage), Math.max(0, leads.length - 1));
+  const lead = leads[index];
+  const image = leadBuildingImage(lead?.buildingImage);
+  const map = googleMapsUrl(lead?.googleLocation);
+  return `<section class="section-card sales-capture">
+    <header><h1>${history ? 'My leads' : 'Add a lead'}</h1>
+      ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="sales-lead-page" data-index="${history ? -1 : 0}">${history ? 'Add a lead' : 'My leads'}</button>` : ''}</header>
+    ${history ? (lead ? `
+      <div class="sales-lead-record">
+        <h2>${escapeHtml(lead.name)}</h2><p>${escapeHtml(lead.phone)}</p>
+        ${lead.status === 'converted' || !canEdit
+          ? `<p>Status: ${escapeHtml(leadStages().find(([id]) => id === lead.status)?.[1] || lead.status)}</p>`
+          : `<label class="field-group"><span class="field-label">Status</span>${salesLeadStatusSelect(lead.status, lead.id)}</label>`}
+        ${map ? `<a href="${escapeHtml(map)}" target="_blank" rel="noopener noreferrer">View location</a>` : ''}
+        ${lead.notes ? `<p class="sales-lead-notes">${escapeHtml(lead.notes)}</p>` : ''}
+        ${image ? `<img class="sales-lead-photo" src="${image}" alt="Building photo">` : ''}
+      </div>
+      <nav aria-label="My leads pages"><button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index - 1}" ${index === 0 ? 'disabled' : ''}>Previous</button>
+        <span>${index + 1} of ${leads.length}</span>
+        <button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index + 1}" ${index + 1 >= leads.length ? 'disabled' : ''}>Next</button></nav>
+    ` : '<p>No leads submitted yet.</p>') : `
+      <form id="leadForm">
+        <label class="field-group"><span class="field-label">Name *</span><input class="form-control" name="name" maxlength="120" autocomplete="name" required></label>
+        <label class="field-group"><span class="field-label">Phone number *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required autocomplete="tel"></label>
+        <div class="field-group"><span class="field-label">Current location *</span>
+          <input type="hidden" name="googleLocation"><button class="button button-secondary button-small" type="button" data-action="use-lead-location">Use current location</button>
+          <a data-lead-location-map hidden target="_blank" rel="noopener noreferrer">View location</a>
+          <p class="field-help" data-lead-location-status role="status" aria-live="polite"></p>
+        </div>
+        <label class="field-group"><span class="field-label">Building photo *</span>
+          <input class="form-control" type="file" name="buildingPhoto" accept="image/jpeg,image/png,image/webp" capture="environment" required>
+        </label>
+        <label class="field-group"><span class="field-label">Status *</span>${salesLeadStatusSelect()}</label>
+        <label class="field-group"><span class="field-label">Notes <small>(optional)</small></span>
+          <textarea class="form-control" name="notes" rows="2" maxlength="3000"></textarea>
+        </label>
+        <button class="button button-primary" type="submit">Save lead</button>
+        <p class="lead-duplicate-warning" id="leadDuplicateWarning" role="status" hidden></p>
+      </form>`}
+  </section>`;
+}
+
 function renderLeads() {
+  if (isSalesCapture()) return renderSalesLeads();
   const stagesList = leadStages();
   const editingLead = state.leads.find((lead) => lead.id === editingLeadId);
   const matches = filterLeads();
@@ -5856,6 +5925,7 @@ function renderLeads() {
             <label class="field-group"><span class="field-label">Google Maps link (optional)</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(editingLead?.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."><span class="field-help">Filled by Use current location. You can also enter a Google Maps link for a different site.</span></label>
             <label class="field-group form-span-2"><span class="field-label">Notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Conversation notes, preferences, next steps">${escapeHtml(editingLead?.notes || '')}</textarea></label>
           </div></details>
+          ${leadBuildingImage(editingLead?.buildingImage) ? `<img class="sales-lead-photo" src="${editingLead.buildingImage}" alt="Building photo">` : ''}
           <div class="lead-form-actions">
             ${editingLead && editingLead.status !== 'converted' && editingLead.status !== 'lost' ? `<button class="button button-secondary" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(editingLead.id)}">Convert to customer</button>` : ''}
             <span class="lead-action-spacer"></span>
@@ -10115,7 +10185,7 @@ function useLeadCurrentLocation(button) {
         return fail('Your device returned an invalid location. Please try again.');
       }
       input.value = `https://www.google.com/maps/search/?api=1&query=${latitude.toFixed(6)},${longitude.toFixed(6)}`;
-      updateLeadLocation(form, 'Current location attached. Save the lead to keep it.');
+      updateLeadLocation(form, isSalesCapture() ? 'Location attached.' : 'Current location attached. Save the lead to keep it.');
     }, (error) => {
       const messages = {
         1: 'Location permission was denied. Allow location access for this site in your browser settings, then try again.',
@@ -10129,7 +10199,56 @@ function useLeadCurrentLocation(button) {
   }
 }
 
-function saveLeadFromForm() {
+async function submitSalesLead(form) {
+  const submit = form.querySelector('[type="submit"]');
+  if (submit.disabled) return;
+  if (form.querySelector('[data-action="use-lead-location"]')?.disabled) {
+    return showToast('Wait for the current location request to finish before saving the lead.', true);
+  }
+  if (!form.reportValidity()) return;
+  if (!form.elements.namedItem('googleLocation').value) {
+    form.querySelector('[data-action="use-lead-location"]')?.focus();
+    return showToast('Tap Use current location before saving the lead.', true);
+  }
+  const file = form.elements.namedItem('buildingPhoto').files[0];
+  if (!file) return showToast('Add a building photo before saving the lead.', true);
+  const active = () => document.getElementById('leadForm') === form && isSalesCapture() && hasPermission('leads.edit');
+  submit.disabled = true;
+  try {
+    if (!['image/jpeg','image/png','image/webp'].includes(file.type) || !file.size || file.size > 20 * 1024 * 1024) {
+      throw new Error('Choose a JPEG, PNG or WebP building photo up to 20 MB.');
+    }
+    const url = URL.createObjectURL(file);
+    let photo = '';
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context || !image.naturalWidth || !image.naturalHeight) throw new Error('The building photo could not be opened.');
+      for (const [size, quality] of [[960, 0.72], [640, 0.60]]) {
+        const scale = Math.min(1, size / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        photo = leadBuildingImage(canvas.toDataURL('image/jpeg', quality));
+        if (photo) break;
+      }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (!photo) throw new Error('The building photo is too large. Choose a smaller image.');
+    if (active() && form.elements.namedItem('buildingPhoto').files[0] === file) saveLeadFromForm(photo);
+    else if (active()) showToast('The building photo changed. Tap Save lead again.', true);
+  } catch (error) {
+    if (active()) showToast(error.message || 'The building photo could not be read.', true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function saveLeadFromForm(buildingImage = '') {
   const form = document.getElementById('leadForm');
   if (!(form instanceof HTMLFormElement)) return;
   if (form.querySelector?.('[data-action="use-lead-location"]')?.disabled) {
@@ -10138,28 +10257,33 @@ function saveLeadFromForm() {
   if (!validateDateFields(form) || !form.reportValidity()) return;
 
   const values = new FormData(form);
-  const name = joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), String(values.get('name') || '').trim());
+  const sales = isSalesCapture();
+  const enteredName = String(values.get('name') || '').trim();
+  const name = sales ? enteredName : joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), enteredName);
   const phone = String(values.get('phone') || '');
   if (!validatePersonDetails(name, phone, form.elements?.namedItem('name'), form.elements?.namedItem('phone'))) return;
-  const duplicate = findDuplicateLead(name, phone, editingLeadId === 'new' ? '' : editingLeadId);
+  const duplicate = findDuplicateLead(name, phone, sales || editingLeadId === 'new' ? '' : editingLeadId);
   if (duplicate) {
     updateLeadDuplicateWarning();
     showToast(`Duplicate lead: ${duplicate.name}${duplicate.phone ? ` (${duplicate.phone})` : ''} already exists.`, true);
     return;
   }
   const now = new Date().toISOString();
-  const existing = editingLeadId === 'new' ? null : state.leads.find((lead) => lead.id === editingLeadId);
+  const existing = sales || editingLeadId === 'new' ? null : state.leads.find((lead) => lead.id === editingLeadId);
   const status = String(values.get('status') || '');
-  if (!leadStages().some(([value]) => value === status)) {
+  if (!(sales ? salesLeadStages() : leadStages()).some(([value]) => value === status)) {
     showToast('Select a valid lead pipeline stage.', true);
     return;
   }
-  const leadDate = parseDisplayDate(values.get('leadDate'));
+  const leadDate = sales ? localDateString() : parseDisplayDate(values.get('leadDate'));
   if (!leadDate) return showToast('Enter a valid date for the lead in DD/MM/YYYY format.', true);
   const googleLocation = String(values.get('googleLocation') || '').trim();
   if (googleLocation && !googleMapsUrl(googleLocation)) {
     showToast('Enter a valid Google Maps link for the lead.', true);
     return;
+  }
+  if (sales && (!googleLocation || !buildingImage)) {
+    return showToast('Current location and building photo are required.', true);
   }
   const lead = {
     id: existing?.id || makeId('lead'),
@@ -10171,6 +10295,8 @@ function saveLeadFromForm() {
     source: existing?.source || '',
     googleLocation,
     salesperson: existing ? existing.salesperson : currentActor().actor,
+    ...(existing?.ownerUserId ? { ownerUserId: existing.ownerUserId } : {}),
+    ...(buildingImage || existing?.buildingImage ? { buildingImage: buildingImage || existing.buildingImage } : {}),
     status,
     followUpDate: parseDisplayDate(values.get('followUpDate')) || '',
     notes: String(values.get('notes') || '').trim(),
@@ -10183,10 +10309,31 @@ function saveLeadFromForm() {
   } else {
     state.leads.push(lead);
   }
+  if (!saveState() && sales) {
+    state.leads = state.leads.filter((entry) => entry.id !== lead.id);
+    return;
+  }
   editingLeadId = '';
-  saveState();
+  if (sales) salesLeadPage = 0;
   showView('leads');
-  showToast(existing ? `${lead.name}'s lead details were updated.` : `${lead.name} was added to leads.`);
+  showToast(sales ? `${lead.name} was added to your leads.`
+    : existing ? `${lead.name}'s lead details were updated.` : `${lead.name} was added to leads.`);
+}
+
+function updateSalesLeadStatus(leadId, status) {
+  if (!isSalesCapture() || !hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
+  const lead = state.leads.find((entry) => entry.id === leadId);
+  if (!lead || lead.status === 'converted') return showToast('This lead status cannot be changed.', true);
+  if (!salesLeadStages().some(([id]) => id === status)) return showToast('Select a valid lead status.', true);
+  if (lead.status === status) return;
+  const previous = { status: lead.status, updatedAt: lead.updatedAt };
+  Object.assign(lead, { status, updatedAt: new Date().toISOString() });
+  if (!saveState()) {
+    Object.assign(lead, previous);
+    return showView('leads', { syncDrive: false });
+  }
+  showView('leads');
+  showToast(`${lead.name}'s status was updated.`);
 }
 
 function convertLead(leadId) {
@@ -10816,12 +10963,22 @@ function handleAction(button) {
     return;
   }
   if (action === 'new-lead') {
+    if (isSalesCapture()) {
+      salesLeadPage = -1;
+      return showView('leads');
+    }
     editingLeadId = 'new';
     showView('leads');
     if (button.id === 'newLeadAction' || window.matchMedia?.('(max-width: 820px)').matches) {
       pageContent.querySelector('.lead-editor')?.scrollIntoView({ block: 'start' });
     }
     return;
+  }
+  if (action === 'sales-lead-page') {
+    if (!isSalesCapture()) return;
+    const index = Number(button.dataset.index);
+    salesLeadPage = Number.isSafeInteger(index) && index >= -1 ? index : -1;
+    return showView('leads', { syncDrive: false });
   }
   if (action === 'clear-lead-filters') {
     leadSearch = '';
@@ -11050,6 +11207,10 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.dataset?.salesLeadStatus !== undefined) {
+    updateSalesLeadStatus(target.dataset.leadId, target.value);
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.name === 'entryKind') {
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change bookkeeping entries.', true);
     const type = target.value.split('-')[0];
@@ -11172,7 +11333,7 @@ document.addEventListener('submit', (event) => {
   if (event.target instanceof HTMLFormElement && event.target.id === 'leadForm') {
     event.preventDefault();
     if (!hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
-    saveLeadFromForm();
+    return isSalesCapture() ? submitSalesLead(event.target) : saveLeadFromForm();
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'projectForm') {
     event.preventDefault();

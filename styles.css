@@ -3470,6 +3470,72 @@ textarea.form-control {
   scroll-margin-top: 80px;
 }
 
+.password-field {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.password-field .form-control {
+  flex: 1;
+  min-width: 0;
+}
+
+.sales-capture {
+  box-sizing: border-box;
+  width: min(100%, 30rem);
+  min-width: 0;
+  margin-inline: auto;
+  padding: clamp(12px, 3vw, 20px);
+  overflow-wrap: anywhere;
+}
+
+.sales-capture header,
+.sales-capture nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sales-capture header h1,
+.sales-lead-record :is(h2, p) {
+  margin: 0;
+}
+
+.sales-capture form,
+.sales-lead-record {
+  display: grid;
+  gap: 8px;
+  margin-block: 10px;
+}
+
+.sales-capture :is(input, .field-group) {
+  width: 100%;
+  min-width: 0;
+}
+
+.sales-capture .field-help:empty {
+  display: none;
+}
+
+.sales-capture textarea {
+  width: 100%;
+  min-height: 0;
+  resize: none;
+}
+
+.sales-lead-notes {
+  white-space: pre-wrap;
+}
+
+.sales-lead-photo {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+}
+
 .lead-form-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }

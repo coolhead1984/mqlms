@@ -69,6 +69,14 @@ test('requires the workspace migration when the context RPC is unavailable', asy
   await assert.rejects(client.verifyAccess(), /latest web\/workspace.sql migration/);
 });
 
+test('refuses to load Sales records from a server without per-account lead scoping', async () => {
+  const { client } = createClient([{status:200,body:[{revision:1,data:{leads:[{id:'workspace-lead'}]}}]}]);
+  client.setSession(session());
+  client.role = 'sales';
+  await assert.rejects(client.readWorkspace(), /latest workspace migration before Sales/);
+  assert.notEqual(client.lastRead?.leads?.[0]?.id, 'workspace-lead');
+});
+
 test('concurrent expired-session requests share one refresh', async () => {
   const { client, calls } = createClient([
     { status: 200, body: session(1) },
