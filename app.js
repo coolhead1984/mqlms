@@ -783,6 +783,10 @@ function projectFinancials(project) {
   };
 }
 
+function projectReceivedPercent(finance) {
+  return finance && finance.budget > 0 ? Math.round(finance.received / finance.budget * 10000) / 100 : null;
+}
+
 function projectFinancialIssue(project) {
   if (state.projects.filter((entry) => entry.sourceInvoiceId === project.sourceInvoiceId).length > 1) {
     return 'Multiple projects link to this invoice. Remove the duplicate project to restore financials.';
@@ -6355,9 +6359,11 @@ function projectDraftFinance() {
 function renderProjectProgressSummary(project, finance) {
   const current = projectProgressState(project);
   const position = projectPosition(project, finance);
+  const receivedPercent = projectReceivedPercent(finance);
   const format = (value) => money(value, finance.currency);
   return `<div><span>Current milestone</span><strong>${escapeHtml(current.label)}</strong></div>
     <div><span>Work completed</span><strong>${current.workPercent}%</strong></div>
+    <div><span>Payment received</span><strong>${receivedPercent === null ? '—' : `${receivedPercent}%`}</strong></div>
     ${position ? `<div><span>Value of work done</span><strong>${format(position.workValue)}</strong></div>
     <div><span>Advance held (liability)</span><strong>${format(position.advance)}</strong></div>
     <div><span>Payment pending</span><strong>${format(position.pending)}</strong></div>` : ''}`;
@@ -6393,7 +6399,7 @@ function renderProjectProgressEditor(finance) {
       <button class="button button-secondary" type="button" data-action="add-project-progress">Record update</button>
     </div>
     <div id="projectProgressList">${renderProjectProgressRows(projectDraftProgress)}</div>
-    <p class="field-help">Value of work done = project value × work completed. Advance held is money received ahead of that work; it is a liability until the work catches up. Payment pending is the project value not yet received.</p>
+    <p class="field-help">Payment received % = money received ÷ project value. It is unavailable when the value is zero or financial details are unavailable. Value of work done = project value × work completed. Advance held is money received ahead of that work; it is a liability until the work catches up. Payment pending is the project value not yet received.</p>
   </section>`;
 }
 
@@ -6493,6 +6499,7 @@ function renderProjectOverview(projects) {
 function renderProjectRow({ project, finance, progress, position, overdue }) {
   const format = (value) => money(value, finance.currency);
   const mapUrl = googleMapsUrl(project.googleLocation);
+  const receivedPercent = projectReceivedPercent(finance);
   const amounts = finance
     ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
       .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
@@ -6501,6 +6508,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
     <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div></td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
+    <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div>`}</td>
     ${amounts}
     <td>${project.targetDate ? formatDate(project.targetDate) : 'Not set'}${overdue ? ' <span class="project-risk-badge">Overdue</span>' : ''}</td>
     <td><div class="table-actions">
@@ -6689,13 +6697,13 @@ function renderProjectList(matches = filterProjects()) {
   const unavailable = entries.filter((entry) => !entry.finance).length;
   return `<div class="project-portfolio" id="projectListTable">
     <div class="report-table-wrap"><table class="project-invoice-table project-portfolio-table">
-      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target</th><th>Actions</th></tr></thead>
       <tbody>${entries.map(renderProjectRow).join('')}</tbody>
-      <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="3">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
+      <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="4">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
         [group.contract, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
     </table></div>
     ${unavailable ? `<p class="report-notice">${unavailable} ${unavailable === 1 ? 'project has' : 'projects have'} no money figures because the linked invoice is unavailable, restricted or linked to more than one project.</p>` : ''}
-    <p class="field-help">Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received.</p>
+    <p class="field-help">Payment received % = money received ÷ invoice value (or project value when no invoice is linked). It can exceed 100% and is unavailable when the value is zero or financial details are unavailable. Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received.</p>
   </div>`;
 }
 

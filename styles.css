@@ -3251,13 +3251,14 @@ textarea.form-control {
 
 .project-phase-board { margin-bottom: 20px; }
 .project-portfolio { margin-bottom: 20px; }
-.project-portfolio-table { min-width: 1080px; background: #fff; font-size: 12px; }
+.project-portfolio-table { min-width: 1190px; background: #fff; font-size: 12px; }
 .project-portfolio-table td { vertical-align: top; }
-.project-portfolio-table th:nth-child(n + 4):nth-child(-n + 8) { text-align: right; }
+.project-portfolio-table th:nth-child(n + 5):nth-child(-n + 9) { text-align: right; }
 .project-portfolio-table td:first-child { min-width: 180px; overflow-wrap: anywhere; }
 .project-portfolio-table .field-help { margin-top: 4px; }
 .project-work-cell { display: grid; grid-template-columns: minmax(60px, 1fr) auto; align-items: center; gap: 8px; min-width: 110px; }
 .project-work-cell strong { font-variant-numeric: tabular-nums; }
+.project-received-track i { background: linear-gradient(90deg, #c3a46b, #9b7236); }
 
 .project-payment-entry.project-progress-entry {
   grid-template-columns: minmax(170px, 1.2fr) minmax(110px, .6fr) minmax(130px, .7fr) minmax(160px, 1fr) auto;

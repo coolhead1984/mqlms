@@ -139,6 +139,62 @@ test('an advance is a liability until work is recorded, and every project is tot
   assert.match(result.currencies, /Total INR \/ 2 projects</);
 });
 
+test('project payment percentage follows linked invoice payments and remains visible above 100%', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => true;
+    const project = state.projects.find((entry) => entry.sourceInvoiceId);
+    const invoice = state.invoices.find((entry) => entry.id === project.sourceInvoiceId);
+    const total = invoicePaymentTotals(invoice).invoiceTotal;
+    invoice.payments = [];
+    const unpaid = renderProjectList([project]);
+    invoice.payments = [{ amount: total / 3 }];
+    const rounded = renderProjectList([project]);
+    invoice.payments = [{ amount: total / 4 }];
+    const initial = renderProjectList([project]);
+    const summary = renderProjectProgressSummary(project, projectFinancials(project));
+    invoice.payments.push({ amount: total });
+    const overpaid = renderProjectList([project]);
+    hasPermission = (permission) => permission !== 'view.invoices';
+    const restricted = renderProjectList([project]);
+    return JSON.stringify({ unpaid, rounded, initial, summary, overpaid, restricted });
+  })()`, context));
+
+  assert.match(result.initial, /<th>Work done<\/th><th>Payment received %<\/th><th>Invoice value<\/th>/);
+  assert.match(result.unpaid, /aria-label="0% of invoice value received"/);
+  assert.match(result.rounded, /aria-label="33\.33% of invoice value received"/);
+  assert.match(result.initial, /aria-label="25% of invoice value received"/);
+  assert.match(result.initial, /<td colspan="4">Total INR \/ 1 project/);
+  assert.match(result.summary, /<span>Payment received<\/span><strong>25%<\/strong>/);
+  assert.match(result.overpaid, /aria-label="125% of invoice value received"[\s\S]*?style="width:100%"/);
+  assert.match(result.restricted, /aria-label="Payment percentage unavailable"/);
+  assert.doesNotMatch(result.restricted, /125% of invoice value received/);
+});
+
+test('independent projects use project value and show unavailable for zero values', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => true;
+    const project = state.projects.find((entry) => !entry.sourceInvoiceId);
+    project.budget = 20000;
+    project.payments = [{ amount: 5068 }];
+    const independent = renderProjectList([project]);
+    const summary = renderProjectProgressSummary(project, projectFinancials(project));
+    project.budget = 0;
+    const zero = renderProjectList([project]);
+    const zeroSummary = renderProjectProgressSummary(project, projectFinancials(project));
+    return JSON.stringify({ independent, summary, zero, zeroSummary });
+  })()`, context));
+
+  assert.match(result.independent, /aria-label="25\.34% of project value received"/);
+  assert.match(result.summary, /<span>Payment received<\/span><strong>25\.34%<\/strong>/);
+  assert.match(result.zero, /aria-label="Payment percentage unavailable"/);
+  assert.match(result.zeroSummary, /<span>Payment received<\/span><strong>—<\/strong>/);
+  assert.doesNotMatch(result.zero, /NaN|Infinity/);
+});
+
 test('project overview and the project table refresh together when a milestone is selected or cleared', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
