@@ -108,7 +108,8 @@ grant execute on function public.quote_studio_current_role(), public.quote_studi
 
 create or replace function public.quote_studio_role_modules()
 returns jsonb language sql volatile security definer set search_path = ''
-as $$ select r.modules from public.quote_studio_identity() i
+as $$ select case when i.role = 'sales' then jsonb_strip_nulls(jsonb_build_object('leads',r.modules->'leads')) else r.modules end
+  from public.quote_studio_identity() i
   join public.quote_studio_roles r on r.workspace = i.workspace and r.id = i.role; $$;
 revoke all on function public.quote_studio_role_modules() from public, anon;
 grant execute on function public.quote_studio_role_modules() to authenticated;
@@ -160,6 +161,18 @@ create policy quote_studio_admin_read on public.quote_studio_workspace for selec
 using (public.quote_studio_is_admin() and public.quote_studio_context() = 'real');
 
 -- The original real-viewer projection is intentionally unchanged.
+create or replace function public.quote_studio_sales_workspace(contents jsonb, access jsonb)
+returns jsonb language sql stable set search_path = ''
+as $$ select (public.quote_studio_project_workspace(contents,access) - 'leads' - 'deletedLeadIds')
+  || jsonb_build_object('salesLeadScope',true,'leads',
+    coalesce((select jsonb_agg(lead) from jsonb_array_elements(coalesce(contents->'leads','[]')) lead
+      where access ? 'leads' and lead->>'ownerUserId' = auth.uid()::text),'[]'))
+  || jsonb_build_object('settings', jsonb_strip_nulls(jsonb_build_object(
+    'companyName',contents->'settings'->'companyName','currency',contents->'settings'->'currency',
+    'leadPipelineStages',contents->'settings'->'leadPipelineStages',
+    'deletedLeadPipelineStageIds',contents->'settings'->'deletedLeadPipelineStageIds'))); $$;
+revoke all on function public.quote_studio_sales_workspace(jsonb,jsonb) from public, anon, authenticated;
+
 create or replace function public.quote_studio_read_workspace()
 returns table(revision bigint, data jsonb)
 language plpgsql stable security definer set search_path = ''
@@ -173,6 +186,7 @@ begin
     return query
       select workspace.revision,
         case when member_role = 'admin' then workspace.data
+        when member_role = 'sales' then public.quote_studio_sales_workspace(workspace.data,public.quote_studio_role_modules())
         when member_role <> 'viewer' then public.quote_studio_project_workspace(workspace.data,public.quote_studio_role_modules())
         else
           (select coalesce(jsonb_object_agg(field.key, field.value), '{}'::jsonb)
@@ -198,6 +212,7 @@ begin
       where workspace.id;
   elsif public.quote_studio_context() = 'demo' then
     return query select w.revision, case when member_role = 'admin' then w.data
+      when member_role = 'sales' then public.quote_studio_sales_workspace(w.data,public.quote_studio_role_modules())
       else public.quote_studio_project_workspace(w.data,public.quote_studio_role_modules()) end
       from public.quote_studio_demo_workspace w where w.id;
   end if;
@@ -297,10 +312,68 @@ end;
 $$;
 revoke all on function public.quote_studio_apply_scope(jsonb,jsonb,jsonb) from public, anon, authenticated;
 
+create or replace function public.quote_studio_append_sales_leads(previous jsonb, patch jsonb)
+returns jsonb language plpgsql stable set search_path = ''
+as $$
+declare existing jsonb := coalesce(previous->'leads','[]'); actor text := auth.uid()::text;
+  added jsonb := '[]'; entry jsonb; old jsonb; lead_id text; lead_status text;
+  username text := (select u.username from public.quote_studio_users u where u.user_id = auth.uid());
+  deleted_stages jsonb := coalesce(previous->'settings'->'deletedLeadPipelineStageIds','[]');
+  stages text[] := array(
+    select stage from unnest(array['new','contacted','qualified','proposal','lost']) stage
+    union all
+    select custom->>'id' from jsonb_array_elements(coalesce(previous->'settings'->'leadPipelineStages','[]')) custom
+  );
+begin
+  if coalesce(patch->'deletedLeadIds','[]') <> '[]' then
+    raise exception 'Sales can only add leads' using errcode = '42501';
+  end if;
+  for entry in select value from jsonb_array_elements(coalesce(patch->'leads','[]')) loop
+    lead_id := entry->>'id';
+    lead_status := coalesce(nullif(entry->>'status',''),'new');
+    select item into old from jsonb_array_elements(existing || added) item where item->>'id' = lead_id;
+    if found and old->>'ownerUserId' is distinct from actor then
+      raise exception 'Sales can only change their own leads' using errcode = '42501';
+    end if;
+    if (not found or old->>'status' is distinct from lead_status)
+      and (not (lead_status = any(stages)) or deleted_stages ? lead_status) then
+      raise exception 'Invalid Sales lead status' using errcode = '22023';
+    end if;
+    if found then
+      if old->>'status' is distinct from lead_status then
+        if old->>'status' = 'converted' then
+          raise exception 'Converted leads cannot be changed by Sales' using errcode = '42501';
+        end if;
+        existing := (select jsonb_agg(case when item->>'id' = lead_id
+          then item || jsonb_build_object('status',lead_status,'updatedAt',now()) else item end)
+          from jsonb_array_elements(existing) item);
+      end if;
+      continue;
+    end if;
+    if length(btrim(coalesce(entry->>'name',''))) not between 1 and 120
+      or coalesce(entry->>'phone','') !~ '^[0-9]{10}$'
+      or coalesce(entry->>'leadDate','') !~ '^([0-9]{4}-[0-9]{2}-[0-9]{2})?$'
+      or coalesce(entry->>'googleLocation','') !~ '^https://www\.google\.com/maps/search/\?api=1&query=-?[0-9]{1,3}\.[0-9]{6},-?[0-9]{1,3}\.[0-9]{6}$'
+      or length(coalesce(entry->>'notes','')) > 3000
+      or length(coalesce(entry->>'buildingImage','')) > 174800
+      or coalesce(entry->>'buildingImage','') !~ '^data:image/jpeg;base64,[A-Za-z0-9+/]+=*$' then
+      raise exception 'Invalid Sales lead details' using errcode = '22023';
+    end if;
+    added := added || jsonb_build_object('id',lead_id,'ownerUserId',actor,
+      'name',btrim(entry->>'name'),'phone',entry->>'phone','googleLocation',entry->>'googleLocation',
+      'buildingImage',entry->>'buildingImage','notes',btrim(coalesce(entry->>'notes','')),'salesperson',coalesce(username,actor),
+      'status',lead_status,'createdAt',now(),'updatedAt',now(),
+      'leadDate',to_char(coalesce(nullif(entry->>'leadDate','')::date,current_date),'YYYY-MM-DD'));
+  end loop;
+  return jsonb_set(previous,'{leads}',existing || added);
+end;
+$$;
+revoke all on function public.quote_studio_append_sales_leads(jsonb,jsonb) from public,anon,authenticated;
+
 create or replace function public.quote_studio_save_workspace_internal(expected_revision bigint, workspace_data jsonb, allow_demo_reset boolean)
 returns bigint language plpgsql security definer set search_path = ''
 as $$
-declare saved_revision bigint; ctx text; old_data jsonb;
+declare saved_revision bigint; ctx text; old_data jsonb; scoped_data jsonb;
 begin
   ctx := public.quote_studio_context();
   perform pg_catalog.pg_advisory_xact_lock(190014, case when ctx = 'demo' then 2 else 1 end);
@@ -325,7 +398,12 @@ begin
     if old_data is null then
       raise exception 'An administrator must initialize the workspace; viewers cannot save' using errcode = '42501';
     end if;
-    workspace_data := public.quote_studio_apply_scope(old_data,workspace_data,public.quote_studio_role_modules());
+    scoped_data := public.quote_studio_apply_scope(old_data,workspace_data,public.quote_studio_role_modules());
+    if public.quote_studio_current_role() = 'sales' then
+      workspace_data := public.quote_studio_append_sales_leads(old_data,workspace_data);
+    else
+      workspace_data := scoped_data;
+    end if;
   end if;
   if ctx = 'real' then
     if expected_revision = 0 then

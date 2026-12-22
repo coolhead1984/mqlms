@@ -148,13 +148,15 @@ test('Design and Sales reads and writes are scoped on the server without erasing
   t.after(() => db.close());
   const design = '55555555-5555-4555-8555-555555555555';
   const sales = '66666666-6666-4666-8666-666666666666';
-  await db.query('insert into auth.users values ($1),($2)',[design,sales]);
-  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer'),($2,'real','sales')",[design,sales]);
-  const original = {version:1,quotes:[{id:'q'}],invoices:[{id:'i'}],leads:[{id:'l'}],projects:[{id:'p'}],
+  const otherSales = '66666666-6666-4666-8666-777777777777';
+  await db.query('insert into auth.users values ($1),($2),($3)',[design,sales,otherSales]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer'),($2,'real','sales'),($3,'real','sales')",[design,sales,otherSales]);
+  const original = {version:1,quotes:[{id:'q'}],invoices:[{id:'i'}],leads:[{id:'l'},{id:'other',ownerUserId:otherSales,status:'converted'}],projects:[{id:'p'}],
     customers:[{id:'c',name:'Customer'}],bookkeeping:{private:'balances'},ledgerJournals:[{private:'journal'}],
     settings:{companyName:'Studio',items:[],roleAssignments:[{private:'roles'}],expenseCategories:[{private:'category'}]}};
   await asUser(db,admin);
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(original)]);
+  await db.query(`select public.quote_studio_configure_role('sales','Sales','{"leads":"edit","invoices":"edit"}')`);
   await asUser(db,design);
   const projected = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
   assert.deepEqual(projected.quotes,original.quotes);
@@ -166,19 +168,43 @@ test('Design and Sales reads and writes are scoped on the server without erasing
   await db.query("select public.quote_studio_save_workspace(1,'{\"quotes\":[{\"id\":\"new-quote\"}]}'::jsonb)");
   await asUser(db,sales);
   const leadData = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
-  assert.deepEqual(leadData.leads,original.leads);
+  assert.deepEqual(leadData.leads,[]);
+  assert.equal(leadData.salesLeadScope,true);
   for (const key of ['quotes','invoices','customers','bookkeeping','projects']) assert.equal(leadData[key],undefined);
   await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"invoices\":[]}'::jsonb)"),/cannot change/);
   await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"settings\":{\"roleAssignments\":[]}}'::jsonb)"),/cannot change/);
-  await db.query("select public.quote_studio_save_workspace(2,'{\"leads\":[{\"id\":\"new-lead\"}]}'::jsonb)");
+  await assert.rejects(db.query(`select public.quote_studio_save_workspace(2,'{"leads":[{"id":"other"}]}'::jsonb)`),/only change their own/);
+  await assert.rejects(db.query(`select public.quote_studio_save_workspace(2,'{"deletedLeadIds":["other"]}'::jsonb)`),/only add leads/);
+  const location = 'https://www.google.com/maps/search/?api=1&query=12.971599,77.594566';
+  const valid = {id:'new-lead',name:'Test lead',phone:'1234567890',ownerUserId:otherSales,status:'contacted',
+    googleLocation:location,buildingImage:'data:image/jpeg;base64,AAAA',notes:' Corner plot '};
+  for (const invalid of [{googleLocation:''},{buildingImage:''},{status:'converted'},{status:'unknown'}]) {
+    await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({leads:[{...valid,...invalid}]})]),/Invalid Sales lead/);
+  }
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({leads:[valid]})]);
+  await db.query('select public.quote_studio_save_workspace(3,$1::jsonb)',[JSON.stringify({leads:[{...valid,status:'lost',name:'Renamed'}]})]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(4,$1::jsonb)',[JSON.stringify({leads:[{...valid,status:'converted'}]})]),/Invalid Sales lead status/);
   await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"leads\":[]}'::jsonb)"),/Workspace changed/);
   await assert.rejects(db.query('select * from public.quote_studio_list_users()'),/Admin access required/);
   await assert.rejects(db.query("select public.quote_studio_configure_role('sales','Sales','{}')"),/Admin access required/);
   await assert.rejects(db.query('select * from public.quote_studio_roles'),/permission denied/);
+  const own = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.leads;
+  assert.deepEqual(own.map(lead=>lead.id),['new-lead']);
+  assert.equal(own[0].ownerUserId,sales);
+  assert.equal(own[0].status,'lost');
+  assert.equal(own[0].name,'Test lead');
+  assert.equal(own[0].buildingImage,'data:image/jpeg;base64,AAAA');
+  assert.equal(own[0].googleLocation,location);
+  assert.equal(own[0].notes,'Corner plot');
+  await asUser(db,otherSales);
+  const other = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(other.leads,original.leads.slice(1));
+  await assert.rejects(db.query(`select public.quote_studio_save_workspace(4,'{"leads":[{"id":"other","status":"lost"}]}'::jsonb)`),/Converted leads cannot be changed/);
+  await db.query(`select public.quote_studio_save_workspace(4,'{"leads":[]}'::jsonb)`);
   await asUser(db,admin);
   const final = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
   assert.deepEqual(final.quotes,[{id:'new-quote'}]);
-  assert.deepEqual(final.leads,[{id:'new-lead'}]);
+  assert.deepEqual(final.leads,[...original.leads,...own]);
   for (const key of ['invoices','customers','projects','bookkeeping','ledgerJournals','settings']) assert.deepEqual(final[key],original[key]);
 });
 

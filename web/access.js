@@ -45,7 +45,10 @@ const QuoteStudioAccess = (() => {
   function permissions(role, value) {
     const access = normalizeModules(value);
     if (role === 'admin') return ['*'];
-    return modules.flatMap(([id, , view, edit]) => access[id] ? [...view, ...(access[id] === 'edit' ? edit : [])] : []);
+    return modules.flatMap(([id, , view, edit]) => {
+      if (role === 'sales') return id === 'leads' && access.leads ? [...view, ...(access.leads === 'edit' ? ['leads.edit'] : [])] : [];
+      return access[id] ? [...view, ...(access[id] === 'edit' ? edit : [])] : [];
+    });
   }
   function writeData(value, access) {
     const normalized = normalizeModules(access);
