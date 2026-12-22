@@ -188,6 +188,13 @@ class QuoteStudioWebClient {
         (data[key] || '') !== (this.lastRead?.[key] || ''))) throw new Error('Only Admin can reset workspace data.');
       data = webAccess.writeData(data, this.modules);
       if (!Object.keys(data).length) throw new Error('Your role has no permission to change workspace data.');
+      if (this.role === 'sales' && this.lastRead?.salesFollowUpDates !== true && Array.isArray(data.leads)) {
+        const previous = new Map((this.lastRead?.leads || []).map((lead) => [lead.id, lead]));
+        if (data.leads.some((lead) => Object.hasOwn(lead, 'followUpDate')
+          && (lead.followUpDate || '') !== (previous.get(lead.id)?.followUpDate || ''))) {
+          throw new Error('An Admin must apply the latest workspace update before Sales can save follow-up dates.');
+        }
+      }
     }
     const saved = await this.request(`/rest/v1/rpc/${rpc}`, {
       method: 'POST', token, body: { expected_revision: revision, workspace_data: data }

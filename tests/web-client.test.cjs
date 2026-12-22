@@ -77,6 +77,18 @@ test('refuses to load Sales records from a server without per-account lead scopi
   assert.notEqual(client.lastRead?.leads?.[0]?.id, 'workspace-lead');
 });
 
+test('older Sales servers cannot silently discard changed follow-up dates', async () => {
+  const {client,calls} = createClient([{status:200,body:2}]);
+  client.setSession(session());
+  client.role = 'sales';
+  client.modules = {leads:'edit'};
+  client.lastRead = {salesLeadScope:true,leads:[{id:'one',followUpDate:'2026-01-01'}]};
+  await assert.rejects(client.saveWorkspace(1,{leads:[{id:'one',followUpDate:'2026-01-02'}]}),/workspace update/);
+  await assert.rejects(client.saveWorkspace(1,{leads:[{id:'new',followUpDate:'2026-01-02'}]}),/workspace update/);
+  assert.equal(calls.length,0);
+  assert.equal(await client.saveWorkspace(1,{leads:[{id:'one',followUpDate:'2026-01-01',status:'contacted'}]}),2);
+});
+
 test('concurrent expired-session requests share one refresh', async () => {
   const { client, calls } = createClient([
     { status: 200, body: session(1) },

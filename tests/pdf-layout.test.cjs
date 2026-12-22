@@ -35,6 +35,135 @@ function appContext() {
   return context;
 }
 
+function invoiceShareContext() {
+  const context = appContext();
+  context.Blob = Blob;
+  context.File = class extends Blob {
+    constructor(parts, name, options) {
+      super(parts, options);
+      this.name = name;
+    }
+  };
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.currentInvoiceId = state.invoices[0].id;
+    state.invoices[0].clientName = 'Different name';
+    state.invoices[0].snapshot.clientName = 'Invoice customer';
+    state.invoices[0].snapshot.clientPhone = '9876543210';
+    currentView = 'invoice';
+    paper = { outerHTML: '<div>invoice</div>', isConnected: true };
+    document.getElementById = (id) => id === 'salesInvoicePaper' ? paper : null;
+    trigger = { disabled: false };
+    shareButton = { dataset: { choice: 'share' }, disabled: false };
+    messages = [];
+    showToast = (message) => messages.push(message);
+    preparePdfImages = async () => {};
+    window.html2pdf = () => {};
+    pdfOutput = new Blob(['%PDF-test'], { type: 'application/pdf' });
+    createBrowserPdf = (element, filename, watermark) => {
+      pdfArgs = { element, filename, watermark };
+      return { outputPdf: async (type) => { outputType = type; return pdfOutput; } };
+    };
+    document.createElement = () => {
+      dialog = {
+        handlers: {},
+        addEventListener(type, handler) { this.handlers[type] = handler; },
+        showModal() { this.open = true; },
+        close() { this.open = false; this.handlers.close(); },
+        remove() { this.removed = true; }
+      };
+      return dialog;
+    };
+    document.body = { append() {} };
+    navigator.canShare = ({ files }) => { checkedFile = files[0]; return true; };
+    navigator.share = async (data) => { sharedData = data; };
+  `, context);
+  return context;
+}
+
+test('invoice sharing prepares the watermarked PDF and requires a separate share action', async () => {
+  const context = invoiceShareContext();
+  const html = vm.runInContext('renderInvoiceDetail(state.invoices[0])', context);
+  assert.ok(html.indexOf('data-action="share-invoice-pdf"') >= 0);
+  assert.ok(html.indexOf('data-action="share-invoice-pdf"') < html.indexOf('data-action="export-invoice-pdf"'));
+  await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', context);
+  assert.equal(vm.runInContext('outputType', context), 'blob');
+  assert.equal(vm.runInContext('pdfArgs.watermark === state.settings.watermarks.invoice', context), true);
+  assert.equal(vm.runInContext('pdfArgs.filename === invoicePdfFileName(state.invoices[0]) && checkedFile.name === pdfArgs.filename', context), true);
+  assert.match(vm.runInContext('dialog.innerHTML', context), /Customer: Invoice customer/);
+  assert.match(vm.runInContext('dialog.innerHTML', context), /\+91 9876543210/);
+  assert.match(vm.runInContext('dialog.innerHTML', context), /recipient is not selected automatically/);
+  assert.equal(vm.runInContext('typeof sharedData', context), 'undefined');
+  assert.equal(vm.runInContext('trigger.disabled', context), false);
+  await vm.runInContext("dialog.handlers.click({ target: { closest: () => shareButton } })", context);
+  assert.equal(vm.runInContext('sharedData.files[0] === checkedFile', context), true);
+  assert.equal(vm.runInContext('checkedFile.type', context), 'application/pdf');
+  assert.equal(vm.runInContext('dialog.removed', context), true);
+  assert.match(vm.runInContext('messages.at(-1)', context), /delivery/i);
+});
+
+test('invoice sharing reports unsupported browsers and invalid PDF output', async () => {
+  for (const setup of [
+    'navigator.share = undefined',
+    'navigator.canShare = () => false',
+    'pdfOutput = undefined',
+    "pdfOutput = new Blob([''], { type: 'application/pdf' })"
+  ]) {
+    const context = invoiceShareContext();
+    vm.runInContext(setup, context);
+    await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', context);
+    assert.match(vm.runInContext('messages.at(-1)', context), /export/i);
+    assert.equal(vm.runInContext('typeof dialog', context), 'undefined');
+    assert.equal(vm.runInContext('trigger.disabled', context), false);
+  }
+});
+
+test('invoice sharing handles cancellation and prevents sharing stale or unauthorized data', async () => {
+  const canceled = invoiceShareContext();
+  vm.runInContext("navigator.share = async () => { const error = new Error('Canceled'); error.name = 'AbortError'; throw error; }", canceled);
+  await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', canceled);
+  await vm.runInContext("dialog.handlers.click({ target: { closest: () => shareButton } })", canceled);
+  assert.match(vm.runInContext('messages.at(-1)', canceled), /cancel/i);
+  assert.equal(vm.runInContext('dialog.open', canceled), true);
+  assert.equal(vm.runInContext('shareButton.disabled', canceled), false);
+
+  const failed = invoiceShareContext();
+  vm.runInContext("navigator.share = async () => { throw new Error('Share unavailable'); }", failed);
+  await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', failed);
+  await vm.runInContext("dialog.handlers.click({ target: { closest: () => shareButton } })", failed);
+  assert.match(vm.runInContext('messages.at(-1)', failed), /Share unavailable/);
+  assert.equal(vm.runInContext('dialog.open', failed), true);
+
+  const duringPreparation = invoiceShareContext();
+  vm.runInContext('preparePdfImages = () => new Promise((resolve) => { releaseImages = resolve; });', duringPreparation);
+  const preparation = vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', duringPreparation);
+  vm.runInContext("state.invoices[0].snapshot.clientPhone = '0000000000'; releaseImages();", duringPreparation);
+  await preparation;
+  assert.equal(vm.runInContext('typeof dialog', duringPreparation), 'undefined');
+  assert.match(vm.runInContext('messages.at(-1)', duringPreparation), /changed/i);
+
+  const denied = invoiceShareContext();
+  vm.runInContext('hasPermission = () => false', denied);
+  await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', denied);
+  assert.match(vm.runInContext('messages.at(-1)', denied), /role/i);
+  assert.equal(vm.runInContext('typeof pdfArgs', denied), 'undefined');
+
+  for (const change of [
+    "state.invoices[0].snapshot.clientPhone = '0000000000'",
+    "state.currentInvoiceId = 'another-invoice'",
+    "currentView = 'invoices'",
+    "hasPermission = () => false"
+  ]) {
+    const context = invoiceShareContext();
+    await vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', context);
+    vm.runInContext(change, context);
+    await vm.runInContext("dialog.handlers.click({ target: { closest: () => shareButton } })", context);
+    assert.equal(vm.runInContext('typeof sharedData', context), 'undefined');
+    assert.equal(vm.runInContext('dialog.removed', context), true);
+    assert.match(vm.runInContext('messages.at(-1)', context), /changed|permission/i);
+  }
+});
+
 test('watermarks default off and render independently on the four document types', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

@@ -416,6 +416,7 @@ const ACTION_PERMISSIONS = {
   'remove-invoice-line': 'invoices.edit',
   'print-invoice': 'invoices.export',
   'export-invoice-pdf': 'invoices.export',
+  'share-invoice-pdf': 'invoices.export',
   'export-invoice-statement': 'invoices.export',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
@@ -501,7 +502,7 @@ function permissionForInput(target) {
   }
   if (target.closest('#customerForm') || target.closest('[data-inline-customer]')) return 'customers.edit';
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
-  if (target.closest('#leadForm')) return 'leads.edit';
+  if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]')) return 'accounting.edit';
@@ -4746,7 +4747,7 @@ function makeSampleHistory(base) {
       clientName: customer.name, projectName: quote.projectName, snapshot, versions, currentVersionId: versions[versions.length - 1].id,
       payments, createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
-      source: 'Sample', googleLocation: customer.googleLocation, salesperson: `sample.sales${index % 3 + 1}`, leadDate: leadRecordDate(customer), status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: '', notes: 'Fictional sample lead.',
+      source: 'Sample', googleLocation: customer.googleLocation, salesperson: `sample.sales${index % 3 + 1}`, leadDate: leadRecordDate(customer), status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: convertedLead ? '' : dateDaysAgo(-index), notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
     const progress = makeSampleProjectProgress(base.settings, index - 1, 45 - index * 2);
     const workCompleted = projectWorkPercentAt({ progress }, localDateString()) >= 100;
@@ -5281,6 +5282,7 @@ function renderInvoiceDetail(invoice) {
           : hasPermission('projects.edit') && hasPermission('view.invoiceDetails') ? `<button class="button button-secondary" type="button" data-action="create-project-from-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Create project</button>` : '') : ''}
         ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
+        <button class="button button-secondary" type="button" data-action="share-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Share on WhatsApp</button>
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
       </div>
     </div>
@@ -5825,6 +5827,10 @@ function isSalesCapture() {
   return Boolean(window.quoteStudioWebEnabled) && currentRole() === 'sales';
 }
 
+function salesFollowUpAvailable() {
+  return true;
+}
+
 function leadBuildingImage(value) {
   return typeof value === 'string' && value.length <= 174800
     && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : '';
@@ -5842,6 +5848,7 @@ function salesLeadStatusSelect(selected = 'new', leadId = '') {
 
 function renderSalesLeads() {
   const canEdit = hasPermission('leads.edit');
+  const followUpAvailable = salesFollowUpAvailable();
   const history = salesLeadPage >= 0 || !canEdit;
   const leads = history ? [...state.leads].sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt))) : [];
   const index = Math.min(Math.max(0, salesLeadPage), Math.max(0, leads.length - 1));
@@ -5851,12 +5858,19 @@ function renderSalesLeads() {
   return `<section class="section-card sales-capture">
     <header><h1>${history ? 'My leads' : 'Add a lead'}</h1>
       ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="sales-lead-page" data-index="${history ? -1 : 0}">${history ? 'Add a lead' : 'My leads'}</button>` : ''}</header>
+    ${followUpAvailable ? '' : '<p class="report-notice" role="status">Follow-up dates require the latest workspace update. Ask an Admin to apply it.</p>'}
     ${history ? (lead ? `
       <div class="sales-lead-record">
         <h2>${escapeHtml(lead.name)}</h2><p>${escapeHtml(lead.phone)}</p>
         ${lead.status === 'converted' || !canEdit
           ? `<p>Status: ${escapeHtml(leadStages().find(([id]) => id === lead.status)?.[1] || lead.status)}</p>`
           : `<label class="field-group"><span class="field-label">Status</span>${salesLeadStatusSelect(lead.status, lead.id)}</label>`}
+        ${lead.status === 'converted' || !canEdit || !followUpAvailable
+          ? `<p>Follow-up date: ${escapeHtml(formatDate(lead.followUpDate))}</p>`
+          : `<form data-sales-followup-form data-lead-id="${escapeHtml(lead.id)}">
+              <label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="followUpDate" placeholder="DD/MM/YYYY" value="${escapeHtml(dateInputValue(lead.followUpDate))}"></label>
+              <button class="button button-secondary button-small" type="submit">Save follow-up</button>
+            </form>`}
         ${map ? `<a href="${escapeHtml(map)}" target="_blank" rel="noopener noreferrer">View location</a>` : ''}
         ${lead.notes ? `<p class="sales-lead-notes">${escapeHtml(lead.notes)}</p>` : ''}
         ${image ? `<img class="sales-lead-photo" src="${image}" alt="Building photo">` : ''}
@@ -5877,6 +5891,7 @@ function renderSalesLeads() {
           <input class="form-control" type="file" name="buildingPhoto" accept="image/jpeg,image/png,image/webp" capture="environment" required>
         </label>
         <label class="field-group"><span class="field-label">Status *</span>${salesLeadStatusSelect()}</label>
+        ${followUpAvailable ? '<label class="field-group"><span class="field-label">Follow-up date (DD/MM/YYYY) <small>(optional)</small></span><input class="form-control" type="text" inputmode="numeric" data-date-input name="followUpDate" placeholder="DD/MM/YYYY"></label>' : ''}
         <label class="field-group"><span class="field-label">Notes <small>(optional)</small></span>
           <textarea class="form-control" name="notes" rows="2" maxlength="3000"></textarea>
         </label>
@@ -8840,6 +8855,15 @@ async function printSalesInvoice(invoice) {
   }, 120);
 }
 
+function invoicePdfFileName(invoice) {
+  const safePart = (value) => String(value || '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/[. ]+$/g, '')
+    .trim()
+    .slice(0, 80);
+  return `Invoice - ${[safePart(invoice.number), safePart(invoice.clientName)].filter(Boolean).join(' - ') || 'Invoice'}.pdf`;
+}
+
 async function exportSalesInvoicePdf(invoice) {
   try {
     let fileName;
@@ -8862,17 +8886,78 @@ async function exportSalesInvoicePdf(invoice) {
     if (typeof window.html2pdf !== 'function') {
       throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
     }
-    const safePart = (value) => String(value || '')
-      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
-      .replace(/[. ]+$/g, '')
-      .trim()
-      .slice(0, 80);
-    fileName = `Invoice - ${[safePart(invoice.number), safePart(invoice.clientName)].filter(Boolean).join(' - ') || 'Invoice'}.pdf`;
+    fileName = invoicePdfFileName(invoice);
     await createBrowserPdf(paper, fileName, state.settings.watermarks.invoice).save();
     showToast(`Invoice PDF downloaded: ${fileName}. Check your browser downloads.`);
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'An unexpected error prevented PDF export.';
     showToast(`Could not export invoice PDF. ${detail}`, true);
+  }
+}
+
+async function prepareInvoiceShare(invoice, button) {
+  if (!hasPermission('invoices.export')) return showToast('Your assigned role cannot share invoice PDFs.', true);
+  if (editingInvoiceId === invoice.id || currentInvoiceVersionId) return showToast('Open the current invoice and finish editing before sharing.', true);
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function' || typeof File !== 'function') {
+    return showToast('This browser cannot share PDF files. Use Export PDF and attach it in WhatsApp.', true);
+  }
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+    const paper = document.getElementById('salesInvoicePaper');
+    const fingerprint = JSON.stringify([invoice, state.settings]);
+    const paperMarkup = paper?.outerHTML;
+    const isCurrent = () => currentView === 'invoice' && state.currentInvoiceId === invoice.id
+      && !currentInvoiceVersionId && editingInvoiceId !== invoice.id
+      && document.getElementById('salesInvoicePaper') === paper && paper?.isConnected
+      && paper.outerHTML === paperMarkup
+      && JSON.stringify([state.invoices.find((item) => item.id === invoice.id), state.settings]) === fingerprint;
+    if (!isCurrent()) throw new Error('Open the current invoice before sharing.');
+    await preparePdfImages(paper);
+    const blob = await createBrowserPdf(paper, invoicePdfFileName(invoice), state.settings.watermarks.invoice).outputPdf('blob');
+    if (!isCurrent()) throw new Error('The invoice changed while preparing the PDF. Open it again and retry.');
+    if (!(blob instanceof Blob) || !blob.size || blob.type !== 'application/pdf') throw new Error('The invoice PDF could not be generated. Try exporting it instead.');
+    const file = new File([blob], invoicePdfFileName(invoice), { type: 'application/pdf' });
+    if (!navigator.canShare({ files: [file] })) {
+      throw new Error('This browser cannot share the invoice PDF. Use Export PDF and attach it in WhatsApp.');
+    }
+    const savedPhone = String(invoice.snapshot.clientPhone || '').trim();
+    const phone = /^[0-9]{10}$/.test(savedPhone) ? `+91 ${savedPhone}` : savedPhone || 'Not recorded';
+    const dialog = document.createElement('dialog');
+    dialog.className = 'quote-leave-dialog';
+    dialog.innerHTML = `<h2>Share invoice PDF</h2><p>Customer: ${escapeHtml(invoice.snapshot.clientName || 'Not recorded')}<br>Phone: ${escapeHtml(phone)}</p>
+      <p>Choose WhatsApp in the share sheet, then select and confirm the customer. The recipient is not selected automatically.</p>
+      <div class="print-actions"><button class="button" type="button" data-choice="cancel">Cancel</button><button class="button button-primary" type="button" data-choice="share">Share PDF</button></div>`;
+    document.body.append(dialog);
+    dialog.addEventListener('click', async (event) => {
+      const choice = event.target.closest('[data-choice]')?.dataset.choice;
+      if (choice === 'cancel') return dialog.close();
+      if (choice !== 'share') return;
+      if (!hasPermission('invoices.export') || !isCurrent()) {
+        dialog.close();
+        return showToast('The invoice or your access changed. Reopen the invoice and prepare the PDF again.', true);
+      }
+      const shareButton = event.target.closest('[data-choice]');
+      if (shareButton.disabled) return;
+      shareButton.disabled = true;
+      try {
+        await navigator.share({ files: [file], title: 'Invoice' });
+        dialog.close();
+        showToast('Check WhatsApp to confirm the recipient and delivery.');
+      } catch (error) {
+        showToast(error?.name === 'AbortError' ? 'Sharing was cancelled or no compatible app was selected.'
+          : `Could not share the PDF. ${error instanceof Error ? error.message : 'Try again or use Export PDF.'}`, true);
+      } finally {
+        shareButton.disabled = false;
+      }
+    });
+    dialog.addEventListener('close', () => dialog.remove());
+    dialog.showModal();
+  } catch (error) {
+    showToast(`Could not prepare invoice sharing. ${error instanceof Error ? error.message : 'Try again or use Export PDF.'}`, true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -10205,7 +10290,7 @@ async function submitSalesLead(form) {
   if (form.querySelector('[data-action="use-lead-location"]')?.disabled) {
     return showToast('Wait for the current location request to finish before saving the lead.', true);
   }
-  if (!form.reportValidity()) return;
+  if (!validateDateFields(form) || !form.reportValidity()) return;
   if (!form.elements.namedItem('googleLocation').value) {
     form.querySelector('[data-action="use-lead-location"]')?.focus();
     return showToast('Tap Use current location before saving the lead.', true);
@@ -10258,6 +10343,9 @@ function saveLeadFromForm(buildingImage = '') {
 
   const values = new FormData(form);
   const sales = isSalesCapture();
+  if (sales && values.get('followUpDate') && !salesFollowUpAvailable()) {
+    return showToast('Follow-up dates require the latest workspace update. Ask an Admin to apply it.', true);
+  }
   const enteredName = String(values.get('name') || '').trim();
   const name = sales ? enteredName : joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), enteredName);
   const phone = String(values.get('phone') || '');
@@ -10334,6 +10422,25 @@ function updateSalesLeadStatus(leadId, status) {
   }
   showView('leads');
   showToast(`${lead.name}'s status was updated.`);
+}
+
+function updateSalesLeadFollowUp(form) {
+  if (!isSalesCapture() || !hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
+  if (!salesFollowUpAvailable()) return showToast('Follow-up dates require the latest workspace update. Ask an Admin to apply it.', true);
+  const lead = state.leads.find((entry) => entry.id === form.dataset.leadId);
+  if (!lead || lead.status === 'converted') return showToast('This lead follow-up cannot be changed.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return;
+  const followUpDate = parseDisplayDate(new FormData(form).get('followUpDate'));
+  if (followUpDate === null) return showToast('Enter a valid follow-up date in DD/MM/YYYY format.', true);
+  if (lead.followUpDate === followUpDate) return;
+  const previous = { followUpDate: lead.followUpDate, updatedAt: lead.updatedAt };
+  Object.assign(lead, { followUpDate, updatedAt: new Date(Math.max(Date.now(), (Date.parse(lead.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(lead, previous);
+    return showView('leads', { syncDrive: false });
+  }
+  showView('leads');
+  showToast(`${lead.name}'s follow-up date was updated.`);
 }
 
 function convertLead(leadId) {
@@ -10854,9 +10961,10 @@ function handleAction(button) {
     }
     return;
   }
-  if (action === 'print-invoice' || action === 'export-invoice-pdf') {
+  if (action === 'print-invoice' || action === 'export-invoice-pdf' || action === 'share-invoice-pdf') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
+    if (action === 'share-invoice-pdf') return prepareInvoiceShare(invoice, button);
     return action === 'print-invoice' ? printSalesInvoice(invoice) : exportSalesInvoicePdf(invoice);
   }
   if (action === 'export-project-invoice') {
@@ -11334,6 +11442,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
     return isSalesCapture() ? submitSalesLead(event.target) : saveLeadFromForm();
+  }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.salesFollowupForm !== undefined) {
+    event.preventDefault();
+    return updateSalesLeadFollowUp(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'projectForm') {
     event.preventDefault();

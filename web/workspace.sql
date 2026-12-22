@@ -164,7 +164,7 @@ using (public.quote_studio_is_admin() and public.quote_studio_context() = 'real'
 create or replace function public.quote_studio_sales_workspace(contents jsonb, access jsonb)
 returns jsonb language sql stable set search_path = ''
 as $$ select (public.quote_studio_project_workspace(contents,access) - 'leads' - 'deletedLeadIds')
-  || jsonb_build_object('salesLeadScope',true,'leads',
+  || jsonb_build_object('salesLeadScope',true,'salesFollowUpDates',true,'leads',
     coalesce((select jsonb_agg(lead) from jsonb_array_elements(coalesce(contents->'leads','[]')) lead
       where access ? 'leads' and lead->>'ownerUserId' = auth.uid()::text),'[]'))
   || jsonb_build_object('settings', jsonb_strip_nulls(jsonb_build_object(
@@ -317,6 +317,7 @@ returns jsonb language plpgsql stable set search_path = ''
 as $$
 declare existing jsonb := coalesce(previous->'leads','[]'); actor text := auth.uid()::text;
   added jsonb := '[]'; entry jsonb; old jsonb; lead_id text; lead_status text;
+  follow_up text; follow_up_changed boolean; parsed_follow_up date;
   username text := (select u.username from public.quote_studio_users u where u.user_id = auth.uid());
   deleted_stages jsonb := coalesce(previous->'settings'->'deletedLeadPipelineStageIds','[]');
   stages text[] := array(
@@ -335,17 +336,38 @@ begin
     if found and old->>'ownerUserId' is distinct from actor then
       raise exception 'Sales can only change their own leads' using errcode = '42501';
     end if;
+    follow_up := coalesce(entry->>'followUpDate','');
+    follow_up_changed := entry ? 'followUpDate'
+      and (old is null or follow_up is distinct from coalesce(old->>'followUpDate',''));
+    if follow_up_changed then
+      if jsonb_typeof(entry->'followUpDate') is distinct from 'string'
+        or (follow_up <> '' and (follow_up !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or follow_up < '1000-01-01')) then
+        raise exception 'Invalid Sales lead follow-up date' using errcode = '22023';
+      end if;
+      if follow_up <> '' then
+        begin
+          parsed_follow_up := follow_up::date;
+        exception when datetime_field_overflow or invalid_datetime_format then
+          raise exception 'Invalid Sales lead follow-up date' using errcode = '22023';
+        end;
+        if to_char(parsed_follow_up,'YYYY-MM-DD') <> follow_up then
+          raise exception 'Invalid Sales lead follow-up date' using errcode = '22023';
+        end if;
+      end if;
+    end if;
     if (not found or old->>'status' is distinct from lead_status)
       and (not (lead_status = any(stages)) or deleted_stages ? lead_status) then
       raise exception 'Invalid Sales lead status' using errcode = '22023';
     end if;
     if found then
-      if old->>'status' is distinct from lead_status then
+      if old->>'status' is distinct from lead_status or follow_up_changed then
         if old->>'status' = 'converted' then
           raise exception 'Converted leads cannot be changed by Sales' using errcode = '42501';
         end if;
         existing := (select jsonb_agg(case when item->>'id' = lead_id
-          then item || jsonb_build_object('status',lead_status,'updatedAt',now()) else item end)
+          then item || jsonb_build_object('status',lead_status,'updatedAt',now())
+            || case when follow_up_changed then jsonb_build_object('followUpDate',follow_up) else '{}'::jsonb end
+          else item end)
           from jsonb_array_elements(existing) item);
       end if;
       continue;
@@ -363,6 +385,7 @@ begin
       'name',btrim(entry->>'name'),'phone',entry->>'phone','googleLocation',entry->>'googleLocation',
       'buildingImage',entry->>'buildingImage','notes',btrim(coalesce(entry->>'notes','')),'salesperson',coalesce(username,actor),
       'status',lead_status,'createdAt',now(),'updatedAt',now(),
+      'followUpDate',follow_up,
       'leadDate',to_char(coalesce(nullif(entry->>'leadDate','')::date,current_date),'YYYY-MM-DD'));
   end loop;
   return jsonb_set(previous,'{leads}',existing || added);

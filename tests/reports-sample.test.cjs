@@ -473,6 +473,55 @@ test('lead creation uses the signed-in name and editing preserves the original g
   assert.match(vm.runInContext('lastMessage', context), /valid date for the lead/);
 });
 
+test('Sales can add, update and clear a valid follow-up date without changing other lead fields', () => {
+  const context = appContext();
+  context.HTMLFormElement = class {
+    constructor() {
+      this.elements = {namedItem:()=>null};
+      this.dataset = {};
+      this.date = {value:'',setCustomValidity(message) { this.error = message; },reportValidity() { return !this.error; }};
+    }
+    querySelector() { return null; }
+    querySelectorAll() { return [this.date]; }
+    reportValidity() { return true; }
+  };
+  context.formValues = {name:'Field Lead',phone:'1234567890',status:'new',
+    googleLocation:'https://www.google.com/maps/search/?api=1&query=12.971599,77.594566',followUpDate:'31/02/2026'};
+  context.FormData = class { get(key) { return context.formValues[key] || ''; } };
+  vm.runInContext(`
+    state = makeDefaultState();
+    window.quoteStudioWebEnabled = true;
+    roleForSettings = () => 'sales';
+    hasPermission = () => true;
+    driveAccountName = 'sales.user';
+    const form = new HTMLFormElement();
+    document.getElementById = () => form;
+    form.date.value = '31/02/2026';
+    saveLeadFromForm('data:image/jpeg;base64,AAAA');
+  `,context);
+  assert.equal(vm.runInContext('state.leads.length',context),0);
+  context.formValues.followUpDate = '28/02/2026';
+  vm.runInContext("form.date.value = '28/02/2026'; saveLeadFromForm('data:image/jpeg;base64,AAAA')",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'2026-02-28');
+  const name = vm.runInContext('state.leads[0].name',context);
+  context.formValues.followUpDate = '29/02/2028';
+  vm.runInContext("form.dataset.leadId = state.leads[0].id; form.date.value = '29/02/2028'; updateSalesLeadFollowUp(form)",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'2028-02-29');
+  context.formValues.followUpDate = '31/02/2026';
+  vm.runInContext("form.date.value = '31/02/2026'; updateSalesLeadFollowUp(form)",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'2028-02-29');
+  context.formValues.followUpDate = '';
+  vm.runInContext("form.date.value = ''; updateSalesLeadFollowUp(form)",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'');
+  assert.equal(vm.runInContext('state.leads[0].name',context),name);
+  context.formValues.followUpDate = '01/03/2026';
+  vm.runInContext("form.date.value = '01/03/2026'; state.leads[0].status = 'converted'; updateSalesLeadFollowUp(form)",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'');
+  assert.match(vm.runInContext('lastMessage',context),/cannot be changed/);
+  vm.runInContext("state.leads[0].status = 'new'; saveState = () => false; updateSalesLeadFollowUp(form)",context);
+  assert.equal(vm.runInContext('state.leads[0].followUpDate',context),'');
+});
+
 test('adding lead stages rejects duplicate names and rolls back an unsuccessful local save', () => {
   const context = appContext();
   context.FormData = class {

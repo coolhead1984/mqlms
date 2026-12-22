@@ -27,6 +27,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let saveGeneration = 0;
   let savedGeneration = 0;
   let savedWorkspace = null;
+  salesFollowUpAvailable = () => client.lastRead?.salesFollowUpDates === true;
   const hydrateWorkspace = (data) => hydrateState(webRole !== 'admin' && !client.modules.quotes
     && data && !Object.hasOwn(data,'quotes') ? {...data,quotes:[]} : data);
   const writeSnapshot = (value) => {

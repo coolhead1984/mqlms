@@ -602,7 +602,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
       if (role === 'sales') remote.data.quotes = JSON.parse(vm.runInContext('JSON.stringify(makeDemoData().quotes)',context));
       const originalQuotes = structuredClone(remote.data.quotes);
       if (role === 'sales') remote.projectRead = (data) => ({
-        salesLeadScope:true,
+        salesLeadScope:true,salesFollowUpDates:true,
         version:data.version, workspaceResetId:data.workspaceResetId, bookkeepingResetId:data.bookkeepingResetId,
         leads:data.leads, deletedLeadIds:data.deletedLeadIds,
         settings:{companyName:data.settings.companyName,currency:data.settings.currency,
@@ -618,7 +618,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
       if (role === 'sales') {
         assert.equal(vm.runInContext('state.quotes.length',context),0);
         const page = vm.runInContext('renderLeads()',context);
-        for (const field of ['name','phone','googleLocation','buildingPhoto','notes']) assert.match(page,new RegExp(`name="${field}"`));
+        for (const field of ['name','phone','googleLocation','buildingPhoto','notes','followUpDate']) assert.match(page,new RegExp(`name="${field}"`));
         assert.match(page,/name="buildingPhoto"[^>]*required/);
         assert.doesNotMatch(page,/name="notes"[^>]*required/);
         assert.match(page,/name="status" required/);
@@ -633,6 +633,7 @@ test('Design and Sales land only in their modules and restricted saves send no o
         assert.equal(vm.runInContext('salesLeadPage',context),-1);
         vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'}]; salesLeadPage=0",context);
         assert.match(vm.runInContext('renderLeads()',context),/data-sales-lead-status data-lead-id="own-lead"/);
+        assert.match(vm.runInContext('renderLeads()',context),/data-sales-followup-form data-lead-id="own-lead"/);
         vm.runInContext("updateSalesLeadStatus('own-lead','contacted')",context);
         assert.equal(vm.runInContext('state.leads[0].status',context),'contacted');
         vm.runInContext("updateSalesLeadStatus('own-lead','converted')",context);
@@ -652,6 +653,29 @@ test('Design and Sales land only in their modules and restricted saves send no o
       assert.equal(role === 'sales' ? saved.quotes : saved.leads,undefined);
       if (role === 'sales') assert.deepEqual(remote.data.quotes,originalQuotes);
     }
+});
+
+test('Sales can use existing lead features but cannot save follow-up dates before the server upgrade', async () => {
+  const {context,handlers,remote} = harness(storage(),'sales');
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+  remote.revision = 1;
+  remote.data.leads = [{id:'existing',name:'Existing',status:'new',followUpDate:'2026-01-02',
+    createdAt:'2025-01-01T00:00:00.000Z',updatedAt:'2025-01-01T00:00:00.000Z'}];
+  remote.projectRead = (data) => ({salesLeadScope:true,version:data.version,leads:data.leads,settings:data.settings});
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError',context));
+  assert.equal(vm.runInContext('driveHistoryReady',context),true);
+  const addPage = vm.runInContext('renderLeads()',context);
+  assert.match(addPage,/Follow-up dates require the latest workspace update/);
+  assert.doesNotMatch(addPage,/name="followUpDate"/);
+  const history = vm.runInContext('salesLeadPage=0; renderLeads()',context);
+  assert.match(history,/data-sales-lead-status/);
+  assert.doesNotMatch(history,/data-sales-followup-form/);
+  vm.runInContext("updateSalesLeadStatus('existing','contacted')",context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.data.leads[0].status,'contacted',vm.runInContext('driveConnectionError || toast.textContent',context));
 });
 
 test('custom read-only and unassigned roles can connect and sign out without writing',async () => {
