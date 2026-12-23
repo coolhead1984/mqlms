@@ -40,7 +40,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
   const context = vm.createContext({
     document, navigator: { onLine: true }, localStorage: storage(), sessionStorage,
     QUOTE_STUDIO_WEB_CONFIG: { url, key: 'sb_publishable_test' },
-    addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, console, URL, AbortSignal,
+    addEventListener() {}, setTimeout: () => 1, clearTimeout() {}, queueMicrotask, console, URL, AbortSignal,
     FormData: class {
       constructor(form) { this.values = form.values; }
       get(key) { return this.values[key]; }
@@ -91,7 +91,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/access.js','web/client.js','web/users.js','web/bridge.js','web/demo.js','app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -104,6 +104,29 @@ async function waitFor(condition) {
   }
   throw new Error('The web operation did not complete.');
 }
+
+test('only real Admin and Designer see Project Files; only real Admin sees its Drive settings', async () => {
+  for (const [role, workspace, canOpen, canConfigure] of [
+    ['admin', 'real', true, true], ['designer', 'real', true, false],
+    ['sales', 'real', false, false], ['viewer', 'real', false, false], ['admin', 'demo', false, false]
+  ]) {
+    const { context, handlers, remote } = harness(storage(), role, 'https://project.example', workspace);
+    remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+    remote.revision = 1;
+    if (role === 'sales') remote.projectRead = ({ version, leads, settings }) => ({ version, leads, settings, salesLeadScope: true });
+    handlers.submit.find((entry) => entry.capture).handler({
+      target: { id: 'webSignInForm', values: { email: 'user@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+      preventDefault() {}
+    });
+    await waitFor(() => vm.runInContext('driveHistoryReady || driveConnectionError', context));
+    assert.equal(vm.runInContext('driveHistoryReady', context), true, vm.runInContext('driveConnectionError', context));
+    vm.runInContext(`showView('project-files', { syncDrive: false })`, context);
+    assert.equal(vm.runInContext(`currentView === 'project-files'`, context), canOpen);
+    assert.equal(vm.runInContext(`pageContent.innerHTML.includes('data-project-files-browser')`, context), canOpen);
+    assert.equal(vm.runInContext(`renderSettings().includes('Google Drive (Project Files)')`, context), canConfigure);
+    assert.equal(vm.runInContext(`settingsPage = 'project-files-drive'; renderSettings().includes('data-project-files-config')`, context), canConfigure);
+  }
+});
 
 test('web sign-in opens an empty workspace and saves changes without Google requests', async () => {
   const { context, handlers, remote } = harness();

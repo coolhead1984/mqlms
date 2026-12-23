@@ -79,6 +79,16 @@ The Edge Function is required for account creation, username changes and passwor
 
 If **Add user** reports a fetch error even though sign-in works, check the `OPTIONS` request to `/functions/v1/manage-users` in the browser's Network tab. `404` (`Requested function was not found`) means the function must be deployed in the same project as `SUPABASE_URL`. A successful preflight returns `204` with `Access-Control-Allow-Origin` matching the site's origin exactly. Set `APP_ORIGIN` to the origin shown in the address bar (scheme and hostname, plus port if used; no trailing slash or path).
 
+### Project Files (web workspace only)
+
+Use **Project Files** to create a folder for a project and upload plans, 3D files, videos, and other documents. Real-workspace Designers and Admins can browse and download all files added through the module. Designers can rename only the files and folders they created. Admins can rename any item and can move any file or folder, including its contents, to the Shared Drive trash. Other roles, demo accounts, and the desktop app do not have this module.
+
+1. Apply the latest [workspace SQL](web/workspace.sql) in the Supabase SQL Editor and deploy the function: `supabase functions deploy project-files --no-verify-jwt`. It resolves the signed-in user and checks their current role through the database before using Drive credentials. It uses the same `APP_ORIGIN` as user management.
+2. In Google Cloud, enable the Google Drive API and provision a dedicated service account. In Google Workspace, give that account **Content manager** access to a dedicated company Shared Drive. Set `PROJECT_FILES_GOOGLE_CLIENT_EMAIL` and `PROJECT_FILES_GOOGLE_PRIVATE_KEY` as Supabase function secrets. The key can contain real newlines or literal `\n` sequences. Never put the key in the browser, repository, or app settings.
+3. Sign in as a real-workspace Admin. Open **Settings > Google Drive (Project Files)**, paste the ID of the intended Shared Drive folder, and select **Connect folder**. Do not give Designers direct Drive write access; edits made directly in Drive are not subject to app permissions.
+
+The app lists only files and folders created through Project Files. It does not import pre-existing Drive files or add Drive records when filling sample data. Switching the connected folder leaves the old files in Drive; reconnect the previous folder to access them again. Uploads go directly from the browser to Drive, so keep the tab open until success is confirmed. Workspace history replacement does not affect the folder connection or stored files.
+
 To try the preview in a new Supabase project:
 
 1. Run `web/workspace.sql` in the project's SQL editor **before deploying the updated web build**; without this migration, sign-in fails. Create separate test users in Supabase Authentication, then use the SQL editor to add each real administrator's UUID to `public.quote_studio_admins` and each real viewer's UUID to `public.quote_studio_viewers`. For a demo administrator, create a separate Auth user and insert its UUID into `public.quote_studio_members` with `workspace = 'demo'` and `role = 'admin'`:

@@ -1,0 +1,206 @@
+'use strict';
+
+window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
+  const section = 'project-files-drive';
+  SETTINGS_PAGES.splice(-2, 0, [section, 'Google Drive (Project Files)']);
+  window.quoteStudioCanConfigureProjectFiles = isAdmin;
+
+  async function request(action, data = {}) {
+    const token = await client.accessToken();
+    const response = await client.fetch(`${client.url}/functions/v1/project-files`, {
+      method: 'POST',
+      headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...data }),
+      cache: 'no-store',
+      ...(action !== 'download' ? { signal: AbortSignal.timeout(60000) } : {})
+    });
+    if (!response.ok) {
+      const detail = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : {};
+      if (response.status === 404 && !detail.error) throw new Error('Project Files is not deployed. Ask your Admin to deploy the Edge Function.');
+      throw new Error(detail.error || `Project Files request failed (${response.status}).`);
+    }
+    return action === 'download' ? response.blob() : response.json();
+  }
+
+  const button = (label, action, id = '', extra = '') => `<button class="button button-secondary button-small" type="button"
+    data-project-files-action="${action}" data-id="${escapeHtml(id)}" ${extra}>${escapeHtml(label)}</button>`;
+  const nameInput = (label, value = '') => `<label class="field-group"><span class="field-label">${label}</span>
+    <input class="form-control" name="name" required maxlength="200" value="${escapeHtml(value)}"></label>`;
+  const submit = (label) => `<button class="button button-primary button-small" type="submit">${label}</button>`;
+
+  function mount(selector, start) {
+    queueMicrotask(() => {
+      const panel = pageContent.querySelector(selector);
+      if (!panel || panel.dataset.mounted) return;
+      panel.dataset.mounted = 'true';
+      const status = panel.querySelector('[role="status"]');
+      const content = panel.querySelector('fieldset');
+      let busy = false;
+      const run = async (label, callback) => {
+        if (busy) return;
+        busy = true;
+        status.textContent = label;
+        content.disabled = true;
+        try {
+          const message = await callback();
+          status.textContent = message || '';
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Project Files request failed.';
+          status.textContent = `${message} If the connection dropped after a change, refresh before retrying.`;
+        } finally {
+          busy = false;
+          content.disabled = false;
+        }
+      };
+      start(content, run);
+    });
+  }
+
+  const panel = (id, label, intro) => `<section class="section-card" ${id}>
+    <div class="section-card-heading"><div><h2>${label}</h2><p>${intro}</p></div></div>
+    <div class="section-card-body">
+      <p role="status" aria-live="polite"></p>
+      <fieldset class="project-files-controls" aria-label="${label}"></fieldset>
+    </div></section>`;
+
+  const originalSettings = renderSettings;
+  renderSettings = () => {
+    if (settingsPage === section && !isAdmin()) settingsPage = 'studio';
+    const base = originalSettings();
+    if (settingsPage !== section) return base;
+    mount('[data-project-files-config]', (content, run) => {
+      let folderId = '';
+      function render() {
+        content.innerHTML = `<form class="settings-stack">
+          <label class="field-group"><span class="field-label">Shared Drive folder ID</span>
+            <input class="form-control" name="id" value="${escapeHtml(folderId)}" required pattern="[A-Za-z0-9_\\-]{1,200}" maxlength="200" spellcheck="false">
+            <span class="field-help">Copy the ID after /folders/ in the folder’s Google Drive URL. The workspace service account must have Content manager access.</span>
+          </label>
+          ${submit(folderId ? 'Verify and save folder' : 'Connect folder')}
+        </form>`;
+      }
+      content.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const id = new FormData(event.target).get('id');
+        if (folderId && folderId !== id && !window.confirm('Switch Project Files to this folder? Existing files remain in the previous folder.')) return;
+        run('Verifying Google Drive folder…', async () => {
+          ({ folderId } = await request('connect', { id }));
+          render();
+          return 'Google Drive folder connected.';
+        });
+      });
+      run('Loading Drive settings…', async () => {
+        ({ folderId } = await request('config'));
+        render();
+      });
+    });
+    return base + panel('data-project-files-config', 'Project Files storage', 'Connect one company Shared Drive folder for the real workspace.');
+  };
+
+  window.renderQuoteStudioProjectFiles = () => {
+    mount('[data-project-files-browser]', (content, run) => {
+      let parent = null, listing = null, items = [];
+      function render() {
+        if (!listing.connected) {
+          content.innerHTML = `<p>Project Files is not connected. ${isAdmin()
+            ? 'Connect a Shared Drive folder under Settings > Google Drive (Project Files).'
+            : 'Ask an Admin to connect the company Shared Drive.'}</p>${button('Refresh', 'refresh')}`;
+          return;
+        }
+        content.innerHTML = `<div class="settings-stack">
+          <div class="project-files-actions" aria-label="Folder path">
+            ${button('All project files', 'open', '', !parent ? 'aria-current="page"' : '')}
+            ${listing.path.map((part) => button(part.name, 'open', part.id, part.id === parent ? 'aria-current="page"' : '')).join('')}
+            ${button('Refresh', 'refresh')}
+          </div>
+          <div class="form-grid">
+            <form data-file-form="folder" class="settings-stack">
+              ${nameInput('New folder name')}<div>${submit('Create folder')}</div>
+            </form>
+            <form data-file-form="upload" class="settings-stack">
+              <label class="field-group"><span class="field-label">Choose a file</span>
+                <input class="form-control" type="file" name="file" required></label>
+              <div>${submit('Upload file')}</div>
+            </form>
+          </div>
+          ${items.length ? `<ul class="project-files-list">
+            ${items.map((item) => `<li>
+              <div class="project-files-actions">
+                <strong>${item.folder ? 'Folder: ' : ''}${escapeHtml(item.name)}</strong>
+                ${button(item.folder ? 'Open' : 'Download', item.folder ? 'open' : 'download', item.id)}
+                ${listing.admin ? button('Move to trash', 'trash', item.id) : ''}
+              </div>
+              ${item.canRename ? `<details><summary>Rename</summary>
+                <form data-file-form="rename" data-id="${escapeHtml(item.id)}" class="project-files-actions">
+                  ${nameInput('New name', item.name)}${submit('Save name')}
+                </form></details>` : ''}
+            </li>`).join('')}
+          </ul>` : '<p>No project files on this page.</p>'}
+          ${listing.nextPageToken ? `<div>${button('Load more', 'more')}</div>` : ''}
+        </div>`;
+      }
+      async function load(nextParent = parent, append = false) {
+        const next = await request('list', { parent: nextParent, ...(append ? { pageToken: listing.nextPageToken } : {}) });
+        parent = nextParent;
+        items = append ? [...items, ...next.items] : (next.items || []);
+        listing = next;
+        render();
+      }
+      content.innerHTML = button('Retry', 'refresh');
+      content.addEventListener('click', (event) => {
+        const control = event.target.closest('[data-project-files-action]');
+        if (!control) return;
+        const { id, projectFilesAction: action } = control.dataset;
+        const item = items.find((entry) => entry.id === id);
+        if (action === 'open' || action === 'refresh' || action === 'more') {
+          run('Loading folder…', () => load(action === 'open' ? id || null : parent, action === 'more'));
+        } else if (action === 'trash' && item && window.confirm(`Move “${item.name}”${item.folder ? ' and everything inside it' : ''} to the Shared Drive trash?`)) {
+          run('Moving item to trash…', async () => {
+            await request('trash', { id });
+            await load();
+            return 'Item moved to the Shared Drive trash.';
+          });
+        } else if (action === 'download' && item) {
+          run(`Downloading ${item.name}…`, async () => {
+            const blob = await request('download', { id });
+            if (!content.isConnected || !window.quoteStudioProjectFilesAvailable()) return;
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = item.name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return 'Download ready.';
+          });
+        }
+      });
+      content.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const form = event.target;
+        const data = new FormData(form);
+        const action = form.dataset.fileForm;
+        const file = data.get('file');
+        run(action === 'upload' ? `Uploading ${file.name}… Keep this tab open.` : 'Saving to Google Drive…', async () => {
+          if (action === 'upload') {
+            const { uploadUrl, mimeType } = await request('upload', { parent, name: file.name, size: file.size, mimeType: file.type });
+            if (!content.isConnected || !window.quoteStudioProjectFilesAvailable()) return 'Upload canceled before transfer.';
+            const response = await client.fetch(uploadUrl, {
+              method: 'PUT', headers: { 'Content-Type': mimeType }, body: file, credentials: 'omit', redirect: 'error'
+            });
+            if (!response.ok) throw new Error(`Google Drive did not confirm the upload (${response.status}).`);
+            const uploaded = await response.json();
+            if (typeof uploaded?.id !== 'string' || !uploaded.id) throw new Error('Google Drive did not return the uploaded file ID.');
+          } else {
+            await request(action, { parent, id: form.dataset.id, name: data.get('name') });
+          }
+          await load();
+          return action === 'upload' ? 'File uploaded to Google Drive.' : 'Saved to Google Drive.';
+        });
+      });
+      run('Loading project files…', () => load());
+    });
+    return `<div class="page-heading"><div><p class="eyebrow">Design workspace</p><h1>Project Files</h1>
+      <p>Organize project plans, 3D assets, videos, and other files in company Drive folders.</p></div></div>
+      ${panel('data-project-files-browser', 'Folders and files', 'Designers can add files and folders and rename their own items. Only Admins can move items to trash.')}`;
+  };
+};

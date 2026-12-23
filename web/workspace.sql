@@ -106,6 +106,24 @@ revoke all on function public.quote_studio_current_role(), public.quote_studio_c
 grant execute on function public.quote_studio_current_role(), public.quote_studio_context(),
   public.quote_studio_is_admin() to authenticated;
 
+-- Project Files is a real-workspace integration, independent of history saves
+-- and configurable role modules. Only the Edge Function reads/writes its settings.
+create table if not exists public.quote_studio_project_files_config (
+  id boolean primary key default true check (id),
+  folder_id text not null check (folder_id ~ '^[A-Za-z0-9_-]{1,200}$')
+);
+alter table public.quote_studio_project_files_config enable row level security;
+revoke all on public.quote_studio_project_files_config from public, anon, authenticated;
+grant select, insert, update on public.quote_studio_project_files_config to service_role;
+
+create or replace function public.quote_studio_project_files_identity()
+returns table(user_id uuid, role text)
+language sql volatile security definer set search_path = ''
+as $$ select auth.uid(), i.role from public.quote_studio_identity() i
+  where i.workspace = 'real' and i.role in ('admin','designer'); $$;
+revoke all on function public.quote_studio_project_files_identity() from public, anon;
+grant execute on function public.quote_studio_project_files_identity() to authenticated;
+
 create or replace function public.quote_studio_role_modules()
 returns jsonb language sql volatile security definer set search_path = ''
 as $$ select case when i.role = 'sales' then jsonb_strip_nulls(jsonb_build_object('leads',r.modules->'leads')) else r.modules end

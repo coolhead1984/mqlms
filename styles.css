@@ -6773,3 +6773,30 @@ textarea.form-control {
   .application .mobile-record-table .quote-group-row th { grid-column: 1 / -1; padding: 0; font-size: 12px; }
   .application .dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.project-files-controls {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.project-files-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.project-files-list {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.project-files-list > li {
+  display: grid;
+  gap: 8px;
+}

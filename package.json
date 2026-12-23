@@ -6,7 +6,7 @@
   "description": "Private quotation, lead and project management for La Casa Interiors.",
   "scripts": {
     "build:web": "node web/build.cjs",
-    "check": "node --check app.js && node --check web/access.js && node --check web/client.js && node --check web/users.js && node --check web/bridge.js && node --check web/demo.js && node --check web/build.cjs && node --check supabase/functions/manage-users/handler.mjs"
+    "check": "node --check app.js && node --check web/access.js && node --check web/client.js && node --check web/users.js && node --check web/project-files.js && node --check web/bridge.js && node --check web/demo.js && node --check web/build.cjs && node --check supabase/functions/manage-users/handler.mjs && node --check supabase/functions/project-files/handler.mjs"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",

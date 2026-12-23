@@ -39,6 +39,28 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('Project Files identity excludes demo, inactive and other roles and keeps configuration private', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const designer = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1)', [designer]);
+  await db.query("insert into public.quote_studio_members values ($1, 'real', 'designer')", [designer]);
+  const identity = async (user) => {
+    await asUser(db, user);
+    return (await db.query('select * from public.quote_studio_project_files_identity()')).rows;
+  };
+  assert.deepEqual(await identity(admin), [{ user_id: admin, role: 'admin' }]);
+  await assert.rejects(db.query('select * from public.quote_studio_project_files_config'), /permission denied/);
+  assert.deepEqual(await identity(designer), [{ user_id: designer, role: 'designer' }]);
+  assert.deepEqual(await identity(viewer), []);
+  assert.deepEqual(await identity(demoAdmin), []);
+  await db.exec('reset role');
+  await db.query('update public.quote_studio_members set active = false where user_id = $1', [designer]);
+  assert.deepEqual(await identity(designer), []);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(db.query('select * from public.quote_studio_project_files_identity()'), /permission denied/);
+});
+
 test('real admins retain original save, clear and replacement behavior with revision checks', async (t) => {
   const db = await database();
   t.after(() => db.close());

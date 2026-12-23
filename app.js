@@ -3185,7 +3185,8 @@ function updateNavigation() {
   const activeNavigation = currentView === 'invoice-conversion' ? 'quotes' : currentView;
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const historyAvailable = driveHistoryReady && navigator.onLine;
-    button.hidden = !hasPermission(permissionForView(button.dataset.nav));
+    button.hidden = button.dataset.nav === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
+      : !hasPermission(permissionForView(button.dataset.nav));
     button.classList.toggle(
       'is-active',
       button.dataset.nav === activeNavigation && (historyAvailable || currentView === 'settings')
@@ -3215,9 +3216,9 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
-  if (!hasPermission(permissionForView(requestedView))) {
+  if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.() : !hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
     view = 'dashboard';
   }
@@ -3299,6 +3300,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     customers: 'Customers',
     leads: 'Lead management',
     projects: 'Project management',
+    'project-files': 'Project Files',
     reports: 'Reports',
     bookkeeping: 'Bookkeeping',
     builder: quote ? `Quotation ${quote.number}` : 'New quotation',
@@ -3334,6 +3336,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   }
   else if (currentView === 'leads') pageContent.innerHTML = renderLeads();
   else if (currentView === 'projects') pageContent.innerHTML = renderProjects();
+  else if (currentView === 'project-files') pageContent.innerHTML = window.renderQuoteStudioProjectFiles();
   else if (currentView === 'builder' && quote) pageContent.innerHTML = quote.approvals?.length ? renderApprovedQuote(quote) : renderBuilder(quote);
   else if (currentView === 'builder') {
     currentView = 'dashboard';
@@ -7527,6 +7530,7 @@ function renderSettings() {
     </div>
     <nav class="settings-nav" aria-label="Settings sections">
       ${SETTINGS_PAGES.filter(([id]) => (id !== 'bookkeeping' || hasPermission('view.accounting'))
+        && (id !== 'project-files-drive' || window.quoteStudioCanConfigureProjectFiles?.())
         && (!window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin'))))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}

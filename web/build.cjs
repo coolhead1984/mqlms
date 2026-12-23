@@ -34,7 +34,7 @@ for (const name of ['app.js', 'styles.css']) {
 for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
-for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js']) {
+for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'project-files.js']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
 
@@ -44,12 +44,18 @@ const html = original
   .replace('GOOGLE DRIVE HISTORY', 'CLOUD WORKSPACE')
   .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Sign in to access your cloud workspace.')
   .replace('Google Drive required', 'Sign in required')
+  .replace('        <button class="nav-link" type="button" data-nav="bookkeeping"', `        <button class="nav-link" type="button" data-nav="project-files" title="Project Files" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Project Files</span>
+        </button>
+        <button class="nav-link" type="button" data-nav="bookkeeping"`)
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
     '  <script src="web/config.js"></script>',
     '  <script src="web/access.js"></script>',
     '  <script src="web/client.js"></script>',
     '  <script src="web/users.js"></script>',
+    '  <script src="web/project-files.js"></script>',
     '  <script src="web/bridge.js"></script>',
     '  <script src="web/demo.js"></script>',
     appScript

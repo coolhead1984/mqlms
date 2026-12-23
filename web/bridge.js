@@ -112,10 +112,12 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   const originalShowView = showView;
   const signOutButton = document.getElementById('webSignOutAction');
   const mobileSignOutButton = document.getElementById('mobileSignOutAction');
+  window.quoteStudioProjectFilesAvailable = () => driveHistoryReady && QuoteStudioAccess.projectFilesAllowed(webRole, webWorkspace);
   if (!signOutButton) throw new Error('The web sign-out control is missing.');
   showView = (view, options) => {
-    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings']
-      .find((page) => hasPermission(permissionForView(page)));
+    const canOpen = (page) => page === 'project-files' ? window.quoteStudioProjectFilesAvailable() : hasPermission(permissionForView(page));
+    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files']
+      .find(canOpen);
     if (driveHistoryReady && !home) {
       updateNavigation();
       pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>No module access</h1><p>Ask an Admin to configure your role.</p></div></div>';
@@ -123,7 +125,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       if (mobileSignOutButton) mobileSignOutButton.hidden = false;
       return;
     }
-    const result = originalShowView(driveHistoryReady ? (hasPermission(permissionForView(view)) ? view : home) : 'dashboard', options);
+    const result = originalShowView(driveHistoryReady ? (canOpen(view) ? view : home) : 'dashboard', options);
     signOutButton.hidden = !driveHistoryReady;
     if (mobileSignOutButton) mobileSignOutButton.hidden = !driveHistoryReady;
     return result;
@@ -449,4 +451,5 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
   };
   window.installQuoteStudioUsers({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
+  window.installQuoteStudioProjectFiles({client, isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
 };
