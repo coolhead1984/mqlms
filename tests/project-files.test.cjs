@@ -20,7 +20,7 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
     root: { id: 'root', mimeType: folderMime, driveId: 'company-drive', capabilities: { canAddChildren: true } },
     myDrive: { id: 'myDrive', mimeType: folderMime, ownedByMe: true, capabilities: { canAddChildren: true } },
     personalFile: { ...managed('personalFile', 'Video.mp4', colleague, 'myDrive'), driveId: undefined },
-    myFile: managed('myFile', 'Render.mp4', actor, 'designs'),
+    myFile: { ...managed('myFile', 'Render.mp4', actor, 'designs'), size: '2048', modifiedTime: '2026-12-01T10:00:00.000Z' },
     otherFile: managed('otherFile', 'Walkthrough.mp4', colleague),
     designs: managed('designs', 'Plans', colleague, 'root', folderMime),
     external: managed('external', 'External.mp4', actor, 'externalFolder'),
@@ -142,6 +142,9 @@ test('Designer can browse all managed files and download files but can rename on
   const nested = await (await request({ action: 'list', parent: 'designs' })).json();
   assert.equal(nested.path[0].name, 'Plans');
   assert.equal(nested.items[0].canRename, true);
+  assert.deepEqual([root.items[1].folder, root.items[1].size, root.items[0].mine], [true, null, false]);
+  assert.deepEqual(['mine', 'size', 'modified', 'mimeType'].map((key) => nested.items[0][key]),
+    [true, 2048, '2026-12-01T10:00:00.000Z', 'video/mp4']);
   assert.equal((await request({ action: 'rename', id: 'myFile', name: 'Updated.mp4' })).status, 200);
   assert.deepEqual(changes[0].body, { name: 'Updated.mp4' });
   for (const id of ['otherFile', 'external', 'unmanaged', 'root']) {
@@ -158,6 +161,7 @@ test('folder and upload creation bind ownership to the login and keep Drive cred
   const { request, changes } = await fixture();
   const folder = await request({ action: 'folder', name: 'New project', parent: 'designs', owner: colleague });
   assert.equal(folder.status, 201);
+  assert.deepEqual(await folder.json(), { saved: true, id: 'changed' });
   const upload = await request({ action: 'upload', name: 'Walkthrough.mp4', size: 400_000_000, mimeType: 'video/mp4', owner: colleague });
   assert.equal(upload.status, 201);
   assert.deepEqual(await upload.json(), { uploadUrl, mimeType: 'video/mp4' });
@@ -202,7 +206,7 @@ function browser({ search = '', stored = null, fetchJson }) {
   const content = { innerHTML: '', disabled: false, isConnected: true, parentElement: { querySelector: () => status },
     addEventListener: (type, listener) => { listeners[type] = listener; } };
   const panel = { dataset: {}, querySelector: (selector) => selector.includes('status') ? status : content };
-  const page = { assigned: '', replaced: '', views: [], requests: [], status, listeners };
+  const page = { assigned: '', replaced: '', views: [], requests: [], puts: [], status, listeners };
   const context = vm.createContext({
     URLSearchParams, JSON, Array, Uint8Array, Response, AbortSignal, Error, TypeError, String,
     crypto: { getRandomValues: (bytes) => bytes.fill(7) },
@@ -216,10 +220,15 @@ function browser({ search = '', stored = null, fetchJson }) {
       removeItem: (key) => storage.delete(key) }
   });
   context.window = context;
+  context.quoteStudioProjectFilesAvailable = () => true;
   vm.runInContext(fs.readFileSync(require.resolve('../web/project-files.js'), 'utf8'), context);
   context.installQuoteStudioProjectFiles({ isAdmin: () => true, client: {
     url: workspace, key: 'public', accessToken: async () => 'signed-in-user',
-    fetch: async (_url, options) => {
+    fetch: async (url, options) => {
+      if (options.method === 'PUT') {
+        page.puts.push({ url, name: options.body.name });
+        return Response.json({ id: `uploaded-${options.body.name}` });
+      }
       const body = JSON.parse(options.body);
       page.requests.push({ body, headers: options.headers });
       return Response.json(fetchJson(body));
@@ -269,4 +278,37 @@ test('returning from Google opens Drive settings and exchanges the code once', a
   assert.equal(forged.replaced, '');
   forged.context.showView('dashboard');
   assert.deepEqual(forged.views, ['dashboard']);
+});
+
+test('dropping files and nested folders uploads them in one go, keeping the folder tree', async () => {
+  const fileEntry = (name, size) => ({ isFile: true, name, file: (resolve) => resolve({ name, size, type: '' }) });
+  const dirEntry = (name, children) => ({ isDirectory: true, name, createReader: () => {
+    let read = false;
+    return { readEntries: (resolve) => { resolve(read ? [] : children); read = true; } };
+  } });
+  const page = browser({ fetchJson: (body) => ({
+    list: { connected: true, path: [], items: [{ id: 'existing', name: 'Site A', folder: true }], nextPageToken: null, admin: false },
+    folder: { saved: true, id: `new-${body.name}` },
+    upload: { uploadUrl: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${body.name}`, mimeType: 'application/octet-stream' }
+  })[body.action] });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  const tree = dirEntry('Site A', [fileEntry('plan.pdf', 10), dirEntry('Renders', [fileEntry('view.mp4', 20)]), dirEntry('Empty', []),
+    fileEntry('blank.txt', 0)]);
+  const drop = {
+    preventDefault() {}, target: { closest: () => null },
+    dataTransfer: { types: ['Files'], files: [], items: [{ kind: 'file', webkitGetAsEntry: () => tree },
+      { kind: 'file', webkitGetAsEntry: () => fileEntry('notes.txt', 5) }] }
+  };
+  page.listeners.drop(drop);
+  for (let tries = 0; tries < 50 && !/uploaded/.test(page.status.textContent); tries++) await page.settle();
+
+  const sent = page.requests.map(({ body }) => body);
+  assert.deepEqual(sent.filter(({ action }) => action === 'folder').map(({ parent, name }) => [parent, name]),
+    [['existing', 'Renders'], ['existing', 'Empty']]);
+  assert.deepEqual(sent.filter(({ action }) => action === 'upload').map(({ parent, name }) => [name, parent]).sort(),
+    [['notes.txt', null], ['plan.pdf', 'existing'], ['view.mp4', 'new-Renders']]);
+  assert.deepEqual(page.puts.map(({ name }) => name).sort(), ['notes.txt', 'plan.pdf', 'view.mp4']);
+  assert.equal(page.status.textContent, '3 files uploaded with 3 folders; 1 not uploaded (see the upload list).');
+  assert.equal(sent.at(-1).action, 'list');
 });

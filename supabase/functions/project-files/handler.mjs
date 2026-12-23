@@ -3,7 +3,7 @@ const driveFileScope = 'https://www.googleapis.com/auth/drive.file';
 const folderMime = 'application/vnd.google-apps.folder';
 const configPath = '/rest/v1/quote_studio_project_files_config';
 const properties = "appProperties has { key='quoteStudioType' and value='project-files' }";
-const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties';
+const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties,size,modifiedTime';
 const idPattern = /^[A-Za-z0-9_-]{1,200}$/;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const actions = ['config', 'connect', 'connect-personal', 'list', 'folder', 'upload', 'rename', 'trash', 'download'];
@@ -193,7 +193,10 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         return chain;
       };
       const itemView = (item) => ({
-        id: item.id, name: item.name, folder: item.mimeType === folderMime,
+        id: item.id, name: item.name, folder: item.mimeType === folderMime, mimeType: item.mimeType || '',
+        size: item.mimeType !== folderMime && Number.isSafeInteger(Number(item.size)) ? Number(item.size) : null,
+        modified: typeof item.modifiedTime === 'string' ? item.modifiedTime : null,
+        mine: item.appProperties?.quoteStudioOwner === actor.user_id,
         canRename: admin || item.appProperties?.quoteStudioOwner === actor.user_id
       });
       const children = async (id, options = {}) => (await drive('/drive/v3/files', {
@@ -221,8 +224,9 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
           appProperties: { quoteStudioOwner: actor.user_id, quoteStudioType: 'project-files' }
         };
         if (body.action === 'folder') {
-          await drive('/drive/v3/files', { fields: 'id' }, { method: 'POST', metadata: { ...metadata, mimeType: folderMime } });
-          return reply(201, { saved: true });
+          const created = await (await drive('/drive/v3/files', { fields: 'id' }, { method: 'POST', metadata: { ...metadata, mimeType: folderMime } })).json();
+          if (typeof created?.id !== 'string' || !idPattern.test(created.id)) throw new RequestError(502, 'Google Drive did not return the new folder.');
+          return reply(201, { saved: true, id: created.id });
         }
         if (!Number.isSafeInteger(body.size) || body.size < 1 || body.size > 5 * 1024 ** 4) {
           throw new RequestError(400, 'Choose a nonempty file within Google Drive’s 5 TB limit.');
