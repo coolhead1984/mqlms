@@ -7,13 +7,22 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
 
   async function request(action, data = {}) {
     const token = await client.accessToken();
-    const response = await client.fetch(`${client.url}/functions/v1/project-files`, {
-      method: 'POST',
-      headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, ...data }),
-      cache: 'no-store',
-      ...(action !== 'download' ? { signal: AbortSignal.timeout(60000) } : {})
-    });
+    let response;
+    try {
+      response = await client.fetch(`${client.url}/functions/v1/project-files`, {
+        method: 'POST',
+        headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, ...data }),
+        cache: 'no-store',
+        ...(action !== 'download' ? { signal: AbortSignal.timeout(60000) } : {})
+      });
+    } catch (error) {
+      // An undeployed function or a wrong APP_ORIGIN fails the CORS preflight, which browsers report only as a network error.
+      if (error instanceof TypeError) {
+        throw new Error('Cannot reach the Project Files server. Deploy the project-files Edge Function and set APP_ORIGIN to this site’s address (see README > Project Files).');
+      }
+      throw error;
+    }
     if (!response.ok) {
       const detail = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : {};
       if (response.status === 404 && !detail.error) throw new Error('Project Files is not deployed. Ask your Admin to deploy the Edge Function.');
