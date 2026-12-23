@@ -102,8 +102,14 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
       };
       const get = async (id, selection = fields) => (await drive(`/drive/v3/files/${checkedId(id)}`, { fields: selection })).json();
       const root = await get(rootId, `${fields},capabilities(canAddChildren)`);
-      if (root.trashed || root.mimeType !== folderMime || !root.driveId || !root.capabilities?.canAddChildren) {
-        throw new RequestError(409, 'Choose a folder in a Shared Drive where the app can create files.');
+      if (root.trashed || root.mimeType !== folderMime) {
+        throw new RequestError(409, 'That link is not an active Google Drive folder. Paste the link of a folder, not a file.');
+      }
+      if (!root.driveId) {
+        throw new RequestError(409, 'That folder is in My Drive. Create the folder inside a Shared Drive (Google Drive > Shared drives) and connect that one.');
+      }
+      if (!root.capabilities?.canAddChildren) {
+        throw new RequestError(409, 'The service account cannot add files to that Shared Drive. Make it a Content manager under Manage members.');
       }
       if (body.action === 'connect') {
         await supabase(configPath, { id: true, folder_id: rootId }, true);

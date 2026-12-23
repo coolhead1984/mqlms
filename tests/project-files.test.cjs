@@ -122,7 +122,9 @@ test('only Admin can configure the Shared Drive, rename others’ files, and tra
 
   const admin = await fixture({ role: 'admin', folderId: '' });
   assert.deepEqual(await (await admin.request({ action: 'list' })).json(), { connected: false });
-  assert.equal((await admin.request({ action: 'connect', id: 'myDrive' })).status, 409);
+  const myDrive = await admin.request({ action: 'connect', id: 'myDrive' });
+  assert.equal(myDrive.status, 409);
+  assert.match((await myDrive.json()).error, /My Drive/);
   assert.equal((await admin.request({ action: 'connect', id: 'root' })).status, 200);
   assert.deepEqual(await (await admin.request({ action: 'config' })).json(), { folderId: 'root' });
   assert.equal((await admin.request({ action: 'rename', id: 'otherFile', name: 'Updated walkthrough.mp4' })).status, 200);
