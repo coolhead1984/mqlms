@@ -459,6 +459,41 @@ test('phone inputs reject typed or pasted non-digits without changing legacy val
   assert.equal(vm.runInContext('prevented', context), false);
 });
 
+test('studio phone list saves valid numbers and keeps the previous value for incomplete edits', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    saveState = () => true;
+    const markup = renderSettings();
+    const phonePattern = markup.match(/pattern="([^"]*)"[^>]*data-setting-field="companyPhone"/)[1];
+    const pattern = new RegExp('^(?:' + phonePattern + ')$');
+    const studioPhone = new HTMLInputElement();
+    studioPhone.dataset = { settingField: 'companyPhone' };
+    studioPhone.closest = () => null;
+    globalThis.HTMLSelectElement = class {};
+    studioPhone.value = '';
+    Object.defineProperty(studioPhone, 'validity', {
+      get() { return { valid: !this.value || pattern.test(this.value) }; }
+    });
+    studioPhone.reportValidity = () => studioPhone.validity.valid;
+  `, context);
+  for (const value of ['1234567890', '1234567890, 9876543210', '']) {
+    context.phoneValue = value;
+    vm.runInContext('studioPhone.value = phoneValue; handlers.input({ target: studioPhone });', context);
+    assert.equal(vm.runInContext('state.settings.companyPhone', context), value);
+  }
+  vm.runInContext(`
+    studioPhone.value = '1234567890, 9876543210';
+    handlers.input({ target: studioPhone });
+    studioPhone.value = '1234567890, 987';
+    handlers.input({ target: studioPhone });
+    handlers.change({ target: studioPhone });
+  `, context);
+  assert.equal(vm.runInContext('state.settings.companyPhone', context), '1234567890, 9876543210');
+  assert.match(vm.runInContext('lastMessage', context), /last valid value remains saved/);
+  assert.equal(vm.runInContext("hydrateState(state).settings.companyPhone", context), '1234567890, 9876543210');
+});
+
 test('inline customers validate details and retain their selected title', () => {
   const context = appContext();
   vm.runInContext(`

@@ -199,6 +199,25 @@ test('watermarks default off and render independently on the four document types
   assert.match(result.projectStatement, /PROJECT/);
 });
 
+test('payment statement headers show current or snapshotted studio phone lists', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    state.settings.companyPhone = '1234567890, 9876543210';
+    state.settings.companyEmail = '';
+    state.invoices[0].snapshot.companyDetails.companyPhone = '1111111111, 2222222222';
+    state.invoices[0].snapshot.companyDetails.companyEmail = '';
+    return JSON.stringify({
+      project: renderProjectInvoice(state.projects[0]),
+      invoice: renderInvoicePaymentStatement(state.invoices[0]),
+      quotation: renderQuotationPaper(state.quotes[0])
+    });
+  })()`, context));
+  assert.match(result.project, /class="project-invoice-company"[\s\S]*?<span>1234567890, 9876543210<\/span>/);
+  assert.match(result.invoice, /class="project-invoice-company"[\s\S]*?<span>1111111111, 2222222222<\/span>/);
+  assert.match(result.quotation, /1234567890, 9876543210/);
+});
+
 test('watermark settings validate input, preserve other documents and roll back failed saves', async () => {
   const context = appContext();
   vm.runInContext(`

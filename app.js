@@ -6226,7 +6226,7 @@ function renderInvoicePaymentStatement(invoice) {
     ${renderDocumentWatermark('invoiceStatement')}
     <header class="project-invoice-header">
       <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
-      <div><strong>${escapeHtml(company.companyName)}</strong><span>${escapeHtml(company.companyPhone || '')}${company.companyEmail ? ` · ${escapeHtml(company.companyEmail)}` : ''}</span><span>${escapeHtml(company.companyAddress || '')}</span></div>
+      <div class="project-invoice-company"><strong>${escapeHtml(company.companyName)}</strong><span>${escapeHtml([company.companyPhone, company.companyEmail].filter(Boolean).join(' · '))}</span><span>${escapeHtml(company.companyAddress || '')}</span></div>
       <div class="project-invoice-title"><strong>INVOICE PAYMENT STATEMENT</strong><span>Generated ${formatDate(localDateString())}</span></div>
     </header>
     <section class="project-invoice-client">
@@ -6265,7 +6265,7 @@ function renderProjectInvoice(project) {
     ${renderDocumentWatermark('projectStatement')}
     <header class="project-invoice-header">
       <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
-      <div><strong>${escapeHtml(state.settings.companyName)}</strong><span>${escapeHtml(state.settings.companyPhone || '')}${state.settings.companyEmail ? ` · ${escapeHtml(state.settings.companyEmail)}` : ''}</span><span>${escapeHtml(state.settings.companyAddress || '')}</span></div>
+      <div class="project-invoice-company"><strong>${escapeHtml(state.settings.companyName)}</strong><span>${escapeHtml([state.settings.companyPhone, state.settings.companyEmail].filter(Boolean).join(' · '))}</span><span>${escapeHtml(state.settings.companyAddress || '')}</span></div>
       <div class="project-invoice-title"><strong>PROJECT PAYMENT STATEMENT</strong><span>Transactions to ${formatDate(localDateString())}</span></div>
     </header>
     <section class="project-invoice-client">
@@ -7548,7 +7548,7 @@ function renderSettings() {
             <div class="form-grid">
               <label class="field-group form-span-2"><span class="field-label">Business name</span><input class="form-control" data-setting-field="companyName" value="${escapeHtml(settings.companyName)}" maxlength="120"></label>
               <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" data-setting-field="companyEmail" value="${escapeHtml(settings.companyEmail)}" maxlength="180"></label>
-              <label class="field-group"><span class="field-label">Phone</span><input class="form-control" type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}"><span class="field-help">Optional; enter 10 digits if provided.</span></label>
+              <label class="field-group"><span class="field-label">Phone numbers</span><input class="form-control" type="text" pattern="[0-9]{10}(, *[0-9]{10})*" title="Enter 10 digits per number, separated by commas" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}"><span class="field-help">Optional; enter 10 digits per number, separated by commas (e.g. 9876543210, 9876543211).</span></label>
               <label class="field-group form-span-2"><span class="field-label">Studio address</span><input class="form-control" data-setting-field="companyAddress" value="${escapeHtml(settings.companyAddress)}" maxlength="220"></label>
             </div>
             <div class="signature-settings">

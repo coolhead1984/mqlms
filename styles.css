@@ -3818,6 +3818,12 @@ textarea.form-control {
   font-size: 9px;
 }
 
+.project-invoice-company {
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .project-invoice-title {
   width: 58mm;
   justify-self: end;
@@ -4028,7 +4034,7 @@ textarea.form-control {
 
 .pdf-render .project-invoice-title {
   grid-column: auto;
-  max-width: 175px;
+  max-width: none;
   text-align: right;
 }
 
@@ -4625,7 +4631,9 @@ textarea.form-control {
 
   .project-invoice-title {
     grid-column: 1 / -1;
+    width: auto;
     max-width: none;
+    justify-self: stretch;
     text-align: left;
   }
 
@@ -4745,17 +4753,20 @@ textarea.form-control {
   }
 
   .project-invoice-header {
-    grid-template-columns: 58px minmax(0, 1fr) auto !important;
+    grid-template-columns: 38mm minmax(0, 1fr) 58mm !important;
+    gap: 8mm !important;
   }
 
   .project-invoice-header img {
-    width: 54px !important;
-    height: 54px !important;
+    width: 38mm !important;
+    height: 22mm !important;
   }
 
   .project-invoice-title {
     grid-column: auto !important;
-    max-width: 175px !important;
+    width: 58mm !important;
+    max-width: none !important;
+    justify-self: end !important;
     text-align: right !important;
   }
 
