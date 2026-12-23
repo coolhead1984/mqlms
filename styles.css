@@ -3786,7 +3786,7 @@ textarea.form-control {
 
 .project-invoice-header {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr) auto;
+  grid-template-columns: 36mm minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   padding-bottom: 17px;
@@ -3794,9 +3794,10 @@ textarea.form-control {
 }
 
 .project-invoice-header img {
-  width: 54px;
-  height: 54px;
+  width: 36mm;
+  height: 22mm;
   object-fit: contain;
+  object-position: left center;
 }
 
 .project-invoice-header > div,
@@ -4012,12 +4013,12 @@ textarea.form-control {
 }
 
 .pdf-render .project-invoice-header {
-  grid-template-columns: 58px minmax(0, 1fr) auto;
+  grid-template-columns: 36mm minmax(0, 1fr) auto;
 }
 
 .pdf-render .project-invoice-header img {
-  width: 54px;
-  height: 54px;
+  width: 36mm;
+  height: 22mm;
 }
 
 .pdf-render .project-invoice-title {

@@ -81,6 +81,13 @@ function invoiceShareContext() {
   return context;
 }
 
+test('payment statement PDF uses a wide proportional logo container', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
+  assert.match(css, /\.project-invoice-header\s*\{[\s\S]*?grid-template-columns:\s*36mm minmax\(0, 1fr\) auto;/);
+  assert.match(css, /\.project-invoice-header img\s*\{[\s\S]*?width:\s*36mm;[\s\S]*?height:\s*22mm;/);
+  assert.match(css, /\.pdf-render \.project-invoice-header img\s*\{[\s\S]*?width:\s*36mm;[\s\S]*?height:\s*22mm;/);
+});
+
 test('invoice sharing prepares the watermarked PDF and requires a separate share action', async () => {
   const context = invoiceShareContext();
   const html = vm.runInContext('renderInvoiceDetail(state.invoices[0])', context);
