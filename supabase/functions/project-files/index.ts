@@ -8,6 +8,8 @@ Deno.serve(createProjectFilesHandler({
   publicKey: Deno.env.get('SUPABASE_ANON_KEY'),
   serviceKey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'),
   origin: Deno.env.get('APP_ORIGIN'),
+  oauthClientId: Deno.env.get('PROJECT_FILES_GOOGLE_OAUTH_CLIENT_ID'),
+  oauthClientSecret: Deno.env.get('PROJECT_FILES_GOOGLE_OAUTH_CLIENT_SECRET'),
   async driveToken() {
     if (!driveAuth) {
       const email = Deno.env.get('PROJECT_FILES_GOOGLE_CLIENT_EMAIL');

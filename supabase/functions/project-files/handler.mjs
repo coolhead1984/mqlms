@@ -1,11 +1,12 @@
 const google = 'https://www.googleapis.com';
+const driveFileScope = 'https://www.googleapis.com/auth/drive.file';
 const folderMime = 'application/vnd.google-apps.folder';
 const configPath = '/rest/v1/quote_studio_project_files_config';
 const properties = "appProperties has { key='quoteStudioType' and value='project-files' }";
 const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties';
 const idPattern = /^[A-Za-z0-9_-]{1,200}$/;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const actions = ['config', 'connect', 'list', 'folder', 'upload', 'rename', 'trash', 'download'];
+const actions = ['config', 'connect', 'connect-personal', 'list', 'folder', 'upload', 'rename', 'trash', 'download'];
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -27,33 +28,34 @@ function checkedName(value) {
   return name;
 }
 
-export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, driveToken, fetch: fetchRequest = fetch }) {
+export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, driveToken, oauthClientId, oauthClientSecret, fetch: fetchRequest = fetch }) {
   return async (request) => {
     const headers = { 'Cache-Control': 'no-store', Vary: 'Origin' };
     const reply = (status, data) => Response.json(data, { status, headers });
     if (!url || !publicKey || !serviceKey || !origin) return reply(503, { error: 'Project Files is not configured on the server.' });
     if (request.headers.get('Origin') !== origin) return reply(403, { error: 'This application origin is not allowed.' });
     headers['Access-Control-Allow-Origin'] = origin;
-    headers['Access-Control-Allow-Headers'] = 'authorization, apikey, content-type';
+    headers['Access-Control-Allow-Headers'] = 'authorization, apikey, content-type, x-requested-with';
     headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     if (request.method !== 'POST') return reply(405, { error: 'Use POST for Project Files.' });
     const authorization = request.headers.get('Authorization');
     if (!authorization || !/^Bearer \S+$/.test(authorization)) return reply(401, { error: 'Sign in to open Project Files.' });
 
-    const supabase = async (path, body, privileged = false) => {
+    const supabase = async (path, body, privileged = false, insertOnly = false) => {
       const response = await fetchRequest(`${url}${path}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
           apikey: privileged ? serviceKey : publicKey,
           Authorization: privileged ? `Bearer ${serviceKey}` : authorization,
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...(path === configPath ? { Prefer: 'resolution=merge-duplicates,return=minimal' } : {})
+          ...(path === configPath ? { Prefer: insertOnly ? 'return=minimal' : 'resolution=merge-duplicates,return=minimal' } : {})
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(15000)
       });
       if (response.status === 401 && !privileged) throw new RequestError(401, 'Your session expired. Sign in again.');
+      if (insertOnly && response.status === 409) throw new RequestError(409, 'Drive settings changed. Refresh Settings before connecting again.');
       if (!response.ok) throw new RequestError(503, 'Project Files database is unavailable. Check that the latest workspace migration is installed.');
       return response.status === 204 || (path === configPath && body !== undefined) ? null : response.json();
     };
@@ -69,20 +71,66 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         throw new RequestError(403, 'Only real-workspace Admins and Designers can open Project Files.');
       }
       const admin = actor.role === 'admin';
-      if (['config', 'connect', 'trash'].includes(body.action) && !admin) {
+      if (['config', 'connect', 'connect-personal', 'trash'].includes(body.action) && !admin) {
         throw new RequestError(403, 'Only an Admin can perform this action.');
       }
 
-      const configs = await supabase(`${configPath}?select=folder_id&id=eq.true`, undefined, true);
+      const configs = await supabase(`${configPath}?select=folder_id,google_refresh_token&id=eq.true`, undefined, true);
       const folderId = configs[0]?.folder_id || '';
-      if (body.action === 'config') return reply(200, { folderId });
-      const rootId = body.action === 'connect' ? checkedId(body.id) : folderId;
-      if (!rootId && body.action === 'list') return reply(200, { connected: false });
-      if (!rootId) throw new RequestError(409, 'An Admin must connect Project Files under Settings.');
+      const refreshToken = configs[0]?.google_refresh_token;
+      const personal = Boolean(refreshToken);
+      const oauthReady = oauthClientId && oauthClientSecret;
+      if (body.action === 'config') {
+        return reply(200, { folderId, ...(personal ? { personal } : {}), ...(oauthReady ? { oauthClientId } : {}) });
+      }
+      const connectingPersonal = body.action === 'connect-personal';
+      if (connectingPersonal) {
+        if (folderId && !personal) throw new RequestError(409, 'Project Files is already connected to a Shared Drive.');
+        if (request.headers.get('X-Requested-With') !== 'XmlHttpRequest' || typeof body.code !== 'string'
+          || !body.code || body.code.length > 4096) throw new RequestError(400, 'Start Google sign-in again from Settings.');
+        if (typeof body.redirectUri !== 'string' || body.redirectUri.length > 2000 || /[?#\s]/.test(body.redirectUri)
+          || !(body.redirectUri === origin || body.redirectUri.startsWith(`${origin}/`))) {
+          throw new RequestError(400, 'Start Google sign-in again from Settings.');
+        }
+      }
+      if (personal && body.action === 'connect') throw new RequestError(409, 'Project Files is already connected to My Drive.');
+      let rootId = body.action === 'connect' ? checkedId(body.id) : folderId;
+      if (!rootId && !connectingPersonal) {
+        if (body.action === 'list') return reply(200, { connected: false });
+        throw new RequestError(409, 'An Admin must connect Project Files under Settings.');
+      }
 
       let token;
-      try { token = await driveToken(); } catch {
-        throw new RequestError(503, 'Google Drive authorization failed. Ask an Admin to check the server credentials.');
+      let newRefreshToken;
+      if (personal || connectingPersonal) {
+        if (!oauthReady) throw new RequestError(503, 'Personal Google Drive OAuth credentials are missing on the server.');
+        const grant = connectingPersonal
+          ? { grant_type: 'authorization_code', code: body.code, redirect_uri: body.redirectUri }
+          : { grant_type: 'refresh_token', refresh_token: refreshToken };
+        const response = await fetchRequest('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          body: new URLSearchParams({ client_id: oauthClientId, client_secret: oauthClientSecret, ...grant }),
+          redirect: 'error', signal: AbortSignal.timeout(15000)
+        });
+        if (!response.ok) {
+          throw new RequestError(503, 'Personal Google Drive authorization failed. Ask an Admin to reconnect the original Google account in Settings.');
+        }
+        const credentials = await response.json();
+        token = credentials.access_token;
+        if (typeof token !== 'string' || !token) throw new RequestError(502, 'Google did not return a Drive access token.');
+        if (connectingPersonal) {
+          if (!String(credentials.scope || '').split(' ').includes(driveFileScope)) {
+            throw new RequestError(403, 'Allow the requested Project Files access in the Google consent screen.');
+          }
+          newRefreshToken = credentials.refresh_token;
+          if (typeof newRefreshToken !== 'string' || !newRefreshToken) {
+            throw new RequestError(409, 'Google did not grant offline access. Connect My Google Drive again and approve every requested permission.');
+          }
+        }
+      } else {
+        try { token = await driveToken(); } catch {
+          throw new RequestError(503, 'Google Drive authorization failed. Ask an Admin to check the server credentials.');
+        }
       }
       const drive = async (path, params, { method = 'GET', metadata, extraHeaders, streaming = false } = {}) => {
         const query = new URLSearchParams({ supportsAllDrives: 'true', ...params });
@@ -97,22 +145,35 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
           ...(!streaming ? { signal: AbortSignal.timeout(20000) } : {})
         });
         if (response.status === 404) throw new RequestError(404, 'The Drive item is missing or not shared with the app.');
-        if (!response.ok) throw new RequestError(502, `Google Drive rejected the request (${response.status}). Check the Shared Drive connection and permissions.`);
+        if (!response.ok) throw new RequestError(502, `Google Drive rejected the request (${response.status}). Check the Drive connection and permissions.`);
         return response;
       };
       const get = async (id, selection = fields) => (await drive(`/drive/v3/files/${checkedId(id)}`, { fields: selection })).json();
-      const root = await get(rootId, `${fields},capabilities(canAddChildren)`);
+      if (connectingPersonal && !rootId) {
+        const created = await (await drive('/drive/v3/files', { fields: 'id' }, {
+          method: 'POST', metadata: { name: 'MQLMS Project Files', mimeType: folderMime }
+        })).json();
+        rootId = checkedId(created.id);
+      }
+      const root = await get(rootId, `${fields},ownedByMe,capabilities(canAddChildren)`);
       if (root.trashed || root.mimeType !== folderMime) {
         throw new RequestError(409, 'That link is not an active Google Drive folder. Paste the link of a folder, not a file.');
       }
-      if (!root.driveId) {
+      if (personal || connectingPersonal) {
+        if (root.driveId || !root.ownedByMe || !root.capabilities?.canAddChildren) {
+          throw new RequestError(409, 'Reconnect with the Google account that owns the Project Files folder.');
+        }
+      } else if (!root.driveId) {
         throw new RequestError(409, 'That folder is in My Drive. Create the folder inside a Shared Drive (Google Drive > Shared drives) and connect that one.');
-      }
-      if (!root.capabilities?.canAddChildren) {
+      } else if (!root.capabilities?.canAddChildren) {
         throw new RequestError(409, 'The service account cannot add files to that Shared Drive. Make it a Content manager under Manage members.');
       }
+      if (connectingPersonal) {
+        await supabase(configPath, { id: true, folder_id: rootId, google_refresh_token: newRefreshToken }, true, !folderId);
+        return reply(200, { folderId: rootId, personal: true });
+      }
       if (body.action === 'connect') {
-        await supabase(configPath, { id: true, folder_id: rootId }, true);
+        await supabase(configPath, { id: true, folder_id: rootId }, true, !folderId);
         return reply(200, { folderId: rootId });
       }
 
@@ -135,9 +196,9 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         id: item.id, name: item.name, folder: item.mimeType === folderMime,
         canRename: admin || item.appProperties?.quoteStudioOwner === actor.user_id
       });
-      const children = async (id, options = {}, managedOnly = true) => (await drive('/drive/v3/files', {
-        q: `'${checkedId(id)}' in parents and trashed = false${managedOnly ? ` and ${properties}` : ''}`,
-        corpora: 'drive', driveId: root.driveId, includeItemsFromAllDrives: 'true',
+      const children = async (id, options = {}) => (await drive('/drive/v3/files', {
+        q: `'${checkedId(id)}' in parents and trashed = false and ${properties}`,
+        ...(personal ? { corpora: 'user' } : { corpora: 'drive', driveId: root.driveId, includeItemsFromAllDrives: 'true' }),
         fields: `nextPageToken,incompleteSearch,files(${fields})`, ...options
       })).json();
 

@@ -105,6 +105,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
           <input class="form-control" type="password" name="password" autocomplete="current-password" required></label>
         <button class="button button-primary cloud-connect-button" type="submit" ${navigator.onLine ? '' : 'disabled'}>Sign in</button>
       </form>
+      <p><a href="privacy.html">Privacy policy</a></p>
     </div></div>`;
 
   const originalBreadcrumb = breadcrumbMarkup;

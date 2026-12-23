@@ -31,6 +31,7 @@ fs.mkdirSync(path.join(output, 'web'), { recursive: true });
 for (const name of ['app.js', 'styles.css']) {
   fs.copyFileSync(path.join(root, name), path.join(output, name));
 }
+fs.copyFileSync(path.join(__dirname, 'privacy.html'), path.join(output, 'privacy.html'));
 for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }

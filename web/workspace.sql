@@ -112,6 +112,8 @@ create table if not exists public.quote_studio_project_files_config (
   id boolean primary key default true check (id),
   folder_id text not null check (folder_id ~ '^[A-Za-z0-9_-]{1,200}$')
 );
+alter table public.quote_studio_project_files_config
+  add column if not exists google_refresh_token text;
 alter table public.quote_studio_project_files_config enable row level security;
 revoke all on public.quote_studio_project_files_config from public, anon, authenticated;
 grant select, insert, update on public.quote_studio_project_files_config to service_role;

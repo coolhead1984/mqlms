@@ -19,7 +19,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     try {
       response = await client.fetch(`${client.url}/functions/v1/project-files`, {
         method: 'POST',
-        headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+          ...(action === 'connect-personal' ? { 'X-Requested-With': 'XmlHttpRequest' } : {}) },
         body: JSON.stringify({ action, ...data }),
         cache: 'no-store',
         ...(action !== 'download' ? { signal: AbortSignal.timeout(60000) } : {})
@@ -45,6 +46,46 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     <input class="form-control" name="name" required maxlength="200" value="${escapeHtml(value)}"></label>`;
   const submit = (label) => `<button class="button button-primary button-small" type="submit">${label}</button>`;
 
+  // Google returns here after the full-page sign-in started by "Connect My Google Drive".
+  const oauthKey = 'quoteStudioProjectFilesOAuth';
+  let pendingGoogle = null;
+  try {
+    const params = new URLSearchParams(location.search);
+    const started = JSON.parse(sessionStorage.getItem(oauthKey) || 'null');
+    if (params.has('state') && started?.state && params.get('state') === started.state) {
+      sessionStorage.removeItem(oauthKey);
+      pendingGoogle = params.get('code')
+        ? { code: params.get('code'), redirectUri: started.redirectUri }
+        : { error: 'Google Drive access was not granted.' };
+      ['code', 'state', 'scope', 'error', 'authuser', 'prompt', 'hd', 'iss'].forEach((key) => params.delete(key));
+      const query = params.toString();
+      history.replaceState(history.state, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+    }
+  } catch {
+    pendingGoogle = null;
+  }
+  if (pendingGoogle) {
+    const previousShowView = showView;
+    showView = (view, options) => {
+      if (pendingGoogle && isAdmin()) {
+        settingsPage = section;
+        view = 'settings';
+      }
+      return previousShowView(view, options);
+    };
+  }
+
+  function startGoogleSignIn(clientId) {
+    const state = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const redirectUri = `${location.origin}${location.pathname}`;
+    sessionStorage.setItem(oauthKey, JSON.stringify({ state, redirectUri }));
+    location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
+      client_id: clientId, redirect_uri: redirectUri, response_type: 'code',
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'false', state
+    })}`);
+  }
+
   function mount(selector, start) {
     queueMicrotask(() => {
       const panel = pageContent.querySelector(selector);
@@ -69,7 +110,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           content.disabled = false;
         }
       };
-      start(content, run);
+      start(content, run, status);
     });
   }
 
@@ -85,17 +126,29 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     if (settingsPage === section && !isAdmin()) settingsPage = 'studio';
     const base = originalSettings();
     if (settingsPage !== section) return base;
-    mount('[data-project-files-config]', (content, run) => {
-      let folderId = '';
-      function render() {
-        content.innerHTML = `<form class="settings-stack">
+    mount('[data-project-files-config]', (content, run, status) => {
+      let folderId = '', personal = false, oauthClientId = '';
+      function render({ oauthMissing = false } = {}) {
+        content.innerHTML = `<div class="settings-stack">${personal
+          ? '<p>Project Files is connected to a folder in My Drive. Reconnect using the original Google account.</p>'
+          : `<form class="settings-stack">
           <label class="field-group"><span class="field-label">Shared Drive folder link or ID</span>
             <input class="form-control" name="id" value="${escapeHtml(folderId)}" required maxlength="2000" spellcheck="false">
             <span class="field-help">Paste the folder’s Google Drive link, or the ID after /folders/. The workspace service account must have Content manager access to the Shared Drive.</span>
           </label>
           ${submit(folderId ? 'Verify and save folder' : 'Connect folder')}
-        </form>`;
+        </form>`}
+          ${(!folderId || personal) && oauthClientId
+            ? `<div>${button(personal ? 'Reconnect My Google Drive' : 'Connect My Google Drive', 'connect-personal')}</div>`
+            : oauthMissing && (!folderId || personal)
+              ? '<p class="field-help">For personal Google Drive, configure the Google OAuth client ID and secret in Supabase first.</p>' : ''}
+        </div>`;
       }
+      content.addEventListener('click', (event) => {
+        if (!event.target.closest('[data-project-files-action="connect-personal"]') || !oauthClientId) return;
+        status.textContent = 'Opening Google sign-in…';
+        startGoogleSignIn(oauthClientId);
+      });
       content.addEventListener('submit', (event) => {
         event.preventDefault();
         const id = folderIdFrom(new FormData(event.target).get('id'));
@@ -111,11 +164,21 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         });
       });
       run('Loading Drive settings…', async () => {
-        ({ folderId } = await request('config'));
+        const config = await request('config');
+        ({ folderId, personal } = config);
+        oauthClientId = config.oauthClientId || '';
+        render({ oauthMissing: !oauthClientId });
+        const returned = pendingGoogle;
+        pendingGoogle = null;
+        if (!returned) return '';
+        if (returned.error) throw new Error(returned.error);
+        status.textContent = 'Connecting My Google Drive…';
+        ({ folderId, personal } = await request('connect-personal', returned));
         render();
+        return 'My Google Drive connected.';
       });
     });
-    return base + panel('data-project-files-config', 'Project Files storage', 'Connect one company Shared Drive folder for the real workspace.');
+    return base + panel('data-project-files-config', 'Project Files storage', 'Connect Google Drive for the real workspace.');
   };
 
   window.renderQuoteStudioProjectFiles = () => {
@@ -124,8 +187,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       function render() {
         if (!listing.connected) {
           content.innerHTML = `<p>Project Files is not connected. ${isAdmin()
-            ? 'Connect a Shared Drive folder under Settings > Google Drive (Project Files).'
-            : 'Ask an Admin to connect the company Shared Drive.'}</p>${button('Refresh', 'refresh')}`;
+            ? 'Connect Google Drive under Settings > Google Drive (Project Files).'
+            : 'Ask an Admin to connect Google Drive.'}</p>${button('Refresh', 'refresh')}`;
           return;
         }
         content.innerHTML = `<div class="settings-stack">
@@ -175,11 +238,11 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         const item = items.find((entry) => entry.id === id);
         if (action === 'open' || action === 'refresh' || action === 'more') {
           run('Loading folder…', () => load(action === 'open' ? id || null : parent, action === 'more'));
-        } else if (action === 'trash' && item && window.confirm(`Move “${item.name}”${item.folder ? ' and everything inside it' : ''} to the Shared Drive trash?`)) {
+        } else if (action === 'trash' && item && window.confirm(`Move “${item.name}”${item.folder ? ' and everything inside it' : ''} to the Google Drive trash?`)) {
           run('Moving item to trash…', async () => {
             await request('trash', { id });
             await load();
-            return 'Item moved to the Shared Drive trash.';
+            return 'Item moved to the Google Drive trash.';
           });
         } else if (action === 'download' && item) {
           run(`Downloading ${item.name}…`, async () => {
@@ -221,7 +284,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       run('Loading project files…', () => load());
     });
     return `<div class="page-heading"><div><p class="eyebrow">Design workspace</p><h1>Project Files</h1>
-      <p>Organize project plans, 3D assets, videos, and other files in company Drive folders.</p></div></div>
+      <p>Organize project plans, 3D assets, videos, and other files in Google Drive folders.</p></div></div>
       ${panel('data-project-files-browser', 'Folders and files', 'Designers can add files and folders and rename their own items. Only Admins can move items to trash.')}`;
   };
 };
