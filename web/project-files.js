@@ -5,6 +5,14 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
   SETTINGS_PAGES.splice(-2, 0, [section, 'Google Drive (Project Files)']);
   window.quoteStudioCanConfigureProjectFiles = isAdmin;
 
+  function folderIdFrom(value) {
+    const text = String(value || '').trim();
+    const id = /\/folders\/([A-Za-z0-9_-]+)/.exec(text)?.[1]
+      || /[?&]id=([A-Za-z0-9_-]+)/.exec(text)?.[1]
+      || text;
+    return /^[A-Za-z0-9_-]{1,200}$/.test(id) ? id : '';
+  }
+
   async function request(action, data = {}) {
     const token = await client.accessToken();
     let response;
@@ -81,16 +89,20 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       let folderId = '';
       function render() {
         content.innerHTML = `<form class="settings-stack">
-          <label class="field-group"><span class="field-label">Shared Drive folder ID</span>
-            <input class="form-control" name="id" value="${escapeHtml(folderId)}" required pattern="[A-Za-z0-9_\\-]{1,200}" maxlength="200" spellcheck="false">
-            <span class="field-help">Copy the ID after /folders/ in the folder’s Google Drive URL. The workspace service account must have Content manager access.</span>
+          <label class="field-group"><span class="field-label">Shared Drive folder link or ID</span>
+            <input class="form-control" name="id" value="${escapeHtml(folderId)}" required maxlength="2000" spellcheck="false">
+            <span class="field-help">Paste the folder’s Google Drive link, or the ID after /folders/. The workspace service account must have Content manager access to the Shared Drive.</span>
           </label>
           ${submit(folderId ? 'Verify and save folder' : 'Connect folder')}
         </form>`;
       }
       content.addEventListener('submit', (event) => {
         event.preventDefault();
-        const id = new FormData(event.target).get('id');
+        const id = folderIdFrom(new FormData(event.target).get('id'));
+        if (!id) {
+          content.parentElement.querySelector('[role="status"]').textContent = 'Paste a Google Drive folder link (…/folders/…) or its folder ID.';
+          return;
+        }
         if (folderId && folderId !== id && !window.confirm('Switch Project Files to this folder? Existing files remain in the previous folder.')) return;
         run('Verifying Google Drive folder…', async () => {
           ({ folderId } = await request('connect', { id }));
