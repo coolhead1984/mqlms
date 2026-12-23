@@ -3786,15 +3786,17 @@ textarea.form-control {
 
 .project-invoice-header {
   display: grid;
-  grid-template-columns: 36mm minmax(0, 1fr) auto;
+  grid-template-columns: 38mm minmax(0, 1fr) 58mm;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 17px;
-  border-bottom: 2px solid #b3986b;
+  gap: 8mm;
+  min-height: 22mm;
+  padding-bottom: 4mm;
+  border-bottom: 1.5px solid #b3986b;
 }
 
 .project-invoice-header img {
-  width: 36mm;
+  display: block;
+  width: 38mm;
   height: 22mm;
   object-fit: contain;
   object-position: left center;
@@ -3803,11 +3805,12 @@ textarea.form-control {
 .project-invoice-header > div,
 .project-invoice-title {
   display: grid;
-  gap: 4px;
+  align-content: center;
+  gap: 3px;
 }
 
 .project-invoice-header > div > strong {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .project-invoice-header span {
@@ -3816,7 +3819,8 @@ textarea.form-control {
 }
 
 .project-invoice-title {
-  max-width: 175px;
+  width: 58mm;
+  justify-self: end;
   text-align: right;
 }
 
@@ -4013,11 +4017,12 @@ textarea.form-control {
 }
 
 .pdf-render .project-invoice-header {
-  grid-template-columns: 36mm minmax(0, 1fr) auto;
+  grid-template-columns: 38mm minmax(0, 1fr) 58mm;
+  gap: 8mm;
 }
 
 .pdf-render .project-invoice-header img {
-  width: 36mm;
+  width: 38mm;
   height: 22mm;
 }
 
