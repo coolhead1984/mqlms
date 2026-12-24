@@ -43,8 +43,9 @@ test('Project Files identity excludes demo, inactive and other roles and keeps c
   const db = await database();
   t.after(() => db.close());
   const designer = '55555555-5555-4555-8555-555555555555';
-  await db.query('insert into auth.users values ($1)', [designer]);
-  await db.query("insert into public.quote_studio_members values ($1, 'real', 'designer')", [designer]);
+  const auditor = '66666666-6666-4666-8666-666666666666';
+  await db.query('insert into auth.users values ($1), ($2)', [designer, auditor]);
+  await db.query("insert into public.quote_studio_members values ($1, 'real', 'designer'), ($2, 'real', 'auditor')", [designer, auditor]);
   const identity = async (user) => {
     await asUser(db, user);
     return (await db.query('select * from public.quote_studio_project_files_identity()')).rows;
@@ -52,11 +53,22 @@ test('Project Files identity excludes demo, inactive and other roles and keeps c
   assert.deepEqual(await identity(admin), [{ user_id: admin, role: 'admin' }]);
   await assert.rejects(db.query('select * from public.quote_studio_project_files_config'), /permission denied/);
   assert.deepEqual(await identity(designer), [{ user_id: designer, role: 'designer' }]);
+  assert.deepEqual(await identity(auditor), [{ user_id: auditor, role: 'auditor' }]);
   assert.deepEqual(await identity(viewer), []);
   assert.deepEqual(await identity(demoAdmin), []);
   await db.exec('reset role');
+  await db.query("insert into public.quote_studio_users values ($1, 'ravi.design'), ($2, 'asha.audit')", [designer, auditor]);
+  await db.exec('set role service_role');
+  assert.deepEqual((await db.query('select * from public.quote_studio_project_files_members()')).rows,
+    [{ user_id: auditor, label: 'asha.audit', role: 'auditor' }, { user_id: designer, label: 'ravi.design', role: 'designer' }]);
+  await asUser(db, designer);
+  await assert.rejects(db.query('select * from public.quote_studio_project_files_members()'), /permission denied/);
+  await db.exec('reset role');
   await db.query('update public.quote_studio_members set active = false where user_id = $1', [designer]);
   assert.deepEqual(await identity(designer), []);
+  await db.exec('reset role; set role service_role');
+  assert.deepEqual((await db.query('select * from public.quote_studio_project_files_members()')).rows,
+    [{ user_id: auditor, label: 'asha.audit', role: 'auditor' }]);
   await db.exec('reset role; set role anon');
   await assert.rejects(db.query('select * from public.quote_studio_project_files_identity()'), /permission denied/);
 });

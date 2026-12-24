@@ -178,7 +178,130 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         return 'My Google Drive connected.';
       });
     });
-    return base + panel('data-project-files-config', 'Project Files storage', 'Connect Google Drive for the real workspace.');
+    mount('[data-project-files-designers]', (content, run, status) => {
+      let data = null;
+      const teams = {
+        designer: { label: 'Designer', plural: 'Designers', unit: 'YYYY-MM-DD – Client  (Designer adds with New project)' },
+        auditor: { label: 'Auditor', plural: 'Auditors', unit: 'YYYY-MM-DD – Client  (Auditor adds with New period)' }
+      };
+      const branch = (last) => (last ? '└── ' : '├── ');
+      function tree() {
+        const { names } = data.layout;
+        const sections = (kind, indent) => data.layout[kind].map((entry, index, list) => `${indent}${branch(index === list.length - 1)}${entry.name}`);
+        return [
+          'MQLMS Project Files',
+          `├── ${names['designers-root']}`, '│   └── Designer name',
+          `│       ├── ${names.current}`, `│       │   └── ${teams.designer.unit}`, ...sections('designer', '│       │       '),
+          `│       └── ${names.completed}  (same layout; old projects can be added here)`,
+          `├── ${names.templates}`,
+          `└── ${names['auditors-root']}`, '    └── Auditor name', `        └── ${teams.auditor.unit}`, ...sections('auditor', '            ')
+        ].join('\n');
+      }
+      const sectionRow = (kind, entry = {}) => `<li class="pf-section-row">
+        <input class="form-control" data-pf-section="${kind}" ${entry.key ? `data-key="${escapeHtml(entry.key)}"` : ''} required maxlength="200"
+          value="${escapeHtml(entry.name || '')}" aria-label="${teams[kind].label} subfolder name" spellcheck="false">
+        <button class="button button-secondary button-small" type="button" data-pf-row="remove" aria-label="Remove subfolder">Remove</button></li>`;
+      const structureInput = (role, label) => `<label class="field-group"><span class="field-label">${label}</span>
+        <input class="form-control" name="${role}" required maxlength="200" value="${escapeHtml(data.layout.names[role])}" spellcheck="false"></label>`;
+      function render() {
+        const loginOf = (folder) => data.users.find((user) => user.userId === folder.userId && user.role === folder.kind)?.label
+          || `Not an active ${teams[folder.kind]?.label || ''} login`;
+        const addForm = (kind) => {
+          const assigned = new Set(data.folders.filter((folder) => folder.kind === kind).map((folder) => folder.userId));
+          const all = data.users.filter((user) => user.role === kind);
+          const free = all.filter((user) => !assigned.has(user.userId));
+          return free.length ? `<form class="settings-stack" data-pf-form="add-person" data-kind="${kind}">
+            ${nameInput(`${teams[kind].label} folder name`)}
+            <label class="field-group"><span class="field-label">${teams[kind].label} login</span>
+              <select class="form-control" name="userId" required>${free.map((user) => `<option value="${escapeHtml(user.userId)}">${escapeHtml(user.label)}</option>`).join('')}</select>
+              <span class="field-help">Only this login can see and add files in the folder.</span>
+            </label>
+            <div>${submit(`Create ${teams[kind].label} folder`)}</div>
+          </form>` : `<p class="field-help">${all.length ? `Every active ${teams[kind].label} login already has a folder.`
+            : `Add a user with the ${teams[kind].label} role under Settings > Users first.`}</p>`;
+        };
+        content.innerHTML = `<div class="settings-stack">
+          <p>Creates each person’s locked folder in Google Drive. Designers and Auditors add folders only as
+            <strong>date – client name</strong> (New project, New period or Duplicate structure); the standard subfolders are added automatically.
+            Each person sees only their own folder.</p>
+          <pre class="pf-structure-preview" aria-label="Folder structure">${escapeHtml(tree())}</pre>
+          ${data.folders.length ? `<ul class="pf-designer-list">${data.folders.map((folder) => `<li>
+            <strong>${escapeHtml(folder.name)}</strong><span>${escapeHtml(teams[folder.kind]?.label || '')} · ${escapeHtml(loginOf(folder))}</span></li>`).join('')}</ul>`
+            : '<p class="field-help">No Designer or Auditor folders yet.</p>'}
+          <h3>Add a Designer</h3>${addForm('designer')}
+          <h3>Add an Auditor</h3>${addForm('auditor')}
+          <form class="settings-stack" data-pf-form="layout">
+            <h3>Folder names</h3>
+            <p class="field-help">Saving renames every existing copy of a changed folder in Google Drive. New subfolders are added to projects and periods created afterwards.</p>
+            ${structureInput('designers-root', 'Designers top folder')}
+            ${structureInput('current', 'Current projects folder')}
+            ${structureInput('completed', 'Completed projects folder')}
+            ${structureInput('templates', 'Company templates folder')}
+            ${structureInput('auditors-root', 'Auditors top folder')}
+            ${['designer', 'auditor'].map((kind) => `<fieldset class="pf-section-list"><legend class="field-label">${kind === 'designer' ? 'Project subfolders (Designers)' : 'Period subfolders (Auditors)'}</legend>
+              <ol data-pf-sections="${kind}">${data.layout[kind].map((entry) => sectionRow(kind, entry)).join('')}</ol>
+              <button class="button button-secondary button-small" type="button" data-pf-row="add" data-kind="${kind}">Add subfolder</button>
+            </fieldset>`).join('')}
+            <div>${submit('Save folder names')}</div>
+          </form>
+        </div>`;
+      }
+      content.addEventListener('click', (event) => {
+        const control = event.target.closest?.('[data-pf-row]');
+        if (!control) return;
+        if (control.dataset.pfRow === 'add') {
+          const list = content.querySelector(`[data-pf-sections="${control.dataset.kind}"]`);
+          list.insertAdjacentHTML('beforeend', sectionRow(control.dataset.kind));
+          list.lastElementChild.querySelector('input').focus();
+        } else {
+          const row = control.closest('li');
+          if (row.parentElement.children.length > 1) row.remove();
+          else status.textContent = 'Keep at least one subfolder.';
+        }
+      });
+      content.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const formElement = event.target;
+        const form = new FormData(formElement);
+        if (formElement.dataset.pfForm === 'layout') {
+          const sections = (kind) => Array.from(formElement.querySelectorAll(`[data-pf-section="${kind}"]`))
+            .map((input) => ({ ...(input.dataset.key ? { key: input.dataset.key } : {}), name: input.value.trim() }))
+            .filter((entry) => entry.name);
+          const layout = {
+            names: Object.fromEntries(Object.keys(data.layout.names).map((role) => [role, String(form.get(role) || '').trim()])),
+            designer: sections('designer'), auditor: sections('auditor')
+          };
+          run('Saving folder names and renaming folders in Google Drive…', async () => {
+            const saved = await request('layout', { layout });
+            data.layout = saved.layout;
+            render();
+            return saved.renamed ? `Folder names saved; ${saved.renamed} folder${saved.renamed === 1 ? '' : 's'} renamed in Google Drive.` : 'Folder names saved.';
+          });
+          return;
+        }
+        const kind = formElement.dataset.kind;
+        const name = String(form.get('name') || '').trim();
+        run(`Creating folders for ${name}…`, async () => {
+          await request('add-person', { kind, name, userId: String(form.get('userId') || '') });
+          data = await request('people');
+          render();
+          return `Folder for ${name} created in Google Drive.`;
+        });
+      });
+      run('Loading Designer and Auditor folders…', async () => {
+        try {
+          data = await request('people');
+        } catch (error) {
+          if (!/must connect/.test(error.message)) throw error;
+          content.innerHTML = '<p>Connect Google Drive above, then reopen this page to set up Designer and Auditor folders.</p>';
+          return '';
+        }
+        render();
+        return '';
+      });
+    });
+    return base + panel('data-project-files-config', 'Project Files storage', 'Connect Google Drive for the real workspace.')
+      + panel('data-project-files-designers', 'Designer & Auditor folders', 'Admin tool: give each Designer and Auditor a standard, locked folder structure and set the folder names.');
   };
 
   const viewKey = 'quoteStudioProjectFilesView';
@@ -224,7 +347,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     uploadFolder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 16.5v-6M9.5 13 12 10.5l2.5 2.5"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
     list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.5M4.5 12h.5M4.5 18h.5"/>',
-    refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/>'
+    refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'
   };
   const tool = (label, action, glyph, extra = '') => `<button class="pf-tool" type="button" data-project-files-action="${action}"
     title="${label}" ${extra}>${svg(glyph)}<span>${label}</span></button>`;
@@ -400,11 +524,22 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     mount('[data-project-files-browser]', (content, run, status) => {
       let parent = null, listing = null, items = [];
       const selected = new Set();
-      let anchor = null, renaming = null, creating = false, filter = '', dragDepth = 0, dropFolder = null;
+      let anchor = null, renaming = null, creating = false, unitForm = null, filter = '', dragDepth = 0, dropFolder = null;
       const sort = { key: 'name', dir: 1 };
       let view = 'grid';
       try { view = localStorage.getItem(viewKey) === 'list' ? 'list' : 'grid'; } catch { view = 'grid'; }
       const find = (id) => items.find((item) => item.id === id);
+      // Folders accept drops where the server allows uploads inside them, e.g. a project's standard subfolders.
+      const dropInto = (item) => Boolean(item?.folder && (item.canAddInto ?? listing?.canUpload !== false));
+      const unitLabel = () => (listing?.unitKind === 'auditor' ? 'New period' : 'New project');
+      const unitParts = (name) => {
+        const match = /^(\d{4}-\d{2}-\d{2}) – (.+)$/.exec(name || '');
+        return match ? { date: match[1], client: match[2] } : { date: '', client: name || '' };
+      };
+      const today = () => {
+        const now = new Date();
+        return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      };
       const hereName = () => listing?.path?.at(-1)?.name || 'All project files';
       const visible = () => {
         const term = filter.trim().toLocaleLowerCase();
@@ -439,9 +574,10 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
                 value="${escapeHtml(filter)}" data-pf-search>
             </div>
             <div class="pf-tools">
-              ${tool('New folder', 'new-folder', glyphs.newFolder)}
-              ${tool('Upload files', 'pick-files', glyphs.upload)}
-              ${tool('Upload folder', 'pick-folder', glyphs.uploadFolder)}
+              ${listing.canCreateUnit ? tool(unitLabel(), 'new-unit', glyphs.newFolder)
+                : tool('New folder', 'new-folder', glyphs.newFolder, listing.canCreateFolder === false ? 'disabled' : '')}
+              ${tool('Upload files', 'pick-files', glyphs.upload, listing.canUpload === false ? 'disabled' : '')}
+              ${tool('Upload folder', 'pick-folder', glyphs.uploadFolder, listing.canUpload === false ? 'disabled' : '')}
               <span class="pf-tools-spacer"></span>
               <div class="pf-segmented" role="group" aria-label="View">
                 ${tool('Large icons', 'view-grid', glyphs.grid, `aria-pressed="${view === 'grid'}"`)}
@@ -470,12 +606,26 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           <input class="form-control" name="name" required maxlength="200" value="${escapeHtml(value)}" aria-label="${action === 'folder' ? 'New folder name' : 'New name'}"
             spellcheck="false" data-pf-name-input></form>`;
       }
+      function unitFormMarkup() {
+        const title = unitForm.mode === 'rename' ? 'Change date or client name'
+          : unitForm.mode === 'duplicate' ? 'Duplicate structure' : unitLabel();
+        return `<form class="pf-unit-form" data-file-form="unit" aria-label="${title}">
+          <strong>${title}</strong>
+          <label class="field-group"><span class="field-label">Date</span>
+            <input class="form-control" type="date" name="date" required value="${escapeHtml(unitForm.date)}" data-pf-unit-input></label>
+          <label class="field-group"><span class="field-label">Client name</span>
+            <input class="form-control" name="client" required maxlength="150" value="${escapeHtml(unitForm.client)}" spellcheck="false" data-pf-unit-input></label>
+          <div class="pf-unit-actions">${submit(unitForm.mode === 'rename' ? 'Save' : 'Create')}
+            <button class="button button-secondary button-small" type="button" data-project-files-action="cancel-unit">Cancel</button></div>
+          <span class="field-help">Saved as “date – client name”${unitForm.mode === 'rename' ? '' : ' with the standard subfolders inside'}. Use an earlier date for an old project.</span>
+        </form>`;
+      }
       function itemMarkup(item) {
         const kind = fileKind(item);
         const on = selected.has(item.id);
-        return `<div class="pf-item${item.folder ? ' is-folder' : ''}${on ? ' is-selected' : ''}" role="option" aria-selected="${on}"
-          data-pf-item="${escapeHtml(item.id)}" title="${escapeHtml(item.name)}">
-          ${iconMarkup(item)}
+        return `<div class="pf-item${item.folder ? ' is-folder' : ''}${item.locked ? ' is-locked' : ''}${on ? ' is-selected' : ''}" role="option" aria-selected="${on}"
+          data-pf-item="${escapeHtml(item.id)}" title="${escapeHtml(item.name)}${item.locked ? ' (standard folder)' : ''}">
+          ${iconMarkup(item)}${item.locked ? `<span class="pf-lock" aria-label="Standard folder">${svg(glyphs.lock)}</span>` : ''}
           ${renaming === item.id ? nameForm('rename', item.name, item.id) : `<span class="pf-name">${escapeHtml(item.name)}</span>`}
           <span class="pf-type">${escapeHtml(kind.label)}</span>
           <span class="pf-size">${item.folder ? '' : formatSize(item.size)}</span>
@@ -490,12 +640,16 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         const header = (key, label) => `<button type="button" class="pf-sort" data-project-files-action="sort" data-id="${key}"
           aria-sort="${sort.key === key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${label}${sort.key === key ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button>`;
         host.innerHTML = `${view === 'list' ? `<div class="pf-head" role="presentation">${header('name', 'Name')}${header('type', 'Type')}${header('size', 'Size')}${header('modified', 'Modified')}</div>` : ''}
+          ${unitForm ? unitFormMarkup() : ''}
           ${creating ? `<div class="pf-item is-folder is-selected" role="option" aria-selected="true">
             ${iconMarkup({ folder: true })}${nameForm('folder', 'New folder')}</div>` : ''}
           ${list.map(itemMarkup).join('')}
-          ${!list.length && !creating ? `<div class="pf-empty">${svg(glyphs.upload)}
+          ${!list.length && !creating && !unitForm ? `<div class="pf-empty">${svg(glyphs.upload)}
             <strong>${filter ? 'No items match your search' : 'This folder is empty'}</strong>
-            <span>Drag files or whole folders here, or use Upload files.</span></div>` : ''}`;
+            <span>${listing.canCreateUnit ? `Use ${unitLabel()} to add a folder named by date and client.`
+              : listing.canUpload === false ? 'Nothing has been added here yet.' : 'Drag files or whole folders here, or use Upload files.'}</span></div>` : ''}`;
+        const unitInput = host.querySelector('[data-pf-unit-input][name="client"]');
+        if (unitInput) unitInput.focus();
         const input = host.querySelector('[data-pf-name-input]');
         if (input) {
           input.focus();
@@ -512,10 +666,15 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         host.innerHTML = chosen.length ? `<span class="pf-count"><strong>${chosen.length}</strong> selected</span>
           ${chosen.length === 1 && chosen[0].folder ? button('Open', 'open-selected') : ''}
           ${files ? button(files > 1 ? `Download ${files} files` : 'Download', 'download-selected') : ''}
-          ${chosen.length === 1 && chosen[0].canRename ? button('Rename', 'rename-selected') : ''}
+          ${chosen.length === 1 && chosen[0].canRename ? button(chosen[0].unit ? 'Change date or client' : 'Rename', 'rename-selected') : ''}
+          ${chosen.length === 1 && chosen[0].unit && listing.canCreateUnit ? button('Duplicate structure', 'duplicate-selected') : ''}
+          ${chosen.length === 1 && chosen[0].canComplete ? button('Mark completed', 'complete-selected') : ''}
+          ${chosen.length === 1 && chosen[0].canReopen ? button('Move back to current', 'reopen-selected') : ''}
           ${listing.admin ? button('Move to trash', 'trash-selected') : ''}
           ${button('Clear selection', 'clear')}`
-          : `<span class="pf-hint">Double-click to open · Ctrl or Shift + click to select several · Drag files or folders here to upload${listing.admin
+          : `<span class="pf-hint">${listing.reason ? `${escapeHtml(listing.reason)} · ` : ''}Double-click to open · Ctrl or Shift + click to select several${
+            listing.canUpload !== false ? ' · Drag files or folders here to upload'
+              : items.some(dropInto) ? ' · Drag files or folders onto a folder to upload' : ''}${listing.admin
             ? '' : ' · You can rename items you added'}</span>`;
       }
       function paintSelection() {
@@ -568,6 +727,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         listing = next;
         renaming = null;
         creating = false;
+        unitForm = null;
         render();
       }
       const navigate = (id) => run('Loading folder…', () => load(id || null));
@@ -615,9 +775,29 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           return moved === 1 ? 'Item moved to the Google Drive trash.' : `${moved} items moved to the Google Drive trash.`;
         });
       }
+      function move(item, complete) {
+        if (!item || !(complete ? item.canComplete : item.canReopen)) return;
+        if (complete && !window.confirm(`Mark “${item.name}” completed? It moves to the completed projects folder.`)) return;
+        run(complete ? 'Moving to completed projects…' : 'Moving to current projects…', async () => {
+          await request(complete ? 'complete' : 'reopen', { id: item.id });
+          selected.clear();
+          await load();
+          return complete ? `“${item.name}” moved to completed projects.` : `“${item.name}” moved back to current projects.`;
+        });
+      }
+      function openUnitForm(mode, item) {
+        renaming = null;
+        creating = false;
+        filter = '';
+        const parts = item ? unitParts(item.name) : { date: today(), client: '' };
+        unitForm = { mode, id: item?.id, date: mode === 'duplicate' ? '' : parts.date, client: parts.client };
+        renderItems();
+      }
       function startRename(item) {
         if (!item?.canRename) return;
+        if (item.unit) return openUnitForm('rename', item);
         creating = false;
+        unitForm = null;
         renaming = item.id;
         renderItems();
       }
@@ -650,10 +830,12 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           }
         }
       };
-      const canDrop = (event) => Boolean(listing?.connected && !content.disabled && Array.from(event.dataTransfer?.types || []).includes('Files'));
+      // A drop needs upload rights in the target folder: the open folder, or one of the Designer's own projects listed in it.
+      const canDrop = (event) => Boolean(listing?.connected && !content.disabled && Array.from(event.dataTransfer?.types || []).includes('Files')
+        && (folderTile(event) || listing.canUpload !== false));
       const folderTile = (event) => {
         const tile = event.target.closest?.('[data-pf-item]');
-        return tile && find(tile.dataset.pfItem)?.folder ? tile : null;
+        return tile && dropInto(find(tile.dataset.pfItem)) ? tile : null;
       };
       function showDrop(tile) {
         content.querySelector?.('[data-pf-explorer]')?.classList.add('is-dragging');
@@ -677,13 +859,16 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         showDrop(folderTile(event));
       });
       content.addEventListener('dragover', (event) => {
-        if (!canDrop(event)) return;
+        if (!canDrop(event)) {
+          if (dropFolder !== undefined) endDrag();
+          return;
+        }
         event.preventDefault();
         event.dataTransfer.dropEffect = 'copy';
         showDrop(folderTile(event));
       });
       content.addEventListener('dragleave', (event) => {
-        if (canDrop(event) && --dragDepth <= 0) endDrag();
+        if (dragDepth > 0 && --dragDepth <= 0) endDrag();
       });
       content.addEventListener('drop', (event) => {
         if (!canDrop(event)) return;
@@ -719,8 +904,14 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           else if (action === 'refresh' || action === 'more') run('Loading folder…', () => load(parent, action === 'more'));
           else if (action === 'new-folder') {
             renaming = null;
+            unitForm = null;
             creating = true;
             filter = '';
+            renderItems();
+          } else if (action === 'new-unit' && listing.canCreateUnit) openUnitForm('new');
+          else if (action === 'duplicate-selected' && chosen[0]?.unit && listing.canCreateUnit) openUnitForm('duplicate', chosen[0]);
+          else if (action === 'cancel-unit') {
+            unitForm = null;
             renderItems();
           } else if (action === 'pick-files' || action === 'pick-folder') {
             content.querySelector(`[data-pf-input="${action === 'pick-files' ? 'files' : 'folder'}"]`)?.click();
@@ -735,6 +926,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           } else if (action === 'open-selected') openItem(chosen[0]);
           else if (action === 'download-selected') download(chosen);
           else if (action === 'rename-selected') startRename(chosen[0]);
+          else if (action === 'complete-selected' || action === 'reopen-selected') move(chosen[0], action === 'complete-selected');
           else if (action === 'trash-selected') trash(chosen);
           else if (action === 'clear') {
             selected.clear();
@@ -763,6 +955,15 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         if (tile?.dataset.pfItem) openItem(find(tile.dataset.pfItem));
       });
       content.addEventListener('keydown', (event) => {
+        if (event.target.matches?.('[data-pf-unit-input]')) {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            unitForm = null;
+            renderItems();
+            content.querySelector('[data-pf-items]')?.focus();
+          }
+          return;
+        }
         if (event.target.matches?.('[data-pf-name-input]')) {
           if (event.key === 'Escape') {
             event.preventDefault();
@@ -815,6 +1016,27 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         event.preventDefault();
         const form = event.target;
         const action = form.dataset.fileForm;
+        if (action === 'unit') {
+          if (!unitForm) return;
+          const editing = unitForm;
+          const date = String(form.querySelector('[name="date"]')?.value || '');
+          const client = String(form.querySelector('[name="client"]')?.value || '').trim();
+          run(editing.mode === 'rename' ? 'Saving…' : 'Creating folder and standard subfolders…', async () => {
+            const result = editing.mode === 'rename'
+              ? await request('rename', { id: editing.id, date, client })
+              : await request('unit', { parent, date, client });
+            await load();
+            const focus = editing.mode === 'rename' ? editing.id : result.id;
+            if (focus && find(focus)) {
+              selected.clear();
+              selected.add(focus);
+              anchor = focus;
+              paintSelection();
+            }
+            return editing.mode === 'rename' ? `Renamed to “${result.name}”.` : `“${result.name}” created with its standard subfolders.`;
+          });
+          return;
+        }
         const id = form.dataset.id || undefined;
         const name = String(form.querySelector('[name="name"]')?.value || '').trim();
         const unchanged = action === 'rename' && find(id)?.name === name;
@@ -840,8 +1062,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       content.innerHTML = button('Retry', 'refresh');
       run('Loading project files…', () => load());
     });
-    return `<div class="page-heading"><div><p class="eyebrow">Design workspace</p><h1>Project Files</h1>
-      <p>Organize project plans, 3D assets, videos, and other files in Google Drive folders.</p></div></div>
-      ${panel('data-project-files-browser', 'Folders and files', 'Drag files or whole folders in to upload them. Designers can add items and rename their own; only Admins can move items to trash.')}`;
+    return `<div class="page-heading"><div><p class="eyebrow">Design & audit workspace</p><h1>Project Files</h1>
+      <p>Organize project plans, 3D assets, videos, audit documents, and other files in Google Drive folders.</p></div></div>
+      ${panel('data-project-files-browser', 'Folders and files', 'Designers and Auditors work in their own folder: add a dated client folder with New project or New period (or Duplicate structure), then add files inside its standard subfolders. Standard folders (marked with a lock) are set up by Admins; only Admins can move items to trash.')}`;
   };
 };

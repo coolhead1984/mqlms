@@ -7203,6 +7203,138 @@ textarea.form-control {
   stroke: var(--pf-kind, #c5ced8);
 }
 
+.pf-lock {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ink-soft);
+  pointer-events: none;
+}
+
+.pf-lock svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.pf-view-grid .pf-lock {
+  top: 54px;
+  left: calc(50% + 16px);
+}
+
+.pf-view-list .pf-lock {
+  top: 50%;
+  left: 30px;
+  width: 16px;
+  height: 16px;
+}
+
+.pf-view-list .pf-lock svg {
+  width: 10px;
+  height: 10px;
+}
+
+.pf-structure-preview {
+  overflow-x: auto;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas-strong);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.pf-designer-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pf-designer-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.pf-designer-list span {
+  color: var(--ink-soft);
+}
+
+.pf-section-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.pf-section-list ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pf-section-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pf-section-row .form-control {
+  flex: 1;
+}
+
+.pf-section-list > .button {
+  justify-self: start;
+}
+
+.pf-unit-form {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: end;
+  padding: 12px 14px;
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  background: var(--canvas-strong);
+}
+
+.pf-unit-form > strong {
+  flex-basis: 100%;
+}
+
+.pf-unit-form .field-group {
+  flex: 1 1 180px;
+  margin: 0;
+}
+
+.pf-unit-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pf-unit-form .field-help {
+  flex-basis: 100%;
+}
+
 .pf-empty {
   display: grid;
   grid-column: 1 / -1;

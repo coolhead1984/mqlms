@@ -62,7 +62,7 @@ const QuoteStudioAccess = (() => {
     } else if (normalized.catalog === 'edit') result.settings = { items: value.settings.items };
     return result;
   }
-  const projectFilesAllowed = (role, workspace) => workspace === 'real' && ['admin', 'designer'].includes(role);
+  const projectFilesAllowed = (role, workspace) => workspace === 'real' && ['admin', 'designer', 'auditor'].includes(role);
   return { modules, fields, settingFields, usernameDomain, normalizeUsername, normalizeModules, permissions, writeData, projectFilesAllowed };
 })();
 globalThis.QuoteStudioAccess = QuoteStudioAccess;
