@@ -32,7 +32,8 @@ for (const name of ['app.js', 'styles.css']) {
   fs.copyFileSync(path.join(root, name), path.join(output, name));
 }
 fs.copyFileSync(path.join(__dirname, 'privacy.html'), path.join(output, 'privacy.html'));
-for (const name of ['icon.svg', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
+for (const name of ['favicon-32.png', 'favicon-48.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png',
+  'icon-maskable-512.png', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
 for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'project-files.js']) {
