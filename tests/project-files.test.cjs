@@ -548,6 +548,20 @@ test('Settings lists Designer and Auditor folders and saves folder names with th
   assert.match(content.innerHTML, /│       ├── 01 Ongoing\n│       │   └── YYYY-MM-DD – Client/);
 });
 
+test('Admins without Designer or Auditor folders are pointed to Folder setup in Settings', async () => {
+  const page = browser({ fetchJson: (body) => ({
+    list: { connected: true, admin: true, path: [], nextPageToken: null, items: [{ id: 'old', name: 'Old plans', folder: true }] }
+  })[body.action] });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  const html = page.context.pageContent.querySelector().querySelector('[data-project-files-content]').innerHTML;
+  assert.match(html, /No Designer or Auditor folders yet/);
+  assert.match(html, /data-project-files-action="open-setup"/);
+  page.listeners.click({ target: { closest: () => ({ dataset: { projectFilesAction: 'open-setup' } }) } });
+  assert.equal(page.context.settingsPage, 'project-files-drive');
+  assert.deepEqual(page.views, ['settings']);
+});
+
 test('in a bucket a Designer creates dated projects through the form and can drop only into standard subfolders', async () => {
   const fileEntry = (name) => ({ isFile: true, name, file: (resolve) => resolve({ name, size: 10, type: '' }) });
   let parentNow = 'current';

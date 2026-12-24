@@ -579,12 +579,15 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
               ${tool('Upload files', 'pick-files', glyphs.upload, listing.canUpload === false ? 'disabled' : '')}
               ${tool('Upload folder', 'pick-folder', glyphs.uploadFolder, listing.canUpload === false ? 'disabled' : '')}
               <span class="pf-tools-spacer"></span>
+              ${listing.admin ? tool('Folder setup', 'open-setup', glyphs.lock, 'aria-label="Designer and Auditor folder setup"') : ''}
               <div class="pf-segmented" role="group" aria-label="View">
                 ${tool('Large icons', 'view-grid', glyphs.grid, `aria-pressed="${view === 'grid'}"`)}
                 ${tool('Details', 'view-list', glyphs.list, `aria-pressed="${view === 'list'}"`)}
               </div>
             </div>
           </div>
+          ${listing.admin && !parent && !items.some((item) => item.locked) ? `<p class="pf-setup-hint">No Designer or Auditor folders yet.
+            ${button('Set up Designer & Auditor folders', 'open-setup')}</p>` : ''}
           <div class="pf-selection" data-pf-selection></div>
           <div class="pf-pane" data-pf-pane>
             <div class="pf-items pf-view-${view}" role="listbox" aria-multiselectable="true" aria-label="Items in ${escapeHtml(hereName())}"
@@ -902,6 +905,10 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           if (action === 'open') navigate(id);
           else if (action === 'up') navigate(listing.path.at(-2)?.id);
           else if (action === 'refresh' || action === 'more') run('Loading folder…', () => load(parent, action === 'more'));
+          else if (action === 'open-setup' && isAdmin()) {
+            settingsPage = section;
+            showView('settings');
+          }
           else if (action === 'new-folder') {
             renaming = null;
             unitForm = null;

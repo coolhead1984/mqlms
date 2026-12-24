@@ -2070,7 +2070,6 @@ let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
 let quoteSearch = '';
 let sidebarCollapsed = true;
-let sidebarHoverOpen = false;
 let editingCatalogItemId = '';
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
@@ -2627,7 +2626,6 @@ function storageCopy(desktop, web, demo) {
 }
 
 function setSidebarCollapsed(collapsed, persist = true) {
-  setSidebarHover(false);
   sidebarCollapsed = collapsed;
   document.body?.classList?.toggle('sidebar-collapsed', collapsed);
   document.body?.classList?.toggle('mobile-sidebar-open', !collapsed && window.matchMedia('(max-width: 820px)').matches);
@@ -2647,24 +2645,6 @@ function setSidebarCollapsed(collapsed, persist = true) {
     showToast(`The sidebar preference could not be saved on this computer. ${detail}`, true);
   }
 }
-
-function setSidebarHover(open) {
-  sidebarHoverOpen = open && sidebarCollapsed
-    && window.matchMedia('(min-width: 821px) and (hover: hover)').matches;
-  document.body?.classList?.toggle('sidebar-hover-open', sidebarHoverOpen);
-  const button = document.getElementById('sidebarToggle');
-  if (typeof button?.setAttribute === 'function') {
-    const expanded = !sidebarCollapsed || sidebarHoverOpen;
-    const label = sidebarHoverOpen ? 'Keep sidebar expanded' : expanded ? 'Collapse sidebar' : 'Expand sidebar';
-    button.setAttribute('aria-expanded', String(expanded));
-    button.setAttribute('aria-label', label);
-    button.title = label;
-  }
-}
-
-document.getElementById('mainSidebar')?.addEventListener?.('pointerenter', () => setSidebarHover(true));
-document.getElementById('mainSidebar')?.addEventListener?.('pointerleave', () => setSidebarHover(false));
-window.addEventListener('resize', () => setSidebarHover(false));
 
 function updateAccountName() {
   const label = document.getElementById('accountName');
@@ -3419,7 +3399,7 @@ function updateMobileLayout() {
     details.open = !mobile;
     details.dataset.mobileLayout = String(mobile);
   });
-  pageContent.querySelectorAll('table.list-table, table.project-portfolio-table').forEach((table) => {
+  pageContent.querySelectorAll('table.list-table, table.project-portfolio-table, table.mobile-cards').forEach((table) => {
     const headers = table.tHead?.rows[0]?.cells;
     if (!headers) return;
     table.classList.add('mobile-record-table');
@@ -4381,8 +4361,8 @@ function renderBookkeeping() {
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       <section class="section-card"><div class="section-card-heading"><h2>Transfers</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => entry.type === 'transfer'))}</div></section>`;
   } else if (bookkeepingTab === 'collections') {
-    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received</h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Amount</th><th>Account</th></tr></thead><tbody>
-      ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td>
+    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received</h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body">    <div class="report-table-wrap"><table class="project-invoice-table mobile-cards"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Amount</th><th>Account</th></tr></thead><tbody>
+          ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td class="mobile-cell-wide">
         ${receipt.invalidAccountId ? '<p class="report-notice">Payment predates its assigned account; reassign it.</p>' : ''}
         ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
       </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
@@ -5537,7 +5517,7 @@ function renderCustomers() {
       </div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
       ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
-        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td>${escapeHtml(entry.email || '—')}</td><td><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button></td></tr>`
+        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button></td></tr>`
       ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
 }
 

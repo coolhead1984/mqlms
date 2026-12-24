@@ -991,35 +991,6 @@ test('sidebar can be expanded offline and remembers its state locally', () => {
   assert.match(vm.runInContext('lastMessage', context), /sidebar preference could not be saved/i);
 });
 
-test('desktop sidebar hover is temporary, can be pinned, and does not affect touch navigation', () => {
-  const context = appContext();
-  const result = JSON.parse(vm.runInContext(`(() => {
-    const classes = new Set();
-    document.body.classList = {toggle(name, enabled) {enabled ? classes.add(name) : classes.delete(name);}};
-    const attributes = {};
-    const button = {setAttribute(name,value) {attributes[name] = value;}};
-    document.getElementById = () => button;
-    window.matchMedia = () => ({matches:true});
-    setSidebarCollapsed(true);
-    setSidebarHover(true);
-    const hovered = {temporary:classes.has('sidebar-hover-open'),collapsed:sidebarCollapsed,expanded:attributes['aria-expanded']};
-    setSidebarHover(false);
-    const left = {temporary:classes.has('sidebar-hover-open'),collapsed:sidebarCollapsed,expanded:attributes['aria-expanded']};
-    setSidebarHover(true);
-    handleAction({dataset:{action:'toggle-sidebar'}});
-    setSidebarHover(false);
-    const pinned = !sidebarCollapsed;
-    setSidebarCollapsed(true);
-    window.matchMedia = () => ({matches:false});
-    setSidebarHover(true);
-    return JSON.stringify({hovered,left,pinned,touchHover:classes.has('sidebar-hover-open')});
-  })()`, context));
-  assert.deepEqual(result.hovered, { temporary: true, collapsed: true, expanded: 'true' });
-  assert.deepEqual(result.left, { temporary: false, collapsed: true, expanded: 'false' });
-  assert.equal(result.pinned, true);
-  assert.equal(result.touchHover, false);
-});
-
 test('header shows the signed-in name as text and clears it on sign-out', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
