@@ -338,6 +338,52 @@ test('completed quotation sections stay collapsed across editor renders and can 
   assert.match(vm.runInContext('lastMessage', context), /Choose a configured Materials/);
 });
 
+test('mobile quotation disclosures retain the actions and reopen an invalid date on save', () => {
+  const context = editContext();
+  const html = vm.runInContext('renderBuilder(quoteEdit.quote)', context);
+  assert.match(html, /data-action="save-quote"[\s\S]*class="mobile-form-details quote-builder-more-actions" open/);
+  assert.match(html, /class="mobile-form-details quote-client-extra" open[\s\S]*data-quote-field="clientEmail"[\s\S]*data-quote-field="issueDate"[\s\S]*data-quote-field="taxRate"/);
+  assert.equal((html.match(/data-share-package/g) || []).length, 1);
+  vm.runInContext(`
+    window.matchMedia = () => ({ matches: true });
+    quoteEditorSections.quoteId = quoteEdit.quote.id;
+    pageContent.querySelector = (selector) => selector === '.quote-client-extra' ? { open: true }
+      : selector === '.quote-builder-more-actions' ? { open: false } : null;
+  `, context);
+  const mobileHtml = vm.runInContext('renderBuilder(quoteEdit.quote)', context);
+  assert.match(mobileHtml, /class="mobile-form-details quote-client-extra" open data-mobile-layout="true"/);
+  assert.match(mobileHtml, /class="mobile-form-details quote-builder-more-actions"\s+data-mobile-layout="true"/);
+  vm.runInContext(`
+    const details = { open: false };
+    const dateInput = { closest: () => details, focus() { this.focused = true; } };
+    pageContent.querySelector = () => dateInput;
+    quoteEdit.invalidDate = 'not a date';
+    finishQuoteEdit('saved');
+  `, context);
+  assert.equal(vm.runInContext('details.open && dateInput.focused', context), true);
+  assert.match(vm.runInContext('lastMessage', context), /valid quotation date/);
+});
+
+test('dashboard help opens on mouse hover without interfering with explicit clicks or touch', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const help = { open: false, dataset: {}, matches: () => true, contains: () => false };
+    const summary = { parentElement: help, closest: () => summary };
+    handlers.pointerenter({ target: help, pointerType: 'touch' });
+  `, context);
+  assert.equal(vm.runInContext('help.open', context), false);
+  vm.runInContext("handlers.pointerenter({ target: help, pointerType: 'mouse' });", context);
+  assert.equal(vm.runInContext('help.open', context), true);
+  vm.runInContext("handlers.pointerleave({ target: help });", context);
+  assert.equal(vm.runInContext('help.open', context), false);
+  vm.runInContext(`
+    handlers.pointerenter({ target: help, pointerType: 'mouse' });
+    handlers.pointerdown({ target: summary, pointerType: 'mouse' });
+  `, context);
+  assert.equal(vm.runInContext('help.open', context), false);
+  assert.equal(vm.runInContext('help.dataset.openedOnHover', context), undefined);
+});
+
 test('bulk select all excludes protected rows and keeps the selected count accurate', () => {
   const context = appContext();
   vm.runInContext(`
@@ -1069,6 +1115,26 @@ test('invoice creation snapshots team photos and the configured payment process'
   const html = vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot,true)', context);
   assert.match(html, /invoice-escalation-photo/);
   assert.match(html, /Custom process[\s\S]*P1[\s\S]*Start[\s\S]*25%[\s\S]*P2/);
+});
+
+test('invoice escalation shows an ordered calling path with photos and safe contact details', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const contacts = [
+      {role:'Engineer & lead',name:'Alex <Example>',phone:'1234567890',photo:'data:image/png;base64,aGVsbG8='},
+      {role:'Project Manager',name:'Blair',phone:'0987654321'},
+      {role:'Director',name:'Casey',phone:'5555555555'}
+    ];
+    return {multiple:renderInvoiceEscalation(contacts),single:renderInvoiceEscalation(contacts.slice(0,1)),
+      empty:renderInvoiceEscalation([])};
+  })())`, context));
+  assert.match(result.multiple, /invoice-escalation-guide[\s\S]*Call the first person below[\s\S]*follow the arrows to the next level/);
+  assert.match(result.multiple, /<ol class="invoice-escalation-steps">/);
+  assert.match(result.multiple, /01<\/span>[\s\S]*invoice-escalation-photo[\s\S]*Level 1 · Call first[\s\S]*Engineer &amp; lead[\s\S]*Alex &lt;Example&gt;[\s\S]*1234567890/);
+  assert.match(result.multiple, /Not resolved\? Escalate to level 2: <strong>Project Manager<\/strong>[\s\S]*02<\/span>[\s\S]*invoice-escalation-placeholder[\s\S]*Level 2 · Escalate here[\s\S]*Blair[\s\S]*0987654321/);
+  assert.match(result.multiple, /Not resolved\? Escalate to level 3: <strong>Director<\/strong>[\s\S]*03<\/span>[\s\S]*Director[\s\S]*Casey[\s\S]*5555555555/);
+  assert.doesNotMatch(result.single, /Not resolved\?|Escalate here/);
+  assert.equal(result.empty, '');
 });
 
 test('invoice assignment defaults can be changed and stale configurations cannot create invoices', () => {

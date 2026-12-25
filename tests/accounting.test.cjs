@@ -1212,6 +1212,21 @@ test('dashboard reports recorded bank balances and accepted order values without
   assert.match(result.balances, /unallocated invoice payments/);
 });
 
+test('dashboard financial explanations are in closed help disclosures while exclusions remain visible', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    hasPermission=()=>true;
+    state.projects=[];
+    return JSON.stringify({orders:renderDashboardOrderBook(),balances:renderDashboardBalances()});
+  })()`, context));
+  assert.match(result.orders, /<details class="dashboard-help" data-dashboard-help><summary aria-label="About total order book value">/);
+  assert.match(result.orders, /<div class="dashboard-help-content">[\s\S]*No available accepted order values\.[\s\S]*Invoice-linked contracts are counted once[\s\S]*<\/details>/);
+  assert.match(result.orders, /aria-label="No available accepted order values">—/);
+  assert.match(result.balances, /<div class="dashboard-help-content">[\s\S]*Recorded balances, not live bank balances/);
+  assert.match(result.balances, /<\/details>[\s\S]*role="status">Balances may be incomplete/);
+});
+
 test('ledger account settings support adding, renaming and disabling Income, Expense and Liability accounts with rollback', () => {
   const context = appContext();
   context.FormData = class {

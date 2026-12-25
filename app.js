@@ -3122,7 +3122,10 @@ function finishQuoteEdit(status) {
   if (!quoteEdit) return true;
   if (quoteEdit.invalidDate !== undefined) {
     showToast('Enter a valid quotation date in DD/MM/YYYY format before saving.', true);
-    pageContent.querySelector('[data-quote-field="issueDate"]')?.focus();
+    const dateInput = pageContent.querySelector('[data-quote-field="issueDate"]');
+    const details = dateInput?.closest('.mobile-form-details');
+    if (details) details.open = true;
+    dateInput?.focus();
     return false;
   }
   const original = state.quotes.find((entry) => entry.id === quoteEdit.quote.id);
@@ -3623,6 +3626,25 @@ window.addEventListener('resize', updateMobileLayout);
 document.addEventListener('invalid', (event) => {
   const details = event.target.closest('.mobile-form-details');
   if (details) details.open = true;
+}, true);
+document.addEventListener('pointerenter', (event) => {
+  const help = event.target;
+  if (event.pointerType !== 'mouse' || !help.matches?.('[data-dashboard-help]') || help.open) return;
+  help.dataset.openedOnHover = 'true';
+  help.open = true;
+}, true);
+document.addEventListener('pointerdown', (event) => {
+  const summary = event.target.closest('summary');
+  const help = summary?.parentElement;
+  if (event.pointerType !== 'mouse' || !help?.matches('[data-dashboard-help]') || help.dataset.openedOnHover !== 'true') return;
+  delete help.dataset.openedOnHover;
+  help.open = false;
+}, true);
+document.addEventListener('pointerleave', (event) => {
+  const help = event.target;
+  if (!help.matches?.('[data-dashboard-help]') || help.dataset.openedOnHover !== 'true') return;
+  delete help.dataset.openedOnHover;
+  if (!help.contains(document.activeElement)) help.open = false;
 }, true);
 
 function renderCloudAccess() {
@@ -5209,8 +5231,12 @@ function renderDashboardBookkeeping() {
   }
 }
 
+function renderDashboardHelp(label, content) {
+  return `<details class="dashboard-help" data-dashboard-help><summary aria-label="${escapeHtml(label)}">?</summary><div class="dashboard-help-content">${content}</div></details>`;
+}
+
 function renderDashboardBalances() {
-  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2><p>As of today, from bookkeeping opening balances and recorded movements</p></div></div>';
+  const heading = `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2></div>${renderDashboardHelp('About bank and cash balances', '<p>As of today, from bookkeeping opening balances and recorded movements.</p><p>Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p>')}</div>`;
   if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading}<p>Set up bookkeeping opening balances to see bank and cash balances.</p><button class="button button-secondary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></article>`;
   try {
     const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
@@ -5220,27 +5246,25 @@ function renderDashboardBalances() {
     return `<article class="dashboard-chart-card">${heading}<div class="financial-total">${format(total)}<span>Total bank and cash</span></div>
       <dl class="financial-summary-values">${data.book.accounts.map((account) => `<div><dt>${escapeHtml(account.name)}</dt><dd>${format(data.balances.get(account.id))}</dd></div>`).join('')}</dl>
       ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}
-      ${[...data.balances.values()].some((balance) => balance < 0) ? '<p class="report-notice" role="status">A recorded account balance is negative. Review opening balances and movements.</p>' : ''}
-      <p class="dashboard-chart-footnote">Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p></article>`;
+      ${[...data.balances.values()].some((balance) => balance < 0) ? '<p class="report-notice" role="status">A recorded account balance is negative. Review opening balances and movements.</p>' : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Account balances could not be calculated.')}</p></article>`;
   }
 }
 
 function renderDashboardOrderBook() {
-  const heading = '<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2><p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded</p></div></div>';
+  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2></div>${renderDashboardHelp('About total order book value', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order values.</p>' : ''}<p>Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately; this is contract value, not cash or remaining work.</p>`)}</div>`;
   try {
     const labels = projectMilestoneLabels();
     const accepted = state.projects.filter((project) => projectProgressState(project, labels).index !== 0);
     const { groups, unavailable } = projectFinancialGroups(accepted);
-    return `<article class="dashboard-chart-card">${heading}${[...groups].map(([currency, group]) => {
+    return `<article class="dashboard-chart-card">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
       if (!Number.isSafeInteger(group.budget)) throw new Error('Order book value exceeds supported precision.');
       return `<div class="financial-total">${money(group.budget / 100, currency)}<span>${group.count} accepted orders / ${escapeHtml(currency)}</span></div>`;
-    }).join('') || '<p class="dashboard-chart-empty">No available accepted order values.</p>'}
-      ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}
-      <p class="dashboard-chart-footnote">Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately; this is contract value, not cash or remaining work.</p></article>`;
+    }).join('') || '<div class="financial-total" aria-label="No available accepted order values">—</div>'}
+      ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}</article>`;
   } catch (error) {
-    return `<article class="dashboard-chart-card">${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
+    return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
   }
 }
 
@@ -7243,6 +7267,10 @@ function renderLineEditor(line, quote, index) {
 }
 
 function renderBuilder(quote) {
+  const sameQuote = quoteEditorSections.quoteId === quote.id;
+  const mobile = window.matchMedia?.('(max-width: 820px)').matches || false;
+  const extraOpen = !mobile || Boolean(sameQuote && pageContent.querySelector('.quote-client-extra')?.open);
+  const actionsOpen = !mobile || Boolean(sameQuote && pageContent.querySelector('.quote-builder-more-actions')?.open);
   if (quoteEditorSections.quoteId !== quote.id) {
     quoteEditorSections = { quoteId: quote.id, client: true, materials: true };
   }
@@ -7255,11 +7283,14 @@ function renderBuilder(quote) {
   return `
     <div class="page-heading builder-heading">
       <div><p class="eyebrow">A considered proposal · ${escapeHtml(quotePageStatus(quote))}</p><h1>Quotation ${escapeHtml(quote.number)}</h1><p>${escapeHtml(quote.clientName || 'Add your client details to get started.')}</p></div>
-      <div class="print-actions">
+      <div class="quote-builder-actions">
+        <button class="button button-primary" type="button" data-action="save-quote">Save changes</button>
+        <details class="mobile-form-details quote-builder-more-actions" ${actionsOpen ? 'open' : ''} data-mobile-layout="${mobile}">
+          <summary>More quotation actions</summary>
+          <div class="print-actions">
         ${invoice
           ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
           : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
-        <button class="button" type="button" data-action="save-quote">Save changes</button>
         <button class="button button-secondary" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>
         <details class="package-quote-menu" data-required-permission="quotes.edit">
           <summary class="button">Create package quotation</summary>
@@ -7276,6 +7307,8 @@ function renderBuilder(quote) {
         </details>
         <button class="button" type="button" data-action="print-quote">Print</button>
         <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -7292,16 +7325,19 @@ function renderBuilder(quote) {
               ${personNameField('Client name', quote.clientName, `data-quote-field="clientName" placeholder="Full name" maxlength="120" autocomplete="name" ${clientReadOnly ? 'readonly' : ''}`, `data-person-title ${clientReadOnly ? 'disabled' : ''}`)}
               <label class="field-group"><span class="field-label">Phone number <span aria-label="required">*</span></span><input class="form-control" type="tel" data-quote-field="clientPhone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" value="${escapeHtml(quote.clientPhone)}" placeholder="10 digits" autocomplete="tel" required ${clientReadOnly ? 'readonly' : ''}></label>
               <label class="field-group"><span class="field-label">Project or home</span><input class="form-control" data-quote-field="projectName" value="${escapeHtml(quote.projectName)}" placeholder="e.g. The Raman Residence" maxlength="120"></label>
+            </div>
+            <details class="mobile-form-details quote-client-extra" ${extraOpen ? 'open' : ''} data-mobile-layout="${mobile}">
+              <summary>More client, date and tax details</summary>
+              <div class="form-grid field-grid-gap">
               <label class="field-group"><span class="field-label">Email address</span><input class="form-control" type="email" data-quote-field="clientEmail" value="${escapeHtml(quote.clientEmail)}" placeholder="client@example.com" maxlength="180" autocomplete="email" ${clientReadOnly ? 'readonly' : ''}></label>
-            </div>
-            <div class="form-grid field-grid-gap">
-              <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" data-quote-field="clientAddress" value="${escapeHtml(quote.clientAddress)}" placeholder="Address or neighbourhood" maxlength="260" ${clientReadOnly ? 'readonly' : ''}></label>
-            </div>
-            <div class="form-grid form-grid-three field-grid-gap">
+              <label class="field-group"><span class="field-label">Property address</span><input class="form-control" data-quote-field="clientAddress" value="${escapeHtml(quote.clientAddress)}" placeholder="Address or neighbourhood" maxlength="260" ${clientReadOnly ? 'readonly' : ''}></label>
+              </div>
+              <div class="form-grid form-grid-three field-grid-gap">
               <label class="field-group"><span class="field-label">Quote date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input data-quote-field="issueDate" required placeholder="DD/MM/YYYY" value="${escapeHtml(quoteEdit?.invalidDate ?? dateInputValue(quote.issueDate))}"></label>
               <label class="field-group"><span class="field-label">Valid for (days)</span><input class="form-control" type="number" data-quote-field="validityDays" min="1" max="365" value="${escapeHtml(quote.validityDays)}"><span class="field-help" data-valid-until>Valid until ${formatDate(quoteValidityDate(quote))}</span></label>
               <label class="field-group"><span class="field-label">Payment tax (%)</span><input class="form-control" type="number" data-quote-field="taxRate" min="0" max="100" step="any" value="${escapeHtml(quote.taxRate)}" inputmode="decimal"></label>
-            </div>
+              </div>
+            </details>
             <div class="quote-section-actions"><button class="button button-secondary button-small" type="button" data-action="complete-quote-section" data-section="client">Done</button></div>
           </div>
         </section>
@@ -7529,6 +7565,40 @@ function renderInvoiceProcess(snapshot) {
     </table><p class="invoice-process-note">Percentages apply to the invoice total including tax. Rounded amounts are adjusted to match the total.</p>`;
 }
 
+function renderInvoiceEscalation(contacts) {
+  if (!contacts?.length) return '';
+  return `<div class="quote-section-label">Escalation matrix</div>
+    <section class="invoice-escalation" aria-label="Escalation path">
+      <div class="invoice-escalation-intro">
+        <svg class="invoice-escalation-guide" viewBox="0 0 64 64" aria-hidden="true">
+          <circle cx="32" cy="32" r="30" fill="#e2eee2"/>
+          <path d="M17 53c1-10 7-15 15-15s14 5 15 15" fill="#547d60"/>
+          <circle cx="32" cy="27" r="11" fill="#f3c7a2"/>
+          <path d="M21 27c0-10 5-15 12-15 7 0 11 5 11 13-5 0-9-3-11-7-2 5-6 8-12 9" fill="#354a3c"/>
+          <circle cx="28" cy="28" r="1.2" fill="#354a3c"/><circle cx="36" cy="28" r="1.2" fill="#354a3c"/>
+          <path d="M28 33c2 2 6 2 8 0M18 28c0-9 5-17 14-17s14 8 14 17M17 26h4v8h-4zM43 26h4v8h-4zM46 34c0 5-4 7-9 7" fill="none" stroke="#315a46" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div><strong>We're here to help</strong><span>${contacts.length > 1 ? 'Call the first person below. If your concern is not resolved, follow the arrows to the next level.' : 'For help with your project, call your contact below.'}</span></div>
+      </div>
+      <ol class="invoice-escalation-steps">${contacts.map((entry, index) => `
+        <li class="invoice-escalation-step">
+          <span class="invoice-escalation-number">${String(index + 1).padStart(2, '0')}</span>
+          <div class="invoice-escalation-body">
+            <div class="invoice-escalation-contact">
+              ${entry.photo ? `<img class="invoice-escalation-photo" src="${escapeHtml(entry.photo)}" alt="">` : `<span class="invoice-escalation-placeholder" aria-hidden="true">${escapeHtml(entry.name.trim().charAt(0).toUpperCase())}</span>`}
+              <div class="invoice-escalation-details">
+                <span class="invoice-escalation-stage">${index === 0 ? 'Level 1 · Call first' : `Level ${index + 1} · Escalate here`}</span>
+                <strong class="invoice-escalation-role">${escapeHtml(entry.role)}</strong>
+                <span class="invoice-escalation-name">${escapeHtml(entry.name)}</span>
+              </div>
+              <div class="invoice-escalation-call"><span>Call</span><strong>${escapeHtml(entry.phone)}</strong></div>
+            </div>
+            ${index + 1 < contacts.length ? `<div class="invoice-escalation-next"><span aria-hidden="true">↓</span><span>Not resolved? Escalate to level ${index + 2}: <strong>${escapeHtml(contacts[index + 1].role)}</strong></span></div>` : ''}
+          </div>
+        </li>`).join('')}</ol>
+    </section>`;
+}
+
 function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, invoice = null) {
   const terms = useCurrentTerms ? currentTermsHtml() : legacyTermsHtml(quote.terms);
   const template = isInvoice ? state.settings.invoiceTemplate : state.settings.quotationTemplate;
@@ -7587,10 +7657,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
       <div class="quote-section-label">${isInvoice ? 'Payment terms and conditions' : 'Terms and conditions'}</div>
       ${terms ? `<div class="quote-terms">${terms}</div>` : '<p class="quote-terms-empty">Payment and project terms will be agreed together.</p>'}
       ${useCurrentTerms && state.settings.termsImage ? `<img class="quote-terms-image" src="${escapeHtml(state.settings.termsImage)}" alt="Terms and conditions illustration">` : ''}
-      ${isInvoice && quote.escalation?.length ? `<div class="quote-section-label">Escalation matrix</div>
-        <section class="invoice-escalation" aria-label="Escalation path">${quote.escalation.map((entry, index) => `
-          ${index ? '<span class="invoice-escalation-arrow" aria-hidden="true">→</span>' : ''}
-          <div class="invoice-escalation-contact">${entry.photo ? `<img class="invoice-escalation-photo" src="${escapeHtml(entry.photo)}" alt="">` : `<span class="invoice-escalation-placeholder" aria-hidden="true">${escapeHtml(entry.name.trim().charAt(0).toUpperCase())}</span>`}<span>${escapeHtml(entry.role)}</span><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.phone)}</span></div>`).join('')}</section>` : ''}
+      ${isInvoice ? renderInvoiceEscalation(quote.escalation) : ''}
       ${isInvoice ? renderInvoiceProcess(quote) : ''}
 
       <div class="document-bottom">
