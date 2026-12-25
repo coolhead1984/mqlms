@@ -99,6 +99,10 @@ const BOOK_MONEY_OUT_TYPES = [...BOOK_EXPENSE_TYPES, 'owner-out', 'transfer', 'l
 const BOOK_MONEY_IN_TYPES = ['owner-in', 'income', 'liability-in'];
 const PROJECT_STATUS_COLORS = ['#a99b80', '#8d78b0', '#d09543', '#b87969', '#6b95b8', '#739054', '#75828c'];
 const SIGNATURE_IMAGE_LIMIT = 512 * 1024;
+const SIGNATURE_IMAGES = [
+  { id: '1', imageField: 'authorizedSignatureImage', updatedField: 'authorizedSignatureUpdatedAt' },
+  { id: '2', imageField: 'authorizedSignatureImage2', updatedField: 'authorizedSignatureUpdatedAt2' }
+];
 const QUOTATION_QR_CODES = [
   { id: 'instagram', label: 'Instagram', imageField: 'instagramQrImage', updatedField: 'instagramQrUpdatedAt' },
   { id: 'google-maps', label: 'Google Maps', imageField: 'googleMapsQrImage', updatedField: 'googleMapsQrUpdatedAt' }
@@ -527,7 +531,7 @@ function permissionForInput(target) {
     || target.dataset.salesExecutiveIndex !== undefined
     || target.dataset.salesExecutiveTitle !== undefined
     || target.dataset.roleAssignmentEmail
-    || target.id === 'authorizedSignatureInput'
+    || target.dataset.signatureInput !== undefined
     || target.dataset.quotationQrInput !== undefined) return 'settings.edit';
   if (target.dataset.libraryId || target.dataset.libraryRate) return 'catalog.edit';
   if (target.dataset.libraryImport !== undefined) return 'catalog.edit';
@@ -1560,9 +1564,13 @@ function mergeSharedImage(settings, local, remote, imageField, updatedField, lab
 }
 
 function withoutSharedImages(settings) {
-  const result = { ...settings, authorizedSignatureImage: '', authorizedSignatureUpdatedAt: '',
+  const result = { ...settings,
     quotationTemplate: defaultDocumentTemplate(), invoiceTemplate: defaultDocumentTemplate(),
     watermarks: normalizeWatermarks() };
+  for (const signature of SIGNATURE_IMAGES) {
+    result[signature.imageField] = '';
+    result[signature.updatedField] = '';
+  }
   for (const code of QUOTATION_QR_CODES) {
     result[code.imageField] = '';
     result[code.updatedField] = '';
@@ -1619,7 +1627,9 @@ function mergeDriveData(local, remote) {
     local.settings.leadPipelineStages, remote.settings.leadPipelineStages, settings.deletedLeadPipelineStageIds
   );
   settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories);
-  mergeSharedImage(settings, local.settings, remote.settings, 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'signature');
+  for (const signature of SIGNATURE_IMAGES) {
+    mergeSharedImage(settings, local.settings, remote.settings, signature.imageField, signature.updatedField, `signature ${signature.id}`);
+  }
   for (const code of QUOTATION_QR_CODES) {
     mergeSharedImage(settings, local.settings, remote.settings, code.imageField, code.updatedField, `${code.label} QR code`);
   }
@@ -1899,6 +1909,8 @@ function makeDefaultState() {
       googleDriveClientId: '',
       authorizedSignatureImage: '',
       authorizedSignatureUpdatedAt: '',
+      authorizedSignatureImage2: '',
+      authorizedSignatureUpdatedAt2: '',
       instagramQrImage: '',
       instagramQrUpdatedAt: '',
       googleMapsQrImage: '',
@@ -1930,6 +1942,9 @@ function makeDefaultState() {
 
 function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerms, defaultSettings = {}) {
   const raw = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  if (raw.signatureImage !== undefined && raw.signatureImage !== '1' && raw.signatureImage !== '2') {
+    throw new Error(`Invoice ${invoiceNumber} has an invalid signature selection.`);
+  }
   const savedPackages = Array.isArray(raw.packageDefinitions)
     ? raw.packageDefinitions
         .filter((entry) => entry && typeof entry.id === 'string' && typeof entry.name === 'string')
@@ -1986,6 +2001,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     clientEmail: String(raw.clientEmail || ''),
     clientAddress: String(raw.clientAddress || ''),
     projectName: String(raw.projectName || ''),
+    ...(raw.signatureImage === '2' ? { signatureImage: '2' } : {}),
     packageId,
     presentationPackageId,
     packageFinishes,
@@ -2134,16 +2150,17 @@ function hydrateState(value) {
     && (typeof value.bookkeepingResetId !== 'string' || value.bookkeepingResetId.length > 100)) {
     throw new Error('The bookkeeping reset marker is invalid. Restore a valid workspace backup.');
   }
-  const authorizedSignatureImage = value.settings.authorizedSignatureImage ?? '';
   const validImage = (image) => typeof image === 'string'
     && (!image || (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)
       && image.length <= Math.ceil(SIGNATURE_IMAGE_LIMIT / 3) * 4 + 30));
-  if (!validImage(authorizedSignatureImage)) {
-    throw new Error('The saved authorized signature image is invalid. Restore a valid workspace backup.');
-  }
-  if (value.settings.authorizedSignatureUpdatedAt !== undefined
-    && typeof value.settings.authorizedSignatureUpdatedAt !== 'string') {
-    throw new Error('The saved authorized signature revision is invalid. Restore a valid workspace backup.');
+  for (const signature of SIGNATURE_IMAGES) {
+    if (!validImage(value.settings[signature.imageField] ?? '')) {
+      throw new Error('The saved authorized signature image is invalid. Restore a valid workspace backup.');
+    }
+    if (value.settings[signature.updatedField] !== undefined
+      && typeof value.settings[signature.updatedField] !== 'string') {
+      throw new Error('The saved authorized signature revision is invalid. Restore a valid workspace backup.');
+    }
   }
   for (const code of QUOTATION_QR_CODES) {
     const image = value.settings[code.imageField] ?? '';
@@ -2526,8 +2543,10 @@ function hydrateState(value) {
       defaultValidity: Math.min(365, Math.max(1, Number(value.settings.defaultValidity) || 30)),
       defaultTax: Math.min(100, Math.max(0, Number(value.settings.defaultTax) || 0)),
       googleDriveClientId: String(value.settings.googleDriveClientId || ''),
-      authorizedSignatureImage,
+      authorizedSignatureImage: value.settings.authorizedSignatureImage ?? '',
       authorizedSignatureUpdatedAt: String(value.settings.authorizedSignatureUpdatedAt || ''),
+      authorizedSignatureImage2: value.settings.authorizedSignatureImage2 ?? '',
+      authorizedSignatureUpdatedAt2: String(value.settings.authorizedSignatureUpdatedAt2 || ''),
       instagramQrImage: value.settings.instagramQrImage ?? '',
       instagramQrUpdatedAt: value.settings.instagramQrUpdatedAt ?? '',
       googleMapsQrImage: value.settings.googleMapsQrImage ?? '',
@@ -2788,8 +2807,10 @@ async function persistDriveHistory() {
   const backupFile = await findDriveFile(token, folder.id, 'quote-studio-backup.json');
   const remoteState = await loadDriveBackup(token, backupFile);
   const merged = remoteState ? mergeDriveData(snapshot, remoteState) : snapshot;
-  if (merged.settings.authorizedSignatureImage !== snapshot.settings.authorizedSignatureImage) {
-    throw new Error('The shared signature changed on another computer. Reconnect and review it before saving.');
+  for (const signature of SIGNATURE_IMAGES) {
+    if (merged.settings[signature.imageField] !== snapshot.settings[signature.imageField]) {
+      throw new Error(`The shared signature changed on another computer (image ${signature.id}). Reconnect and review it before saving.`);
+    }
   }
   for (const code of QUOTATION_QR_CODES) {
     if (merged.settings[code.imageField] !== snapshot.settings[code.imageField]) {
@@ -5274,6 +5295,7 @@ function renderInvoiceDetail(invoice) {
       </div>
     </div>
     ${!isEditing && invoice.editDraft && !invoice.editDraft.deleted ? '<p class="report-notice"><strong>Draft available:</strong> The issued invoice and its payments are unchanged until the draft is saved as invoice changes.</p>' : ''}
+    ${!isEditing && invoice.snapshot.signatureImage === '2' && !state.settings.authorizedSignatureImage2 ? '<p class="report-notice">Signature image 2 is no longer uploaded. Upload it in Settings or edit this invoice to select image 1 before exporting.</p>' : ''}
     ${!isEditing && !linkedProject && hasPermission('view.projects') ? '<p class="field-help">No project is linked to this invoice yet. Choose Create project to track its work. Until work is recorded, money received on this invoice is held as a customer advance.</p>' : ''}
     ${isEditing ? renderInvoiceEditor(invoice) : renderQuotationPaper(invoice.snapshot, true, true, invoice)}
     ${renderInvoicePayments(invoice)}
@@ -5303,6 +5325,9 @@ function renderInvoiceEditor(invoice) {
           <label class="field-group" data-invoice-discount-value="percent" ${snapshot.discountType === 'amount' ? 'hidden' : ''}><span class="field-label">Discount (%)</span><input class="form-control" name="discountPercent" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.discountPercent)}"></label>
           <label class="field-group" data-invoice-discount-value="amount" ${snapshot.discountType !== 'amount' ? 'hidden' : ''}><span class="field-label">Discount amount (${escapeHtml(snapshot.companyDetails.currency)})</span><input class="form-control" name="discountAmount" type="number" min="0" max="${ACCOUNTING_MAX_CENTS / 100}" step="0.01" value="${escapeHtml(snapshot.discountAmount)}"></label>
           <label class="field-group"><span class="field-label">Tax (%)</span><input class="form-control" name="taxRate" type="number" min="0" max="100" step="any" value="${escapeHtml(snapshot.taxRate)}"></label>
+          <label class="field-group"><span class="field-label">Authorized signature and stamp</span><select class="form-control" name="signatureImage">
+            ${SIGNATURE_IMAGES.map((signature) => `<option value="${signature.id}" ${(snapshot.signatureImage || '1') === signature.id ? 'selected' : ''} ${signature.id === '2' && !state.settings[signature.imageField] && snapshot.signatureImage !== '2' ? 'disabled' : ''}>Image ${signature.id}${state.settings[signature.imageField] ? '' : ' (not uploaded)'}</option>`).join('')}
+          </select><span class="field-help">Upload images in Settings → Studio. Changes to an image affect future exports.</span></label>
           ${finishOptions.length ? `<label class="field-group form-span-2"><span class="field-label">Material finish</span><select class="form-control" name="packageFinish">${finishOptions.map((option) =>
             `<option value="${escapeHtml(option.id)}" ${snapshot.packageFinishes[packageEntry.id] === option.id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`
           ).join('')}</select></label>` : ''}
@@ -6225,7 +6250,7 @@ function renderInvoicePaymentStatement(invoice) {
     <h2>Payment history</h2>
     ${renderPaymentHistory(invoice.payments, totals.received, currency)}
     <div class="document-bottom">
-      ${renderAuthorizedSignature()}
+      ${renderAuthorizedSignature('', snapshot.signatureImage)}
       <footer class="project-invoice-footer">This statement records payments against the invoice and its outstanding balance. It is not a tax invoice.</footer>
     </div>
   </article>`;
@@ -7011,8 +7036,9 @@ function renderPaperRows(quote, packages = state.settings.packages, formatMoney 
   return rows;
 }
 
-function renderAuthorizedSignature(companyName = '') {
-  const image = state.settings.authorizedSignatureImage;
+function renderAuthorizedSignature(companyName = '', signatureId = '1') {
+  const signature = SIGNATURE_IMAGES.find((entry) => entry.id === signatureId) || SIGNATURE_IMAGES[0];
+  const image = state.settings[signature.imageField];
   return `<div class="document-authorized-signature">
     ${image ? `<img src="${escapeHtml(image)}" alt="Authorized signature and stamp">` : '<div class="document-signature-space"></div>'}
     <span>Authorized signature${companyName ? ` · ${escapeHtml(companyName)}` : ''}</span>
@@ -7121,7 +7147,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
       <div class="document-bottom">
         <section class="quote-signatures" aria-label="${isInvoice ? 'Invoice acknowledgement' : 'Quotation acceptance'}">
           <div class="signature"><span>${isInvoice ? 'Client acknowledgement &amp; date' : 'Client acceptance &amp; date'}</span></div>
-          ${renderAuthorizedSignature(documentSettings.companyName)}
+          ${renderAuthorizedSignature(documentSettings.companyName, isInvoice ? quote.signatureImage : '1')}
         </section>
         <footer class="quote-paper-footer">${isInvoice ? 'Thank you for your business.' : `We would be delighted to bring your home to life.${renderQuotationQrCodes()}`}</footer>
       </div>
@@ -7337,21 +7363,26 @@ function saveDocumentTemplates(form) {
   showToast('Templates updated. Wait for Google Drive to finish saving.');
 }
 
-function saveAuthorizedSignature(image) {
+function saveAuthorizedSignature(image, signatureId = '1') {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
     showToast(storageCopy('Connect to Google Drive as an Admin before changing the signature image.', 'Connect as an Admin before changing the signature image.', 'The signature is unavailable while the demo cannot save changes.'), true);
     return false;
   }
-  const previous = state.settings.authorizedSignatureImage;
+  const signature = SIGNATURE_IMAGES.find((entry) => entry.id === signatureId);
+  if (!signature) {
+    showToast('The selected signature image is unavailable.', true);
+    return false;
+  }
+  const previous = state.settings[signature.imageField];
   const previousUpdatedAt = state.settings.updatedAt;
-  const previousSignatureUpdatedAt = state.settings.authorizedSignatureUpdatedAt;
-  state.settings.authorizedSignatureImage = image;
+  const previousSignatureUpdatedAt = state.settings[signature.updatedField];
+  state.settings[signature.imageField] = image;
   state.settings.updatedAt = new Date().toISOString();
-  state.settings.authorizedSignatureUpdatedAt = state.settings.updatedAt;
+  state.settings[signature.updatedField] = new Date(Math.max(Date.now(), (Date.parse(previousSignatureUpdatedAt) || 0) + 1)).toISOString();
   if (!saveState()) {
-    state.settings.authorizedSignatureImage = previous;
+    state.settings[signature.imageField] = previous;
     state.settings.updatedAt = previousUpdatedAt;
-    state.settings.authorizedSignatureUpdatedAt = previousSignatureUpdatedAt;
+    state.settings[signature.updatedField] = previousSignatureUpdatedAt;
     return false;
   }
   showView('settings', { syncDrive: false });
@@ -7376,7 +7407,7 @@ async function readDocumentImage(file) {
   return data;
 }
 
-async function uploadAuthorizedSignature(file) {
+async function uploadAuthorizedSignature(file, signatureId = '1') {
   if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine) {
     showToast(storageCopy('Connect to Google Drive as an Admin before changing the signature image.', 'Connect as an Admin before changing the signature image.', 'The signature is unavailable while the demo cannot save changes.'), true);
     return;
@@ -7385,14 +7416,21 @@ async function uploadAuthorizedSignature(file) {
     showToast('Choose a PNG, JPEG or WebP image no larger than 512 KB.', true);
     return;
   }
+  const signature = SIGNATURE_IMAGES.find((entry) => entry.id === signatureId);
+  if (!signature) {
+    showToast('The selected signature image is unavailable.', true);
+    return;
+  }
   const workspace = state;
   const account = driveAccountEmail;
+  const previousRevision = state.settings[signature.updatedField];
   try {
     const data = await readDocumentImage(file);
-    if (state !== workspace || driveAccountEmail !== account || !driveHistoryReady || !navigator.onLine) {
-      throw new Error('The workspace changed while the image was loading. Reconnect and try again.');
+    if (state !== workspace || driveAccountEmail !== account || !driveHistoryReady || !navigator.onLine
+      || state.settings[signature.updatedField] !== previousRevision) {
+      throw new Error('The workspace or signature changed while the image was loading. Reconnect and try again.');
     }
-    saveAuthorizedSignature(data);
+    saveAuthorizedSignature(data, signatureId);
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'The image could not be loaded.';
     showToast(`Could not update the signature image. ${detail}`, true);
@@ -7535,10 +7573,14 @@ function renderSettings() {
             </div>
             <div class="signature-settings">
               <h3>Authorized signature and stamp</h3>
-              <p class="field-help">The image is added to exported quotations, invoices and payment statements. This is a visible image, not a certificate-based digital signature. ${storageCopy('Anyone with access to the shared Drive backup can copy it.', 'Anyone with access to the workspace data can copy it.', 'Anyone with access to this demo tab can copy it.')}</p>
-              ${settings.authorizedSignatureImage ? `<img class="signature-settings-preview" src="${escapeHtml(settings.authorizedSignatureImage)}" alt="Current authorized signature and stamp">` : '<p class="field-help">No signature image is configured; PDFs will not contain a signature image.</p>'}
-              <label class="field-group"><span class="field-label">Choose a combined signature and stamp image</span><input class="form-control" id="authorizedSignatureInput" type="file" accept="image/png,image/jpeg,image/webp" ${driveUnavailable ? 'disabled' : ''}><span class="field-help">PNG, JPEG or WebP up to 512 KB. ${storageCopy('Connect to Drive to change it.', 'Connect to the workspace to change it.', 'Changes stay in this demo tab.')}</span></label>
-              ${settings.authorizedSignatureImage ? `<button class="button button-secondary button-small" type="button" data-action="remove-authorized-signature" ${driveUnavailable ? 'disabled' : ''}>Remove signature image</button>` : ''}
+              <p class="field-help">Image 1 is used by default on quotations, invoices and payment statements. Choose image 2 when editing an invoice. These are visible images, not certificate-based digital signatures. ${storageCopy('Anyone with access to the shared Drive backup can copy them.', 'Anyone with access to the workspace data can copy them.', 'Anyone with access to this demo tab can copy them.')}</p>
+              ${SIGNATURE_IMAGES.map((signature) => `<div class="field-group">
+                <strong>Image ${signature.id}${signature.id === '1' ? ' (default)' : ''}</strong>
+                ${settings[signature.imageField] ? `<img class="signature-settings-preview" src="${escapeHtml(settings[signature.imageField])}" alt="Authorized signature and stamp image ${signature.id}">` : '<span class="field-help">No image uploaded.</span>'}
+                <label class="field-group"><span class="field-label">Choose combined signature and stamp image ${signature.id}</span><input class="form-control" data-signature-input="${signature.id}" type="file" accept="image/png,image/jpeg,image/webp" ${driveUnavailable ? 'disabled' : ''}></label>
+                ${settings[signature.imageField] ? `<button class="button button-secondary button-small" type="button" data-action="remove-authorized-signature" data-signature-id="${signature.id}" ${driveUnavailable ? 'disabled' : ''}>Remove image ${signature.id}</button>` : ''}
+              </div>`).join('')}
+              <p class="field-help">PNG, JPEG or WebP up to 512 KB each. ${storageCopy('Connect to Drive to change them.', 'Connect to the workspace to change them.', 'Changes stay in this demo tab.')}</p>
               <p class="field-help">Changes affect future exports, including older documents.</p>
             </div>
             <div class="signature-settings">
@@ -8375,6 +8417,7 @@ function readInvoiceDraftSnapshot() {
     discountPercent: String(values.get('discountPercent') ?? ''),
     discountAmount: String(values.get('discountAmount') ?? ''),
     taxRate: String(values.get('taxRate') ?? ''),
+    signatureImage: String(values.get('signatureImage') ?? snapshot.signatureImage ?? '1'),
     packageFinishes,
     terms: String(values.get('terms') || ''),
     items: readInvoiceDraftItems()
@@ -10678,7 +10721,8 @@ function handleAction(button) {
     return;
   }
   if (action === 'remove-authorized-signature') {
-    if (window.confirm('Remove the shared signature image from future PDF exports?')) saveAuthorizedSignature('');
+    const signature = SIGNATURE_IMAGES.find((entry) => entry.id === button.dataset.signatureId);
+    if (signature && window.confirm(`Remove signature image ${signature.id} from future PDF exports?`)) saveAuthorizedSignature('', signature.id);
     return;
   }
   if (action === 'remove-quotation-qr') {
@@ -10958,6 +11002,9 @@ function handleAction(button) {
   if (action === 'print-invoice' || action === 'export-invoice-pdf' || action === 'share-invoice-pdf') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
+    if (invoice.snapshot.signatureImage === '2' && !state.settings.authorizedSignatureImage2) {
+      return showToast('Signature image 2 is missing. Upload it in Settings or edit the invoice to select image 1 before exporting.', true);
+    }
     if (action === 'share-invoice-pdf') return prepareInvoiceShare(invoice, button);
     return action === 'print-invoice' ? printSalesInvoice(invoice) : exportSalesInvoicePdf(invoice);
   }
@@ -10970,6 +11017,9 @@ function handleAction(button) {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
     if (editingInvoiceId === invoice.id) return showToast('Save or cancel invoice changes before exporting the statement.', true);
+    if (invoice.snapshot.signatureImage === '2' && !state.settings.authorizedSignatureImage2) {
+      return showToast('Signature image 2 is missing. Upload it in Settings or edit the invoice to select image 1 before exporting.', true);
+    }
     return exportPaymentStatementPdf(renderInvoicePaymentStatement(invoice), 'Invoice payment statement', invoice.number, invoice.clientName);
   }
   if (action === 'new-project') {
@@ -11859,10 +11909,11 @@ document.addEventListener('change', (event) => {
     return;
   }
 
-  if (target instanceof HTMLInputElement && target.id === 'authorizedSignatureInput') {
+  if (target instanceof HTMLInputElement && target.dataset.signatureInput !== undefined) {
     const file = target.files?.[0];
+    const signatureId = target.dataset.signatureInput;
     target.value = '';
-    if (file) void uploadAuthorizedSignature(file);
+    if (file) void uploadAuthorizedSignature(file, signatureId);
     return;
   }
 

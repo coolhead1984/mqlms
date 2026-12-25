@@ -47,6 +47,7 @@ function appContext() {
     state = hydrateState(data);
     editingInvoiceId = 'invoice-1';
     let draft = JSON.parse(JSON.stringify(state.invoices[0].snapshot));
+    const realReadInvoiceDraftSnapshot = readInvoiceDraftSnapshot;
     readInvoiceDraftSnapshot = () => draft;
   `, context);
   return context;
@@ -79,6 +80,35 @@ test('invoice edits retain immutable versions without duplicating unchanged save
   assert.equal(parsed.due, 125);
   assert.match(parsed.statement, /Historical total/);
   assert.match(parsed.statement, /Current version 2/);
+});
+
+test('invoice signature selection is read from the form and preserved per version', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state.settings.authorizedSignatureImage = 'data:image/png;base64,b25l';
+    state.settings.authorizedSignatureImage2 = 'data:image/png;base64,dHdv';
+    globalThis.FormData = class {
+      has() { return false; }
+      get(key) { return key === 'signatureImage' ? '2' : ''; }
+    };
+    const fromForm = realReadInvoiceDraftSnapshot().signatureImage;
+    draft.signatureImage = fromForm;
+    saveInvoiceEdits();
+    const restored = hydrateState(JSON.parse(JSON.stringify(state))).invoices[0];
+    const first = renderQuotationPaper(restored.versions[0].snapshot, true, false);
+    const second = renderQuotationPaper(restored.snapshot, true, true, restored);
+    editingInvoiceId = 'invoice-1';
+    draft = JSON.parse(JSON.stringify(restored.snapshot));
+    draft.signatureImage = '1';
+    saveInvoiceEdits();
+    return JSON.stringify({fromForm, first, second, versions: state.invoices[0].versions.map((version) => version.snapshot.signatureImage || '1'),
+      current: state.invoices[0].snapshot.signatureImage || '1'});
+  })()`, context));
+  assert.equal(result.fromForm, '2');
+  assert.match(result.first, /data:image\/png;base64,b25l/);
+  assert.match(result.second, /data:image\/png;base64,dHdv/);
+  assert.deepEqual(result.versions, ['1', '2', '1']);
+  assert.equal(result.current, '1');
 });
 
 test('legacy invoices retain their current snapshot and survive hydration', () => {

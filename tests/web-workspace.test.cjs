@@ -152,6 +152,32 @@ test('legacy viewer projection and read-only behavior remain unchanged', async (
   await assert.rejects(db.query("select public.quote_studio_reset_demo(0, '{}'::jsonb)"), /permission denied/);
 });
 
+test('second signature is available to invoice readers and writable only through settings access', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const designer = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1)', [designer]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
+  await asUser(db, admin);
+  const settings = { authorizedSignatureImage2: 'data:image/png;base64,b25l', authorizedSignatureUpdatedAt2: '2026-01-01' };
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({ version: 1, quotes: [], invoices: [], settings })]);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view"}')`);
+  await asUser(db, designer);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, settings);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({ settings })]), /read-only/);
+  await asUser(db, viewer);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, settings);
+  await asUser(db, admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view","settings":"edit"}')`);
+  await asUser(db, designer);
+  const next = { authorizedSignatureImage2: 'data:image/png;base64,dHdv', authorizedSignatureUpdatedAt2: '2026-01-02' };
+  const access = require('../web/access.js');
+  const patch = access.writeData({ settings: next }, { invoices: 'view', settings: 'edit' });
+  assert.deepEqual(patch.settings, next);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify(patch)]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, next);
+});
+
 test('unsupported roles and conflicting real/demo memberships fail closed', async (t) => {
   const db = await database();
   t.after(() => db.close());

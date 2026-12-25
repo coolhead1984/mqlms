@@ -606,11 +606,71 @@ test('signature is not cached in local app settings', () => {
   assert.equal(vm.runInContext('state.settings.authorizedSignatureImage', context), 'data:image/png;base64,b2xk');
 });
 
+test('second signature is independently saved, validated, merged and excluded from local settings', async () => {
+  const context = appContext();
+  await vm.runInContext("uploadAuthorizedSignature({ type: 'image/png', size: 5 }, '2')", context);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const restored = hydrateState(JSON.parse(JSON.stringify(state)));
+    const remote = hydrateState(makeDefaultState());
+    const merged = mergeDriveData(restored, remote);
+    let stored = {};
+    localStorage.setItem = (key, value) => { stored[key] = value; };
+    realSaveState({ syncDrive: false });
+    const local = JSON.parse(stored[STORAGE_KEY]);
+    saveState = () => false;
+    const saved = saveAuthorizedSignature('', '2');
+    return JSON.stringify({restored: restored.settings, merged: merged.settings, local: local.settings,
+      saved, current: state.settings.authorizedSignatureImage2});
+  })()`, context));
+  assert.equal(result.restored.authorizedSignatureImage, '');
+  assert.equal(result.restored.authorizedSignatureImage2, 'data:image/png;base64,aGVsbG8=');
+  assert.equal(result.merged.authorizedSignatureImage2, result.restored.authorizedSignatureImage2);
+  assert.equal(result.local.authorizedSignatureImage2, '');
+  assert.equal(result.local.authorizedSignatureUpdatedAt2, '');
+  assert.equal(result.saved, false);
+  assert.equal(result.current, result.restored.authorizedSignatureImage2);
+  assert.throws(() => vm.runInContext("hydrateState({ ...makeDefaultState(), settings: { ...makeDefaultState().settings, authorizedSignatureImage2: 'javascript:alert(1)' } })", context), /signature image is invalid/);
+});
+
+test('a remote change to signature image 2 blocks a stale save', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    driveAccessToken = 'token';
+    driveAccessTokenExpiresAt = Date.now() + 60000;
+    const remoteSecondSignature = hydrateState(JSON.parse(JSON.stringify(state)));
+    remoteSecondSignature.settings.authorizedSignatureImage2 = 'data:image/png;base64,bmV3';
+    remoteSecondSignature.settings.authorizedSignatureUpdatedAt2 = '2026-01-02';
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'backup' });
+    loadDriveBackup = async () => remoteSecondSignature;
+    let uploadedSecondSignature = false;
+    uploadDriveFile = async () => { uploadedSecondSignature = true; };
+  `, context);
+  await assert.rejects(vm.runInContext('persistDriveHistory()', context), /signature changed on another computer/);
+  assert.equal(vm.runInContext('uploadedSecondSignature', context), false);
+});
+
+test('a slower second signature upload cannot overwrite a newer image', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    let finishSignatureRead;
+    readDocumentImage = () => new Promise((resolve) => { finishSignatureRead = resolve; });
+    const pendingSignature = uploadAuthorizedSignature({ type: 'image/png', size: 5 }, '2');
+    saveAuthorizedSignature('data:image/png;base64,bmV3', '2');
+    finishSignatureRead('data:image/png;base64,b2xk');
+  `, context);
+  await vm.runInContext('pendingSignature', context);
+  assert.equal(vm.runInContext('state.settings.authorizedSignatureImage2', context), 'data:image/png;base64,bmV3');
+  assert.match(vm.runInContext('message', context), /signature changed while the image was loading/);
+});
+
 test('switching Google accounts does not copy the old workspace signature', async () => {
   const context = appContext();
   vm.runInContext(`
     state.settings.authorizedSignatureImage = 'data:image/png;base64,b2xk';
     state.settings.authorizedSignatureUpdatedAt = '2026-01-01';
+    state.settings.authorizedSignatureImage2 = 'data:image/png;base64,b2xk';
+    state.settings.authorizedSignatureUpdatedAt2 = '2026-01-01';
     state.settings.instagramQrImage = 'data:image/png;base64,b2xk';
     state.settings.instagramQrUpdatedAt = '2026-01-01';
     const remote = hydrateState(makeDefaultState());
@@ -626,6 +686,8 @@ test('switching Google accounts does not copy the old workspace signature', asyn
   await vm.runInContext('syncDrive(true)', context);
   assert.equal(vm.runInContext('uploaded.settings.authorizedSignatureImage', context), '');
   assert.equal(vm.runInContext('state.settings.authorizedSignatureImage', context), '');
+  assert.equal(vm.runInContext('uploaded.settings.authorizedSignatureImage2', context), '');
+  assert.equal(vm.runInContext('state.settings.authorizedSignatureImage2', context), '');
   assert.equal(vm.runInContext('uploaded.settings.instagramQrImage', context), '');
   assert.equal(vm.runInContext('state.settings.instagramQrImage', context), '');
 });
@@ -807,6 +869,53 @@ test('signature appears on supported exported documents', () => {
     ]);
   })()`, context));
   for (const html of result) assert.match(html, /alt="Authorized signature and stamp"/);
+});
+
+test('invoice uses its selected signature while other documents retain the default', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.settings.authorizedSignatureImage = 'data:image/png;base64,b25l';
+    state.settings.authorizedSignatureImage2 = 'data:image/png;base64,dHdv';
+    const invoice = state.invoices[0];
+    invoice.snapshot.signatureImage = '2';
+    const current = renderQuotationPaper(invoice.snapshot, true, true, invoice);
+    const statement = renderInvoicePaymentStatement(invoice);
+    const quote = renderQuotationPaper(state.quotes[0]);
+    const project = renderProjectInvoice(state.projects[0]);
+    editingInvoiceId = invoice.id;
+    invoiceDraftSnapshot = invoice.snapshot;
+    invoiceDraftItems = invoice.snapshot.items;
+    const editor = renderInvoiceEditor(invoice);
+    return JSON.stringify({current, statement, quote, project, editor, settings: renderSettings()});
+  })()`, context));
+  for (const html of [result.current, result.statement]) assert.match(html, /data:image\/png;base64,dHdv/);
+  for (const html of [result.quote, result.project]) assert.match(html, /data:image\/png;base64,b25l/);
+  assert.match(result.editor, /<option value="2" selected\s*>Image 2/);
+  assert.match(result.settings, /data-signature-input="1"/);
+  assert.match(result.settings, /data-signature-input="2"/);
+});
+
+test('missing selected second signature blocks invoice and statement exports', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    const invoice = state.invoices[0];
+    invoice.snapshot.signatureImage = '2';
+    let exports = 0;
+    printSalesInvoice = () => { exports++; };
+    exportSalesInvoicePdf = () => { exports++; };
+    prepareInvoiceShare = () => { exports++; };
+    exportPaymentStatementPdf = () => { exports++; };
+    const warning = renderInvoiceDetail(invoice);
+    for (const action of ['print-invoice', 'export-invoice-pdf', 'share-invoice-pdf', 'export-invoice-statement']) {
+      handleAction({dataset:{action, invoiceId:invoice.id}});
+      if (!message.includes('image 2 is missing')) throw new Error('Missing signature warning was not shown');
+    }
+    return JSON.stringify({warning, exports});
+  })()`, context));
+  assert.match(result.warning, /Signature image 2 is no longer uploaded/);
+  assert.equal(result.exports, 0);
 });
 
 test('current formatted settings appear on quotations and invoices without changing historical terms', () => {

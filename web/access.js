@@ -24,7 +24,7 @@ const QuoteStudioAccess = (() => {
     catalog: ['deletedCatalogItemIds']
   };
   const settingFields = ['companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency', 'defaultValidity',
-    'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'instagramQrImage', 'instagramQrUpdatedAt',
+    'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2', 'instagramQrImage', 'instagramQrUpdatedAt',
     'googleMapsQrImage', 'googleMapsQrUpdatedAt', 'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt',
     'terms', 'termsHtml', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',
     'expenseCategories', 'packages', 'items'];

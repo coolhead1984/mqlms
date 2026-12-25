@@ -189,7 +189,7 @@ as $$ select
         access ? 'settings' or key = any(array['companyName','currency'])
         or (access ?| array['quotes','invoices'] and key = any(array[
           'companyEmail','companyPhone','companyAddress','defaultValidity','defaultTax','authorizedSignatureImage',
-          'authorizedSignatureUpdatedAt','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
+          'authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
           'quotationTemplate','invoiceTemplate','watermarks','terms','termsHtml','packages','items']))
         or (access ? 'catalog' and key = any(array['packages','items']))
         or (access ? 'projects' and key = 'projectMilestones')
@@ -244,7 +244,7 @@ begin
              from jsonb_each(coalesce(workspace.data -> 'settings', '{}'::jsonb)) as setting
              where setting.key = any (array[
                'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency',
-               'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt',
+               'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2',
                'instagramQrImage', 'instagramQrUpdatedAt', 'googleMapsQrImage', 'googleMapsQrUpdatedAt',
                'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml',
                'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'packages', 'items'
@@ -280,7 +280,7 @@ begin
   if patch ? 'settings' then
     settings_keys := case when access ->> 'settings' = 'edit' then array[
       'companyName','companyEmail','companyPhone','companyAddress','currency','defaultValidity','defaultTax',
-      'authorizedSignatureImage','authorizedSignatureUpdatedAt','instagramQrImage','instagramQrUpdatedAt',
+      'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
       'expenseCategories','packages','items'] else array['items'] end;
