@@ -1,0 +1,22 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f7f5f1; color: #332c23; font: 16px/1.5 Arial, sans-serif; }
+.portal { max-width: 720px; margin: 0 auto; padding: 28px 18px 48px; }
+header, section { margin-bottom: 16px; padding: 22px; background: #fff; border: 1px solid #ece6da; border-radius: 12px; }
+header img { display: block; width: min(230px, 75%); height: auto; margin-bottom: 20px; }
+.eyebrow { color: #8e6229; font-size: .75rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+h1 { margin: 0; font-size: 1.7rem; }
+h2 { margin: 0 0 10px; font-size: 1.1rem; }
+p { overflow-wrap: anywhere; }
+section p { white-space: pre-wrap; }
+#reminder { border-left: 4px solid #fba827; }
+#reminderAmount { color: #76501d; }
+.note { color: #665c50; font-size: .875rem; }
+.portal-photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
+.portal-photos figure { margin: 0; min-width: 0; }
+.portal-photos img { display: block; width: 100%; min-height: 120px; max-height: 360px; object-fit: contain; background: #f7f5f1; border-radius: 8px; }
+.portal-photos figcaption { overflow-wrap: anywhere; font-size: .875rem; margin-top: 6px; }
+.portal-documents article { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid #ece6da; }
+.portal-documents strong { overflow-wrap: anywhere; }
+.portal button { border: 1px solid #c98627; border-radius: 7px; background: #fff9ee; color: #63420e; padding: 9px 13px; font: inherit; cursor: pointer; }
+.portal button:disabled { opacity: .6; cursor: wait; }
+[hidden] { display: none !important; }

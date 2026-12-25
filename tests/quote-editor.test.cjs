@@ -850,6 +850,29 @@ test('invoice conversion uses quotation customer and contact details without pro
   });
 });
 
+test('cloud invoice conversion preserves its project link and rolls back a failed local save', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    window.quoteStudioInvoiceProjectEnabled = () => true;
+    const originalSaveState = saveState;
+    saveState = () => false;
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.equal(vm.runInContext('state.projects.length', context), 0);
+  vm.runInContext('saveState = originalSaveState; createInvoiceFromQuote(source.id);', context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 1);
+  assert.equal(vm.runInContext('state.projects.length', context), 1);
+  assert.equal(vm.runInContext('state.projects[0].id === state.invoices[0].portalProjectId', context), true);
+  assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].portalProjectId === state.projects[0].id', context), true);
+});
+
 test('invoice team settings validate contacts and reject concurrent divergent updates', () => {
   const context = appContext();
   vm.runInContext(`

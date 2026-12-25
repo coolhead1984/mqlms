@@ -35,11 +35,30 @@ export const defaultLayout = {
 };
 const sectionKey = /^[a-z][a-z0-9]{0,15}$/;
 
-class RequestError extends Error {
+export class RequestError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
   }
+}
+
+export async function requestDriveGrant({ fetchRequest, oauthClientId, oauthClientSecret, grant }) {
+  if (!oauthClientId || !oauthClientSecret) {
+    throw new RequestError(503, 'Personal Google Drive OAuth credentials are missing on the server.');
+  }
+  const response = await fetchRequest('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    body: new URLSearchParams({ client_id: oauthClientId, client_secret: oauthClientSecret, ...grant }),
+    redirect: 'error', signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) {
+    throw new RequestError(503, 'Personal Google Drive authorization failed. Ask an Admin to reconnect the original Google account in Settings.');
+  }
+  const credentials = await response.json();
+  if (typeof credentials.access_token !== 'string' || !credentials.access_token) {
+    throw new RequestError(502, 'Google did not return a Drive access token.');
+  }
+  return credentials;
 }
 
 function checkedId(value) {
@@ -179,21 +198,11 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
       let token;
       let newRefreshToken;
       if (personal || connectingPersonal) {
-        if (!oauthReady) throw new RequestError(503, 'Personal Google Drive OAuth credentials are missing on the server.');
         const grant = connectingPersonal
           ? { grant_type: 'authorization_code', code: body.code, redirect_uri: body.redirectUri }
           : { grant_type: 'refresh_token', refresh_token: refreshToken };
-        const response = await fetchRequest('https://oauth2.googleapis.com/token', {
-          method: 'POST',
-          body: new URLSearchParams({ client_id: oauthClientId, client_secret: oauthClientSecret, ...grant }),
-          redirect: 'error', signal: AbortSignal.timeout(15000)
-        });
-        if (!response.ok) {
-          throw new RequestError(503, 'Personal Google Drive authorization failed. Ask an Admin to reconnect the original Google account in Settings.');
-        }
-        const credentials = await response.json();
+        const credentials = await requestDriveGrant({ fetchRequest, oauthClientId, oauthClientSecret, grant });
         token = credentials.access_token;
-        if (typeof token !== 'string' || !token) throw new RequestError(502, 'Google did not return a Drive access token.');
         if (connectingPersonal) {
           if (!String(credentials.scope || '').split(' ').includes(driveFileScope)) {
             throw new RequestError(403, 'Allow the requested Project Files access in the Google consent screen.');

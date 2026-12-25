@@ -45,6 +45,15 @@ cross join (values
   ('auditor','Auditor','{}'),
   ('viewer','Viewer','{"dashboard":"view","quotes":"view","invoices":"view","customers":"view","leads":"view","projects":"view","catalog":"view","reports":"view"}')
 ) defaults(id,name,modules) on conflict do nothing;
+do $$
+begin
+  if exists (select 1 from public.quote_studio_roles
+    where workspace = 'real' and id = 'site_engineer' and modules <> '{}'::jsonb) then
+    raise exception 'The existing site_engineer role has workspace module access. Move its users to another role or clear that access before upgrading.';
+  end if;
+end; $$;
+insert into public.quote_studio_roles(workspace,id,name,modules)
+values ('real','site_engineer','Site Engineer','{}') on conflict do nothing;
 revoke all on public.quote_studio_roles, public.quote_studio_users from public, anon, authenticated;
 alter table public.quote_studio_roles enable row level security;
 alter table public.quote_studio_users enable row level security;
@@ -212,7 +221,8 @@ grant execute on function public.quote_studio_project_files_identity() to authen
 
 create or replace function public.quote_studio_role_modules()
 returns jsonb language sql volatile security definer set search_path = ''
-as $$ select case when i.role = 'sales' then jsonb_strip_nulls(jsonb_build_object('leads',r.modules->'leads')) else r.modules end
+as $$ select case when i.role = 'sales' then jsonb_strip_nulls(jsonb_build_object('leads',r.modules->'leads'))
+    when i.workspace = 'real' and i.role = 'site_engineer' then '{}'::jsonb else r.modules end
   from public.quote_studio_identity() i
   join public.quote_studio_roles r on r.workspace = i.workspace and r.id = i.role; $$;
 revoke all on function public.quote_studio_role_modules() from public, anon;
@@ -501,7 +511,7 @@ revoke all on function public.quote_studio_append_sales_leads(jsonb,jsonb) from 
 create or replace function public.quote_studio_save_workspace_internal(expected_revision bigint, workspace_data jsonb, allow_demo_reset boolean)
 returns bigint language plpgsql security definer set search_path = ''
 as $$
-declare saved_revision bigint; ctx text; old_data jsonb; scoped_data jsonb;
+declare saved_revision bigint; ctx text; old_data jsonb; scoped_data jsonb; provision_invoices boolean := false;
 begin
   ctx := public.quote_studio_context();
   perform pg_catalog.pg_advisory_xact_lock(190014, case when ctx = 'demo' then 2 else 1 end);
@@ -534,6 +544,14 @@ begin
     end if;
   end if;
   if ctx = 'real' then
+    if expected_revision > 0 then
+      select w.data into old_data from public.quote_studio_workspace w where w.id;
+      provision_invoices := old_data is not null
+        and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '');
+      if provision_invoices then
+        workspace_data := public.quote_studio_prepare_invoice_projects(old_data, workspace_data);
+      end if;
+    end if;
     if expected_revision = 0 then
       insert into public.quote_studio_workspace (id, revision, data) values (true, 1, workspace_data)
       on conflict (id) do nothing returning revision into saved_revision;
@@ -559,6 +577,9 @@ begin
   end if;
   if saved_revision is null then
     raise exception 'Workspace changed; reload before saving' using errcode = '40001';
+  end if;
+  if provision_invoices then
+    perform public.quote_studio_register_invoice_projects(old_data, workspace_data);
   end if;
   return saved_revision;
 end;
@@ -602,6 +623,9 @@ begin
   if not public.quote_studio_is_admin() then raise exception 'Admin access required' using errcode='42501'; end if;
   if role_id='admin' then raise exception 'Admin always retains full access' using errcode='42501'; end if;
   if role_id='viewer' then raise exception 'Legacy Viewer is read-only; create a custom role instead' using errcode='42501'; end if;
+  if public.quote_studio_context() = 'real' and role_id='site_engineer' and role_modules <> '{}'::jsonb then
+    raise exception 'Site Engineer access is limited to assigned projects' using errcode='42501';
+  end if;
   if role_id is null or role_id !~ '^[a-z][a-z0-9_-]{0,39}$' or role_name is null or length(btrim(role_name)) not between 1 and 80
     or role_modules is null or jsonb_typeof(role_modules)<>'object' then
     raise exception 'Invalid role configuration' using errcode='22023';
@@ -677,4 +701,593 @@ revoke all on function public.quote_studio_configure_user(uuid,uuid,text,text,bo
 revoke all on function public.quote_studio_validate_user(uuid,uuid,text,text,boolean) from public,anon,authenticated;
 grant execute on function public.quote_studio_configure_user(uuid,uuid,text,text,boolean),
   public.quote_studio_validate_user(uuid,uuid,text,text,boolean) to service_role;
+
+-- Customer links and assignments are kept outside the shared workspace projection.
+create table if not exists public.quote_studio_portal_projects (
+  project_id text primary key check (char_length(project_id) between 1 and 200),
+  revision bigint not null check (revision > 0),
+  customer_token text unique check (customer_token is null or customer_token ~ '^[0-9a-f]{64}$'),
+  public_update text not null default '' check (char_length(public_update) <= 2000),
+  reminder_amount numeric(14,2) not null default 0 check (reminder_amount >= 0),
+  reminder_message text not null default '' check (char_length(reminder_message) <= 1000)
+);
+alter table public.quote_studio_portal_projects add column if not exists storage_id uuid not null default gen_random_uuid();
+alter table public.quote_studio_portal_projects add column if not exists drive_folder_id text;
+alter table public.quote_studio_portal_projects add column if not exists drive_root_id text;
+create unique index if not exists quote_studio_portal_projects_storage_id
+  on public.quote_studio_portal_projects(storage_id);
+create table if not exists public.quote_studio_portal_assignments (
+  project_id text not null references public.quote_studio_portal_projects(project_id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  primary key (project_id, user_id)
+);
+create table if not exists public.quote_studio_portal_updates (
+  id uuid primary key default gen_random_uuid(),
+  project_id text not null references public.quote_studio_portal_projects(project_id) on delete cascade,
+  author_id uuid references auth.users(id) on delete set null,
+  message text not null check (char_length(btrim(message)) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+create index if not exists quote_studio_portal_updates_project_date
+  on public.quote_studio_portal_updates(project_id, created_at desc, id);
+create table if not exists public.quote_studio_portal_files (
+  id uuid primary key,
+  project_id text not null references public.quote_studio_portal_projects(project_id) on delete cascade,
+  drive_id text not null unique check (drive_id ~ '^[A-Za-z0-9_-]{1,200}$'),
+  author_id uuid references auth.users(id) on delete set null,
+  kind text not null check (kind in ('photo', 'document')),
+  name text not null check (char_length(btrim(name)) between 1 and 200 and name !~ '[[:cntrl:]]'),
+  mime_type text not null check (mime_type in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'application/octet-stream')),
+  size bigint not null check (size between 1 and 20000000),
+  sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
+  category_id uuid references public.quote_studio_site_photo_categories(id),
+  ready boolean not null default false,
+  customer_shared boolean not null default false,
+  created_at timestamptz not null default now(),
+  check ((kind = 'photo' and category_id is not null and mime_type in ('image/jpeg', 'image/png', 'image/webp'))
+    or (kind = 'document' and category_id is null))
+);
+create index if not exists quote_studio_portal_files_project_date
+  on public.quote_studio_portal_files(project_id, created_at desc, id);
+alter table public.quote_studio_portal_projects enable row level security;
+alter table public.quote_studio_portal_assignments enable row level security;
+alter table public.quote_studio_portal_updates enable row level security;
+alter table public.quote_studio_portal_files enable row level security;
+revoke all on public.quote_studio_portal_projects, public.quote_studio_portal_assignments,
+  public.quote_studio_portal_updates, public.quote_studio_portal_files from public, anon, authenticated;
+grant select on public.quote_studio_portal_projects, public.quote_studio_portal_assignments to service_role;
+
+create or replace function public.quote_studio_portal_cleanup()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    delete from public.quote_studio_portal_projects;
+    return old;
+  end if;
+  if coalesce(old.data->>'workspaceResetId', '') is distinct from coalesce(new.data->>'workspaceResetId', '') then
+    delete from public.quote_studio_portal_projects;
+  else
+    delete from public.quote_studio_portal_projects p
+    where not exists (
+      select 1 from jsonb_array_elements(case when jsonb_typeof(new.data->'projects') = 'array'
+        then new.data->'projects' else '[]'::jsonb end) entry
+      where entry->>'id' = p.project_id
+    );
+  end if;
+  return new;
+end; $$;
+revoke all on function public.quote_studio_portal_cleanup() from public, anon, authenticated;
+drop trigger if exists quote_studio_portal_cleanup on public.quote_studio_workspace;
+create trigger quote_studio_portal_cleanup after update of data or delete on public.quote_studio_workspace
+for each row execute function public.quote_studio_portal_cleanup();
+
+create or replace function public.quote_studio_prepare_invoice_projects(previous jsonb, incoming jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare old_invoices jsonb := case when jsonb_typeof(previous->'invoices') = 'array' then previous->'invoices' else '[]'::jsonb end;
+  new_invoices jsonb := case when jsonb_typeof(incoming->'invoices') = 'array' then incoming->'invoices' else '[]'::jsonb end;
+  old_projects jsonb := case when jsonb_typeof(previous->'projects') = 'array' then previous->'projects' else '[]'::jsonb end;
+  new_projects jsonb := case when jsonb_typeof(incoming->'projects') = 'array' then incoming->'projects' else '[]'::jsonb end;
+  deleted_projects jsonb := case when jsonb_typeof(incoming->'deletedProjectIds') = 'array' then incoming->'deletedProjectIds' else '[]'::jsonb end;
+  invoice jsonb; project_id text; invoice_id text; project jsonb; linked_count bigint; id_count bigint;
+  snapshot jsonb; client_name text; project_name text; created_at text; changed boolean := false;
+begin
+  if exists (select 1 from jsonb_array_elements(old_invoices) old_invoice
+    join jsonb_array_elements(new_invoices) new_invoice on old_invoice->>'id' = new_invoice->>'id'
+    where old_invoice->>'portalProjectId' is distinct from new_invoice->>'portalProjectId') then
+    raise exception 'An invoice project link cannot be changed. Update all installations before saving.' using errcode = '22023';
+  end if;
+  for invoice in select item.value from jsonb_array_elements(new_invoices) as item(value)
+    where item.value ? 'portalProjectId' and not exists (
+      select 1 from jsonb_array_elements(old_invoices) as old_invoice(value)
+      where old_invoice.value->>'id' = item.value->>'id')
+  loop
+    project_id := invoice->>'portalProjectId';
+    invoice_id := invoice->>'id';
+    snapshot := invoice->'snapshot';
+    client_name := btrim(snapshot->>'clientName');
+    project_name := btrim(snapshot->>'projectName');
+    created_at := invoice->>'createdAt';
+    if invoice_id is null or invoice_id = '' or project_id is null or project_id !~ '^project-[a-z0-9-]{1,190}$'
+      or jsonb_typeof(snapshot) is distinct from 'object' or client_name is null or client_name = ''
+      or coalesce(snapshot->>'clientPhone', '') !~ '^[0-9]{10}$'
+      or created_at is null or created_at = ''
+      or (select count(*) from jsonb_array_elements(new_invoices) item where item->>'id' = invoice_id) <> 1
+      or coalesce(invoice->>'quoteId', '') = ''
+      or (select count(*) from jsonb_array_elements(new_invoices) item where item->>'quoteId' = invoice->>'quoteId') <> 1
+      or exists (select 1 from jsonb_array_elements_text(deleted_projects) id where id = project_id)
+      or exists (select 1 from jsonb_array_elements(old_projects) item
+        where item->>'id' = project_id or item->>'sourceInvoiceId' = invoice_id) then
+      raise exception 'The new invoice project could not be created safely.' using errcode = '22023';
+    end if;
+    select count(*) into linked_count from jsonb_array_elements(new_projects) item where item->>'sourceInvoiceId' = invoice_id;
+    select count(*) into id_count from jsonb_array_elements(new_projects) item where item->>'id' = project_id;
+    if linked_count > 1 or id_count > 1 or linked_count <> id_count or
+      (linked_count = 1 and not exists (select 1 from jsonb_array_elements(new_projects) item
+        where item->>'id' = project_id and item->>'sourceInvoiceId' = invoice_id)) then
+      raise exception 'The invoice or project is already linked elsewhere.' using errcode = '22023';
+    end if;
+    if linked_count = 0 then
+      project := jsonb_build_object('id', project_id, 'sourceLeadId', '', 'sourceInvoiceId', invoice_id,
+        'name', case when coalesce(project_name, '') = '' then 'Invoice ' || coalesce(invoice->>'number', '') else project_name end,
+        'clientName', client_name, 'phone', snapshot->>'clientPhone',
+        'email', coalesce(snapshot->>'clientEmail', ''), 'address', coalesce(snapshot->>'clientAddress', ''),
+        'googleLocation', '', 'salesperson', '', 'status', 'planning', 'startDate', '', 'targetDate', '',
+        'budget', 0, 'progress', jsonb_build_object('history', '[]'::jsonb, 'deletedIds', '[]'::jsonb),
+        'amountPaid', 0, 'payments', '[]'::jsonb, 'notes', '', 'tasks', '[]'::jsonb,
+        'createdAt', created_at, 'updatedAt', created_at);
+      new_projects := new_projects || jsonb_build_array(project);
+      changed := true;
+    end if;
+  end loop;
+  return case when changed then jsonb_set(incoming, '{projects}', new_projects, true) else incoming end;
+end; $$;
+
+create or replace function public.quote_studio_register_invoice_projects(previous jsonb, saved jsonb)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+declare old_invoices jsonb := case when jsonb_typeof(previous->'invoices') = 'array' then previous->'invoices' else '[]'::jsonb end;
+  new_invoices jsonb := case when jsonb_typeof(saved->'invoices') = 'array' then saved->'invoices' else '[]'::jsonb end;
+  invoice jsonb; project_id text;
+begin
+  for invoice in select item.value from jsonb_array_elements(new_invoices) as item(value)
+    where item.value ? 'portalProjectId' and not exists (
+      select 1 from jsonb_array_elements(old_invoices) as old_invoice(value)
+      where old_invoice.value->>'id' = item.value->>'id')
+  loop
+    project_id := invoice->>'portalProjectId';
+    insert into public.quote_studio_portal_projects(project_id, revision, customer_token)
+      values (project_id, 1, replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', ''));
+    if public.quote_studio_current_role() = 'designer' then
+      insert into public.quote_studio_portal_assignments(project_id, user_id) values (project_id, auth.uid());
+    end if;
+  end loop;
+end; $$;
+revoke all on function public.quote_studio_prepare_invoice_projects(jsonb,jsonb),
+  public.quote_studio_register_invoice_projects(jsonb,jsonb) from public, anon, authenticated;
+
+create or replace function public.quote_studio_portal_people()
+returns table(user_id uuid, username text, role text)
+language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if public.quote_studio_context() is distinct from 'real' or not public.quote_studio_is_admin() then
+    raise exception 'Real-workspace Admin access required.' using errcode = '42501';
+  end if;
+  return query select m.user_id, coalesce(u.username, m.user_id::text), m.role
+    from public.quote_studio_members m left join public.quote_studio_users u on u.user_id = m.user_id
+    where m.role in ('designer', 'site_engineer')
+      and exists (select 1 from public.quote_studio_identity_for_user(m.user_id) i
+        where i.workspace = 'real' and i.role = m.role)
+    order by m.role, coalesce(u.username, m.user_id::text);
+end; $$;
+
+create or replace function public.quote_studio_portal_projects_list()
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare ctx text := public.quote_studio_context(); actor_role text := public.quote_studio_current_role();
+  contents jsonb; result jsonb;
+begin
+  if ctx is distinct from 'real' or actor_role not in ('admin', 'designer', 'site_engineer') or actor_role is null then
+    raise exception 'Project portal access denied.' using errcode = '42501';
+  end if;
+  select w.data into contents from public.quote_studio_workspace w where w.id;
+  if contents is null then raise exception 'The workspace is unavailable.' using errcode = '55000'; end if;
+  select coalesce(jsonb_agg(case when actor_role = 'admin' then
+    jsonb_build_object('id', entry->>'id', 'name', entry->>'name', 'clientName', entry->>'clientName',
+      'revision', coalesce(p.revision, 0), 'token', p.customer_token,
+      'update', coalesce(p.public_update, ''), 'reminderAmount', coalesce(p.reminder_amount, 0),
+      'reminderMessage', coalesce(p.reminder_message, ''),
+      'assignees', coalesce((select jsonb_agg(a.user_id order by a.user_id)
+        from public.quote_studio_portal_assignments a where a.project_id = p.project_id), '[]'::jsonb))
+    else jsonb_build_object('id', entry->>'id', 'name', entry->>'name') end
+    order by lower(entry->>'name'), entry->>'id'), '[]'::jsonb) into result
+  from jsonb_array_elements(case when jsonb_typeof(contents->'projects') = 'array'
+    then contents->'projects' else '[]'::jsonb end) entry
+  left join public.quote_studio_portal_projects p on p.project_id = entry->>'id'
+  where actor_role = 'admin' or exists (select 1 from public.quote_studio_portal_assignments a
+    where a.project_id = p.project_id and a.user_id = auth.uid());
+  return result;
+end; $$;
+
+create or replace function public.quote_studio_portal_save(
+  p_project_id text, p_revision bigint, p_assignees uuid[], p_enabled boolean,
+  p_update text, p_reminder_amount numeric, p_reminder_message text
+) returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare contents jsonb; saved public.quote_studio_portal_projects%rowtype; total_projects bigint;
+begin
+  if public.quote_studio_context() is distinct from 'real' or not public.quote_studio_is_admin() then
+    raise exception 'Real-workspace Admin access required.' using errcode = '42501';
+  end if;
+  if p_project_id is null or char_length(p_project_id) not between 1 and 200
+    or p_revision is null or p_revision < 0 or p_assignees is null or cardinality(p_assignees) > 100
+    or p_enabled is null or p_update is null or char_length(p_update) > 2000
+    or p_reminder_message is null or char_length(p_reminder_message) > 1000
+    or p_reminder_amount is null or p_reminder_amount < 0 or p_reminder_amount > 999999999999.99
+    or p_reminder_amount <> round(p_reminder_amount, 2)
+    or (p_reminder_amount > 0 and btrim(p_reminder_message) = '')
+    or exists (select 1 from unnest(p_assignees) id where id is null)
+    or cardinality(p_assignees) <> (select count(distinct id) from unnest(p_assignees) id) then
+    raise exception 'Invalid project portal settings.' using errcode = '22023';
+  end if;
+  if exists (select 1 from unnest(p_assignees) id where not exists (
+    select 1 from public.quote_studio_identity_for_user(id) i
+    where i.workspace = 'real' and i.role in ('designer', 'site_engineer'))) then
+    raise exception 'Assign only active real-workspace Designers or Site Engineers.' using errcode = '22023';
+  end if;
+  select w.data into contents from public.quote_studio_workspace w where w.id for share;
+  select count(*) into total_projects from jsonb_array_elements(case when jsonb_typeof(contents->'projects') = 'array'
+    then contents->'projects' else '[]'::jsonb end) entry where entry->>'id' = p_project_id;
+  if total_projects <> 1 then raise exception 'The project is unavailable or duplicated.' using errcode = '22023'; end if;
+  if p_revision = 0 then
+    insert into public.quote_studio_portal_projects(project_id, revision, customer_token, public_update, reminder_amount, reminder_message)
+    values (p_project_id, 1, case when p_enabled then replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '') end,
+      btrim(p_update), p_reminder_amount, btrim(p_reminder_message))
+    on conflict do nothing returning * into saved;
+  else
+    update public.quote_studio_portal_projects
+      set revision = revision + 1,
+        customer_token = case when not p_enabled then null
+          else coalesce(customer_token, replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')) end,
+        public_update = btrim(p_update), reminder_amount = p_reminder_amount, reminder_message = btrim(p_reminder_message)
+      where project_id = p_project_id and revision = p_revision returning * into saved;
+  end if;
+  if saved.project_id is null then raise exception 'Project portal settings changed. Reload before saving.' using errcode = '40001'; end if;
+  delete from public.quote_studio_portal_assignments a where a.project_id = p_project_id;
+  insert into public.quote_studio_portal_assignments(project_id, user_id)
+    select p_project_id, id from unnest(p_assignees) id;
+  return jsonb_build_object('revision', saved.revision, 'token', saved.customer_token);
+end; $$;
+
+create or replace function public.quote_studio_portal_actor_can_access(p_project_id text, p_actor uuid)
+returns boolean language sql volatile security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.quote_studio_identity_for_user(p_actor) i
+    join public.quote_studio_portal_projects p on p.project_id = p_project_id
+    where i.workspace = 'real' and (i.role = 'admin' or
+      (i.role in ('designer', 'site_engineer') and exists (
+        select 1 from public.quote_studio_portal_assignments a
+        where a.project_id = p.project_id and a.user_id = p_actor)))
+  );
+$$;
+revoke all on function public.quote_studio_portal_actor_can_access(text,uuid) from public, anon, authenticated;
+create or replace function public.quote_studio_portal_can_access(p_project_id text)
+returns boolean language sql volatile security definer set search_path = '' as $$
+  select public.quote_studio_portal_actor_can_access(p_project_id, auth.uid());
+$$;
+revoke all on function public.quote_studio_portal_can_access(text) from public, anon, authenticated;
+
+create or replace function public.quote_studio_invoice_portal_link(p_invoice_id text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare contents jsonb; invoice jsonb; project jsonb; linked_id text; token text; actor_role text;
+begin
+  actor_role := public.quote_studio_current_role();
+  if public.quote_studio_context() is distinct from 'real'
+    or actor_role not in ('admin', 'designer') or actor_role is null
+    or (actor_role <> 'admin' and coalesce(public.quote_studio_role_modules()->>'invoices', '') not in ('view', 'edit')) then
+    raise exception 'Invoice portal access denied.' using errcode = '42501';
+  end if;
+  select w.data into contents from public.quote_studio_workspace w where w.id;
+  if (select count(*) from jsonb_array_elements(coalesce(contents->'invoices', '[]')) item
+      where item->>'id' = p_invoice_id) <> 1 then
+    raise exception 'The invoice is not saved or is unavailable.' using errcode = '22023';
+  end if;
+  select item into invoice from jsonb_array_elements(contents->'invoices') item where item->>'id' = p_invoice_id;
+  if (select count(*) from jsonb_array_elements(coalesce(contents->'projects', '[]')) item
+      where item->>'sourceInvoiceId' = p_invoice_id) > 1 then
+    raise exception 'The invoice has multiple linked projects.' using errcode = '22023';
+  end if;
+  select item into project from jsonb_array_elements(coalesce(contents->'projects', '[]')) item
+    where item->>'sourceInvoiceId' = p_invoice_id;
+  if project is null then
+    if invoice ? 'portalProjectId' then
+      raise exception 'The invoice project is unavailable. Ask an Admin to review it.' using errcode = '22023';
+    end if;
+    return jsonb_build_object('status', 'unlinked');
+  end if;
+  linked_id := project->>'id';
+  if invoice ? 'portalProjectId' and invoice->>'portalProjectId' is distinct from linked_id then
+    raise exception 'The invoice project link is inconsistent.' using errcode = '22023';
+  end if;
+  if actor_role <> 'admin' and not public.quote_studio_portal_can_access(linked_id) then
+    raise exception 'The project portal is unavailable for this account.' using errcode = '42501';
+  end if;
+  select p.customer_token into token from public.quote_studio_portal_projects p where p.project_id = linked_id;
+  if token is null then return jsonb_build_object('status', 'disabled'); end if;
+  return jsonb_build_object('status', 'active', 'token', token);
+end; $$;
+revoke all on function public.quote_studio_invoice_portal_link(text) from public, anon, authenticated;
+grant execute on function public.quote_studio_invoice_portal_link(text) to authenticated;
+
+create or replace function public.quote_studio_portal_updates_list(p_project_id text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare result jsonb;
+begin
+  if not public.quote_studio_portal_can_access(p_project_id) then
+    raise exception 'Project updates are unavailable for this account.' using errcode = '42501';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('id', u.id, 'message', u.message, 'createdAt', u.created_at)
+    order by u.created_at desc, u.id desc), '[]'::jsonb) into result
+  from public.quote_studio_portal_updates u where u.project_id = p_project_id;
+  return result;
+end; $$;
+
+create or replace function public.quote_studio_portal_update_post(p_project_id text, p_message text)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if p_message is null or char_length(btrim(p_message)) not between 1 and 2000 then
+    raise exception 'Enter a project update of 1-2000 characters.' using errcode = '22023';
+  end if;
+  perform 1 from public.quote_studio_portal_projects p where p.project_id = p_project_id for update;
+  if not public.quote_studio_portal_can_access(p_project_id) then
+    raise exception 'Project updates are unavailable for this account.' using errcode = '42501';
+  end if;
+  insert into public.quote_studio_portal_updates(project_id, author_id, message)
+    values (p_project_id, auth.uid(), btrim(p_message));
+end; $$;
+
+create or replace function public.quote_studio_portal_update_delete(p_id uuid)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if public.quote_studio_context() is distinct from 'real' or not public.quote_studio_is_admin() then
+    raise exception 'Real-workspace Admin access required.' using errcode = '42501';
+  end if;
+  delete from public.quote_studio_portal_updates where id = p_id;
+  if not found then raise exception 'The progress update no longer exists.' using errcode = '22023'; end if;
+end; $$;
+
+create or replace function public.quote_studio_portal_customer(p_token text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare contents jsonb; portal public.quote_studio_portal_projects%rowtype; project jsonb; matches bigint;
+begin
+  if p_token is null or p_token !~ '^[0-9a-f]{64}$' then
+    raise exception 'This project link is invalid or has been revoked.' using errcode = '42501';
+  end if;
+  select p.* into portal from public.quote_studio_portal_projects p where p.customer_token = p_token;
+  select w.data into contents from public.quote_studio_workspace w where w.id;
+  select count(*), (jsonb_agg(entry)->0) into matches, project
+    from jsonb_array_elements(case when jsonb_typeof(contents->'projects') = 'array'
+    then contents->'projects' else '[]'::jsonb end) entry where entry->>'id' = portal.project_id;
+  if matches <> 1 then raise exception 'This project link is invalid or has been revoked.' using errcode = '42501'; end if;
+  return jsonb_build_object('projectName', project->>'name', 'clientName', project->>'clientName',
+    'companyName', contents->'settings'->>'companyName', 'currency', contents->'settings'->>'currency',
+    'update', portal.public_update, 'reminderAmount', portal.reminder_amount, 'reminderMessage', portal.reminder_message,
+    'updates', coalesce((select jsonb_agg(jsonb_build_object('message', u.message, 'createdAt', u.created_at)
+      order by u.created_at desc, u.id desc) from public.quote_studio_portal_updates u
+      where u.project_id = portal.project_id), '[]'::jsonb));
+end; $$;
+
+create or replace function public.quote_studio_portal_storage_identity(p_project_id text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare project_name text; matches bigint;
+begin
+  if not public.quote_studio_portal_can_access(p_project_id) then
+    raise exception 'Project files are unavailable for this account.' using errcode = '42501';
+  end if;
+  select count(*), min(entry->>'name') into matches, project_name
+    from public.quote_studio_workspace w,
+      jsonb_array_elements(case when jsonb_typeof(w.data->'projects') = 'array'
+        then w.data->'projects' else '[]'::jsonb end) entry
+    where w.id and entry->>'id' = p_project_id;
+  if matches <> 1 or project_name is null then
+    raise exception 'The project is unavailable or duplicated.' using errcode = '22023';
+  end if;
+  return jsonb_build_object('userId', auth.uid(), 'role', public.quote_studio_current_role(), 'projectName', project_name);
+end; $$;
+
+create or replace function public.quote_studio_portal_file_categories(p_project_id text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if not public.quote_studio_portal_can_access(p_project_id) then
+    raise exception 'Project files are unavailable for this account.' using errcode = '42501';
+  end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name)
+    order by lower(c.name), c.id), '[]'::jsonb)
+    from public.quote_studio_site_photo_categories c where c.active);
+end; $$;
+
+create or replace function public.quote_studio_portal_folder_reserve(
+  p_project_id text, p_actor uuid, p_root_id text, p_folder_id text
+) returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare portal public.quote_studio_portal_projects%rowtype;
+begin
+  if p_root_id is null or p_root_id !~ '^[A-Za-z0-9_-]{1,200}$'
+    or p_folder_id is null or p_folder_id !~ '^[A-Za-z0-9_-]{1,200}$' then
+    raise exception 'Invalid Drive folder.' using errcode = '22023';
+  end if;
+  select * into portal from public.quote_studio_portal_projects where project_id = p_project_id for update;
+  if not public.quote_studio_portal_actor_can_access(p_project_id, p_actor) then
+    raise exception 'Project files are unavailable for this account.' using errcode = '42501';
+  end if;
+  if portal.drive_folder_id is null and portal.drive_root_id is null then
+    update public.quote_studio_portal_projects set drive_folder_id = p_folder_id, drive_root_id = p_root_id
+      where project_id = p_project_id returning * into portal;
+  elsif portal.drive_folder_id is null or portal.drive_root_id is distinct from p_root_id then
+    raise exception 'This project belongs to a different Drive connection. Reconnect the original folder.' using errcode = '55000';
+  end if;
+  return jsonb_build_object('folderId', portal.drive_folder_id, 'storageId', portal.storage_id);
+end; $$;
+
+create or replace function public.quote_studio_portal_file_reserve(
+  p_project_id text, p_actor uuid, p_id uuid, p_drive_id text, p_kind text,
+  p_name text, p_mime_type text, p_size bigint, p_sha256 text, p_category_id uuid
+) returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare file public.quote_studio_portal_files%rowtype; actor_role text;
+begin
+  if p_id is null or p_drive_id is null or p_drive_id !~ '^[A-Za-z0-9_-]{1,200}$'
+    or p_kind is null or p_kind not in ('photo', 'document')
+    or p_name is null or char_length(btrim(p_name)) not between 1 and 200 or p_name ~ '[[:cntrl:]]'
+    or p_mime_type is null or p_mime_type not in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'application/octet-stream')
+    or p_size is null or p_size not between 1 and 20000000
+    or p_sha256 is null or p_sha256 !~ '^[0-9a-f]{64}$'
+    or (p_kind = 'photo' and (p_category_id is null or p_mime_type not in ('image/jpeg', 'image/png', 'image/webp')))
+    or (p_kind = 'document' and p_category_id is not null) then
+    raise exception 'Invalid project file.' using errcode = '22023';
+  end if;
+  perform 1 from public.quote_studio_portal_projects where project_id = p_project_id for update;
+  select i.role into actor_role from public.quote_studio_identity_for_user(p_actor) i where i.workspace = 'real';
+  if not public.quote_studio_portal_actor_can_access(p_project_id, p_actor)
+    or (p_kind = 'photo' and actor_role not in ('admin', 'site_engineer'))
+    or (p_kind = 'document' and actor_role not in ('admin', 'designer')) then
+    raise exception 'You cannot upload this file for this project.' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.quote_studio_portal_projects p
+    where p.project_id = p_project_id and p.drive_folder_id is not null and p.drive_root_id is not null) then
+    raise exception 'The project Drive folder is unavailable.' using errcode = '55000';
+  end if;
+  select * into file from public.quote_studio_portal_files where id = p_id;
+  if not found then
+    if p_kind = 'photo' and not exists (select 1 from public.quote_studio_site_photo_categories c
+      where c.id = p_category_id and c.active) then
+      raise exception 'Choose an active site photo category.' using errcode = '22023';
+    end if;
+    insert into public.quote_studio_portal_files(id, project_id, drive_id, author_id, kind, name, mime_type, size, sha256, category_id)
+      values (p_id, p_project_id, p_drive_id, p_actor, p_kind, btrim(p_name), p_mime_type, p_size, p_sha256, p_category_id)
+      on conflict (id) do nothing;
+    select * into file from public.quote_studio_portal_files where id = p_id;
+  end if;
+  if file.project_id is distinct from p_project_id or file.author_id is distinct from p_actor
+    or file.kind is distinct from p_kind or file.name is distinct from btrim(p_name)
+    or file.mime_type is distinct from p_mime_type or file.size is distinct from p_size
+    or file.sha256 is distinct from p_sha256
+    or file.category_id is distinct from p_category_id then
+    raise exception 'This upload identifier is already in use.' using errcode = '22023';
+  end if;
+  return jsonb_build_object('driveId', file.drive_id, 'ready', file.ready);
+end; $$;
+
+create or replace function public.quote_studio_portal_file_finish(p_id uuid, p_actor uuid)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+declare file public.quote_studio_portal_files%rowtype; actor_role text;
+begin
+  select * into file from public.quote_studio_portal_files where id = p_id;
+  perform 1 from public.quote_studio_portal_projects where project_id = file.project_id for update;
+  select i.role into actor_role from public.quote_studio_identity_for_user(p_actor) i where i.workspace = 'real';
+  if not public.quote_studio_portal_actor_can_access(file.project_id, p_actor)
+    or (file.author_id is distinct from p_actor and actor_role is distinct from 'admin')
+    or (file.kind = 'photo' and actor_role not in ('admin', 'site_engineer'))
+    or (file.kind = 'document' and actor_role not in ('admin', 'designer')) then
+    raise exception 'You cannot finish this upload.' using errcode = '42501';
+  end if;
+  update public.quote_studio_portal_files set ready = true,
+    customer_shared = case when not ready and kind = 'photo' then true else customer_shared end
+    where id = p_id;
+  if not found then raise exception 'The project file no longer exists.' using errcode = '22023'; end if;
+end; $$;
+
+create or replace function public.quote_studio_portal_files_list(p_project_id text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare actor_role text := public.quote_studio_current_role();
+begin
+  if not public.quote_studio_portal_can_access(p_project_id) then
+    raise exception 'Project files are unavailable for this account.' using errcode = '42501';
+  end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'kind', f.kind,
+    'mimeType', f.mime_type, 'size', f.size, 'categoryId', f.category_id, 'category', c.name, 'ready', f.ready,
+    'shared', f.customer_shared, 'canRetry', coalesce(f.author_id = auth.uid(), false), 'createdAt', f.created_at)
+    order by f.created_at desc, f.id desc), '[]'::jsonb)
+    from public.quote_studio_portal_files f left join public.quote_studio_site_photo_categories c on c.id = f.category_id
+    where f.project_id = p_project_id and (actor_role <> 'site_engineer' or f.kind = 'photo')
+      and (f.ready or f.author_id = auth.uid() or actor_role = 'admin'));
+end; $$;
+
+create or replace function public.quote_studio_portal_file_share(p_id uuid, p_shared boolean)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+declare file public.quote_studio_portal_files%rowtype; actor_role text := public.quote_studio_current_role();
+begin
+  if p_shared is null then raise exception 'Choose whether to share this file.' using errcode = '22023'; end if;
+  select * into file from public.quote_studio_portal_files where id = p_id;
+  perform 1 from public.quote_studio_portal_projects where project_id = file.project_id for update;
+  if not public.quote_studio_portal_can_access(file.project_id)
+    or not (actor_role = 'admin' or (actor_role = 'designer' and file.kind = 'document')) then
+    raise exception 'You cannot change sharing for this file.' using errcode = '42501';
+  end if;
+  update public.quote_studio_portal_files set customer_shared = p_shared where id = p_id and ready;
+  if not found then raise exception 'The file is unavailable or its upload is incomplete.' using errcode = '22023'; end if;
+end; $$;
+
+create or replace function public.quote_studio_portal_file_staff_info(p_id uuid, p_actor uuid)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare file public.quote_studio_portal_files%rowtype; portal public.quote_studio_portal_projects%rowtype; actor_role text;
+begin
+  select * into file from public.quote_studio_portal_files where id = p_id and ready;
+  select i.role into actor_role from public.quote_studio_identity_for_user(p_actor) i where i.workspace = 'real';
+  if not public.quote_studio_portal_actor_can_access(file.project_id, p_actor)
+    or (actor_role = 'site_engineer' and file.kind <> 'photo') then
+    raise exception 'Project file is unavailable.' using errcode = '42501';
+  end if;
+  select * into portal from public.quote_studio_portal_projects where project_id = file.project_id;
+  return jsonb_build_object('driveId', file.drive_id, 'folderId', portal.drive_folder_id,
+    'rootId', portal.drive_root_id, 'storageId', portal.storage_id, 'name', file.name,
+    'mimeType', file.mime_type, 'size', file.size, 'sha256', file.sha256, 'id', file.id, 'projectId', file.project_id);
+end; $$;
+
+create or replace function public.quote_studio_portal_customer_files(p_token text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare portal_project_id text;
+begin
+  perform public.quote_studio_portal_customer(p_token);
+  select p.project_id into portal_project_id from public.quote_studio_portal_projects p where p.customer_token = p_token;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'kind', f.kind,
+    'mimeType', f.mime_type, 'size', f.size, 'category', c.name, 'createdAt', f.created_at)
+    order by f.created_at desc, f.id desc), '[]'::jsonb)
+    from public.quote_studio_portal_files f left join public.quote_studio_site_photo_categories c on c.id = f.category_id
+    where f.project_id = portal_project_id and f.ready and f.customer_shared);
+end; $$;
+
+create or replace function public.quote_studio_portal_file_customer_info(p_id uuid, p_token text)
+returns jsonb language plpgsql volatile security definer set search_path = '' as $$
+declare file public.quote_studio_portal_files%rowtype; portal public.quote_studio_portal_projects%rowtype;
+begin
+  perform public.quote_studio_portal_customer(p_token);
+  select * into portal from public.quote_studio_portal_projects where customer_token = p_token;
+  select * into file from public.quote_studio_portal_files
+    where id = p_id and project_id = portal.project_id and ready and customer_shared;
+  if not found then raise exception 'Project file is unavailable.' using errcode = '42501'; end if;
+  return jsonb_build_object('driveId', file.drive_id, 'folderId', portal.drive_folder_id,
+    'rootId', portal.drive_root_id, 'storageId', portal.storage_id, 'name', file.name,
+    'mimeType', file.mime_type, 'size', file.size, 'sha256', file.sha256, 'id', file.id);
+end; $$;
+
+revoke all on function public.quote_studio_portal_storage_identity(text), public.quote_studio_portal_file_categories(text),
+  public.quote_studio_portal_files_list(text), public.quote_studio_portal_file_share(uuid,boolean),
+  public.quote_studio_portal_customer_files(text),
+  public.quote_studio_portal_folder_reserve(text,uuid,text,text),
+  public.quote_studio_portal_file_reserve(text,uuid,uuid,text,text,text,text,bigint,text,uuid),
+  public.quote_studio_portal_file_finish(uuid,uuid), public.quote_studio_portal_file_staff_info(uuid,uuid),
+  public.quote_studio_portal_file_customer_info(uuid,text) from public, anon, authenticated;
+grant execute on function public.quote_studio_portal_storage_identity(text), public.quote_studio_portal_file_categories(text),
+  public.quote_studio_portal_files_list(text), public.quote_studio_portal_file_share(uuid,boolean) to authenticated;
+grant execute on function public.quote_studio_portal_customer_files(text) to anon, authenticated;
+grant execute on function public.quote_studio_portal_folder_reserve(text,uuid,text,text),
+  public.quote_studio_portal_file_reserve(text,uuid,uuid,text,text,text,text,bigint,text,uuid),
+  public.quote_studio_portal_file_finish(uuid,uuid), public.quote_studio_portal_file_staff_info(uuid,uuid),
+  public.quote_studio_portal_file_customer_info(uuid,text) to service_role;
+
+revoke all on function public.quote_studio_portal_people(), public.quote_studio_portal_projects_list(),
+  public.quote_studio_portal_save(text,bigint,uuid[],boolean,text,numeric,text),
+  public.quote_studio_portal_updates_list(text), public.quote_studio_portal_update_post(text,text),
+  public.quote_studio_portal_update_delete(uuid),
+  public.quote_studio_portal_customer(text) from public, anon, authenticated;
+grant execute on function public.quote_studio_portal_people(), public.quote_studio_portal_projects_list(),
+  public.quote_studio_portal_save(text,bigint,uuid[],boolean,text,numeric,text),
+  public.quote_studio_portal_updates_list(text), public.quote_studio_portal_update_post(text,text),
+  public.quote_studio_portal_update_delete(uuid) to authenticated;
+grant execute on function public.quote_studio_portal_customer(text) to anon, authenticated;
 commit;

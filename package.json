@@ -6,10 +6,17 @@
   "description": "Private quotation, lead and project management for La Casa Interiors.",
   "scripts": {
     "build:web": "node web/build.cjs",
-    "check": "node --check app.js && node --check web/access.js && node --check web/client.js && node --check web/users.js && node --check web/site-photos.js && node --check web/project-files.js && node --check web/bridge.js && node --check web/demo.js && node --check web/build.cjs && node --check supabase/functions/manage-users/handler.mjs && node --check supabase/functions/project-files/handler.mjs"
+    "build:pdf": "node web/build-pdf.cjs",
+    "check": "node --check app.js && node --check web/access.js && node --check web/client.js && node --check web/users.js && node --check web/site-photos.js && node --check web/site-work.js && node --check web/utility-tools.js && node --check web/portal.js && node --check web/project-files.js && node --check web/bridge.js && node --check web/demo.js && node --check web/build.cjs && node --check web/build-pdf.cjs && node --check supabase/functions/manage-users/handler.mjs && node --check supabase/functions/project-files/handler.mjs && node --check supabase/functions/portal-files/handler.mjs && node --check supabase/functions/whatsapp-groups/handler.mjs"
+  },
+  "dependencies": {
+    "qrcode-generator": "1.4.4"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
-    "html2pdf.js": "^0.14.0"
+    "dompurify": "3.5.0",
+    "html2pdf.js": "^0.14.0",
+    "jsqr": "1.4.0",
+    "webpack": "5.101.0"
   }
 }

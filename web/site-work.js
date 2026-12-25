@@ -1,0 +1,392 @@
+'use strict';
+
+window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion, isAdmin, role = () => isAdmin() ? 'admin' : 'site_engineer'}) => {
+  const identity = () => `${workspace()}:${userId()}`;
+  let owner = '', ownerSession = -1, generation = 0, projects = [], people = [], loaded = false, loading = false, error = '';
+
+  const portalLink = (project) => {
+    const url = new URL('portal.html', window.location.href);
+    url.hash = project.token;
+    return url.href;
+  };
+  const secureOrigin = () => {
+    const url = new URL(window.location.href);
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname));
+  };
+  const refresh = async () => {
+    const requestOwner = identity(), requestSession = sessionVersion(), requestGeneration = ++generation;
+    loading = true;
+    error = '';
+    try {
+      const [nextProjects, nextPeople] = await Promise.all([
+        client.listSiteWorkProjects(), isAdmin() ? client.listSiteWorkPeople() : Promise.resolve([])
+      ]);
+      if (requestOwner !== identity() || requestSession !== sessionVersion() || requestGeneration !== generation
+        || !window.quoteStudioSiteWorkAvailable()) return;
+      if (!Array.isArray(nextProjects) || !Array.isArray(nextPeople)
+        || nextProjects.some((project) => !project || typeof project.id !== 'string' || !project.id
+          || typeof project.name !== 'string'
+          || (isAdmin() && (!Number.isSafeInteger(Number(project.revision)) || Number(project.revision) < 0
+            || !Array.isArray(project.assignees) || project.assignees.some((id) => typeof id !== 'string')
+            || (project.token !== null && (typeof project.token !== 'string' || !/^[0-9a-f]{64}$/.test(project.token)))
+            || (project.clientName !== null && typeof project.clientName !== 'string')
+            || typeof project.update !== 'string' || typeof project.reminderMessage !== 'string'
+            || typeof project.reminderAmount !== 'number' || !Number.isFinite(project.reminderAmount) || project.reminderAmount < 0)))
+        || nextPeople.some((person) => !person || typeof person.user_id !== 'string'
+          || typeof person.username !== 'string' || !['designer','site_engineer'].includes(person.role))
+        || new Set(nextProjects.map((project) => project.id)).size !== nextProjects.length) {
+        throw new Error('The site work service returned invalid project assignments.');
+      }
+      projects = nextProjects.map((project) => isAdmin()
+        ? {...project, revision:Number(project.revision), reminderAmount:Number(project.reminderAmount)} : project);
+      people = nextPeople;
+      loaded = true;
+    } catch (failure) {
+      if (requestOwner === identity() && requestSession === sessionVersion() && requestGeneration === generation
+        && window.quoteStudioSiteWorkAvailable()) {
+        projects = [];
+        people = [];
+        loaded = false;
+        error = failure instanceof Error ? failure.message : 'Project assignments could not be loaded.';
+      }
+    } finally {
+      if (requestOwner === identity() && requestGeneration === generation) {
+        loading = false;
+        if (currentView === 'site-work') showView('site-work', {syncDrive:false});
+      }
+    }
+  };
+  window.renderQuoteStudioSiteWork = () => {
+    if (!window.quoteStudioSiteWorkAvailable()) return '<p class="report-notice" role="alert">Site work is unavailable for this account.</p>';
+    if (isAdmin() && !secureOrigin()) return '<p class="report-notice" role="alert">Use HTTPS to manage private customer links and project assignments.</p>';
+    if (owner !== identity() || ownerSession !== sessionVersion()) {
+      owner = identity();
+      ownerSession = sessionVersion();
+      generation++;
+      projects = [];
+      people = [];
+      loaded = false;
+      loading = false;
+      error = '';
+    }
+    if (!loaded && !loading && !error) void refresh();
+    const notice = loading ? '<p role="status">Loading assigned projects...</p>' : error
+      ? `<p class="report-notice" role="alert">${escapeHtml(error)}</p>` : '';
+    const projectCard = (project) => {
+      const progress = `<details class="section-card" data-site-work-updates data-project-id="${escapeHtml(project.id)}">
+        <summary class="section-card-heading"><strong>Progress updates · ${escapeHtml(project.name)}</strong></summary>
+        <div class="section-card-body settings-stack">
+          <p>Updates are visible to anyone with this project's customer link.</p>
+          <form data-site-work-update="true" data-project-id="${escapeHtml(project.id)}" class="settings-stack">
+            <label class="field-group"><span class="field-label">Post a progress update</span>
+              <textarea class="form-control" name="message" maxlength="2000" rows="3" required></textarea></label>
+            <button class="button button-secondary" type="submit">Post update</button>
+          </form>
+          <div data-site-work-history role="status" aria-live="polite">Open to load updates.</div>
+        </div></details>`;
+      const files = `<details class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}">
+        <summary class="section-card-heading"><strong>Photos and documents · ${escapeHtml(project.name)}</strong></summary>
+        <div class="section-card-body"><button class="button button-secondary button-small" type="button" data-site-work-folder="${escapeHtml(project.id)}">Create or retry Drive folder</button>
+        <div data-site-work-files-content role="status" aria-live="polite">Open to load files.</div></div></details>`;
+      if (!isAdmin()) return progress + files;
+      const missing = project.assignees.filter((id) => !people.some((person) => person.user_id === id));
+      return `<details class="section-card"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
+        <form data-site-work-assignment-form data-project-id="${escapeHtml(project.id)}" class="section-card-body settings-stack">
+          <p>Assign active Designers and Site Engineers to this project.</p>
+          ${missing.length ? `<p class="report-notice" role="alert">${missing.length} previously assigned account(s) are inactive or no longer eligible. Saving removes those assignments.</p>` : ''}
+          ${people.length ? people.map((person) => `<label><input type="checkbox" name="assignee" value="${escapeHtml(person.user_id)}" ${project.assignees.includes(person.user_id) ? 'checked' : ''}>
+            ${escapeHtml(person.username)} · ${person.role === 'designer' ? 'Designer' : 'Site Engineer'}</label>`).join('')
+            : '<p>No eligible active Designers or Site Engineers. Create their accounts in Settings &gt; Users.</p>'}
+          <h3>Customer link</h3>
+          <p>Anyone with this private link can see the project update and payment reminder. Disabling it revokes all copies, including links on previously shared documents.</p>
+          <label><input type="checkbox" name="enabled" ${project.token ? 'checked' : ''}> Enable customer link</label>
+          ${project.token ? `<label class="field-group"><span class="field-label">Private customer link</span><input class="form-control" readonly value="${escapeHtml(portalLink(project))}"></label>
+            <div><button class="button button-secondary button-small" type="button" data-site-work-copy="link" data-project-id="${escapeHtml(project.id)}">Copy link</button>
+            <button class="button button-secondary button-small" type="button" data-site-work-copy="greeting" data-project-id="${escapeHtml(project.id)}">Copy greeting and link</button></div>` : ''}
+          <label class="field-group"><span class="field-label">Customer-visible project update</span><textarea class="form-control" name="update" maxlength="2000" rows="3">${escapeHtml(project.update)}</textarea></label>
+          <label class="field-group"><span class="field-label">Payment reminder amount (0 means no amount)</span><input class="form-control" name="reminderAmount" type="number" min="0" max="999999999999.99" step="0.01" value="${project.reminderAmount}" required></label>
+          <label class="field-group"><span class="field-label">Payment reminder message</span><textarea class="form-control" name="reminderMessage" maxlength="1000" rows="2">${escapeHtml(project.reminderMessage)}</textarea></label>
+          <button class="button button-secondary" type="submit" ${loading ? 'disabled' : ''}>Save project settings</button>
+        </form></details>${project.revision ? progress + files : '<p>Save project settings to enable progress updates and files.</p>'}`;
+    };
+    return `<div class="page-heading"><div><p class="eyebrow">Project progress</p><h1>Site work</h1>
+      <p>${isAdmin() ? 'Manage project assignments for site engineers and designers.' : 'Projects assigned to your account.'}</p>
+      <p>Site photos are visible to the customer; documents are private until explicitly shared.</p></div></div>
+      ${notice}<button class="button button-secondary button-small" type="button" data-site-work-refresh ${loading ? 'disabled' : ''}>Reload projects</button>
+      <div class="settings-stack">${loaded && !projects.length ? `<p>${isAdmin() ? 'No projects available. Create a project first.' : 'No projects are assigned to your account.'}</p>` : ''}
+      ${projects.map(projectCard).join('')}</div>`;
+  };
+  const loadUpdates = async (panel) => {
+    const history = panel.querySelector('[data-site-work-history]');
+    const requestOwner = identity(), requestSession = sessionVersion();
+    const requestId = Number(panel.dataset.updateRequest || 0) + 1;
+    panel.dataset.updateRequest = String(requestId);
+    history.textContent = 'Loading progress updates...';
+    try {
+      const updates = await client.listSiteWorkUpdates(panel.dataset.projectId);
+      if (requestOwner !== identity() || requestSession !== sessionVersion() || String(requestId) !== panel.dataset.updateRequest
+        || !window.quoteStudioSiteWorkAvailable()) return;
+      if (!Array.isArray(updates) || updates.some((entry) => typeof entry?.id !== 'string' || typeof entry.message !== 'string'
+        || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt)))) {
+        throw new Error('The project update history is invalid.');
+      }
+      history.innerHTML = updates.length ? updates.map((entry) => `<article class="section-card">
+        <div class="section-card-body"><strong>${escapeHtml(new Date(entry.createdAt).toLocaleDateString())}</strong>
+        <p style="white-space:pre-wrap">${escapeHtml(entry.message)}</p>
+        ${isAdmin() ? `<button type="button" class="button button-secondary button-small" data-site-work-delete="${escapeHtml(entry.id)}">Remove update</button>` : ''}
+        </div></article>`).join('')
+        : '<p>No progress updates have been posted yet.</p>';
+    } catch (failure) {
+      if (requestOwner === identity() && requestSession === sessionVersion() && String(requestId) === panel.dataset.updateRequest
+        && window.quoteStudioSiteWorkAvailable()) {
+        history.textContent = failure instanceof Error ? failure.message : 'Project updates could not be loaded.';
+      }
+    }
+  };
+  const loadFiles = async (panel) => {
+    const content = panel.querySelector('[data-site-work-files-content]');
+    const requestOwner = identity(), requestSession = sessionVersion();
+    const requestId = Number(panel.dataset.fileRequest || 0) + 1;
+    panel.dataset.fileRequest = String(requestId);
+    content.textContent = 'Loading project files...';
+    try {
+      const [files, categories] = await Promise.all([
+        client.listSiteWorkFiles(panel.dataset.projectId), client.listSiteWorkFileCategories(panel.dataset.projectId)
+      ]);
+      if (requestOwner !== identity() || requestSession !== sessionVersion() || String(requestId) !== panel.dataset.fileRequest
+        || !window.quoteStudioSiteWorkAvailable()) return;
+      const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+      if (!Array.isArray(files) || !Array.isArray(categories)
+        || files.some((file) => !file || !uuid.test(file.id) || typeof file.name !== 'string'
+          || !['photo','document'].includes(file.kind) || typeof file.mimeType !== 'string'
+          || !Number.isSafeInteger(file.size) || file.size < 1 || typeof file.ready !== 'boolean'
+          || typeof file.shared !== 'boolean' || typeof file.canRetry !== 'boolean' || typeof file.createdAt !== 'string'
+          || !Number.isFinite(Date.parse(file.createdAt))
+          || (file.categoryId !== null && !uuid.test(file.categoryId))
+          || (file.category !== null && typeof file.category !== 'string'))
+        || categories.some((category) => !category || !uuid.test(category.id) || typeof category.name !== 'string')) {
+        throw new Error('The project file list is invalid.');
+      }
+      panel.siteWorkFiles = files;
+      const canPhoto = ['admin','site_engineer'].includes(role());
+      const canDocument = ['admin','designer'].includes(role());
+      const form = (kind) => `<form data-site-work-upload="${kind}" data-project-id="${escapeHtml(panel.dataset.projectId)}" class="settings-stack">
+        <h3>${kind === 'photo' ? 'Upload site photo' : 'Upload customer document'}</h3>
+        ${kind === 'photo' ? `<label class="field-group"><span class="field-label">Photo category</span><select name="category" class="form-control" required>
+          <option value="">Select category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join('')}</select></label>
+          ${categories.length ? '' : '<p>Add an active site photo category in Settings first.</p>'}` : ''}
+        <label class="field-group"><span class="field-label">${kind === 'photo' ? 'JPEG, PNG or WebP photo' : 'Document or 3D file'} (maximum 20 MB)</span>
+          <input class="form-control" type="file" name="file" ${kind === 'photo' ? 'accept="image/jpeg,image/png,image/webp"' : ''} required></label>
+        <p>${kind === 'photo' ? 'The customer can see this photo once uploaded.' : 'The document stays private until you choose Share with customer.'}</p>
+        <button class="button button-secondary" type="submit" ${kind === 'photo' && !categories.length ? 'disabled' : ''}>Upload ${kind}</button>
+      </form>`;
+      content.innerHTML = `<div class="settings-stack">${canPhoto ? form('photo') : ''}${canDocument ? form('document') : ''}
+        <h3>Project files</h3>${files.length ? files.map((file) => `<article class="section-card"><div class="section-card-body settings-stack">
+          <strong>${escapeHtml(file.name)}</strong><span>${file.kind === 'photo' ? `Photo · ${escapeHtml(file.category || 'Category unavailable')}` : 'Document'}
+            · ${escapeHtml(new Date(file.createdAt).toLocaleDateString())} · ${file.ready ? (file.shared ? 'Shared with customer' : 'Private') : 'Upload incomplete'}</span>
+          ${file.ready ? `<div><button type="button" class="button button-secondary button-small" data-site-work-file-action="download" data-file-id="${escapeHtml(file.id)}">Download</button>
+            ${isAdmin() || (role() === 'designer' && file.kind === 'document')
+              ? `<button type="button" class="button button-secondary button-small" data-site-work-file-action="share" data-file-id="${escapeHtml(file.id)}">${file.shared ? 'Hide from customer' : 'Share with customer'}</button>` : ''}</div>`
+            : file.canRetry ? `<label class="field-group"><span class="field-label">Select the original file to retry</span><input type="file" class="form-control" data-site-work-retry-file></label>
+              <button type="button" class="button button-secondary button-small" data-site-work-file-action="retry" data-file-id="${escapeHtml(file.id)}">Retry upload</button>`
+              : '<p>Only the original uploader can retry this file.</p>'}
+          </div></article>`).join('') : '<p>No project files yet.</p>'}</div>`;
+    } catch (failure) {
+      if (requestOwner === identity() && requestSession === sessionVersion() && String(requestId) === panel.dataset.fileRequest
+        && window.quoteStudioSiteWorkAvailable()) {
+        content.textContent = failure instanceof Error ? failure.message : 'Project files could not be loaded.';
+      }
+    }
+  };
+  document.addEventListener('toggle', (event) => {
+    const panel = event.target;
+    if (panel.matches?.('[data-site-work-updates]') && panel.open && window.quoteStudioSiteWorkAvailable()) void loadUpdates(panel);
+    if (panel.matches?.('[data-site-work-files]') && panel.open && window.quoteStudioSiteWorkAvailable()) void loadFiles(panel);
+  }, true);
+  document.addEventListener('change', (event) => {
+    const form = event.target.closest?.('[data-site-work-upload]');
+    if (form) delete form.dataset.uploadId;
+  });
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-site-work-refresh]') && window.quoteStudioSiteWorkAvailable()) void refresh();
+    const folderButton = event.target.closest('[data-site-work-folder]');
+    if (folderButton) {
+      if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return;
+      const requestOwner = identity(), requestSession = sessionVersion();
+      folderButton.disabled = true;
+      void (async () => {
+        try {
+          await client.provisionSiteWorkFolder(folderButton.dataset.siteWorkFolder);
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            showToast('Project Drive folder is ready.');
+          }
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            showToast(failure instanceof Error ? failure.message : 'Project Drive folder could not be created.', true);
+          }
+        } finally { folderButton.disabled = false; }
+      })();
+      return;
+    }
+    const fileButton = event.target.closest('[data-site-work-file-action]');
+    if (fileButton) {
+      if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return;
+      const panel = fileButton.closest('[data-site-work-files]');
+      const file = panel?.siteWorkFiles?.find((entry) => entry.id === fileButton.dataset.fileId);
+      if (!file) return showToast('This project file is unavailable. Reload the file list.', true);
+      const action = fileButton.dataset.siteWorkFileAction;
+      if (action === 'share' && file.shared && !window.confirm('Hide this file from the customer?')) return;
+      const selected = action === 'retry' ? fileButton.closest('article').querySelector('[data-site-work-retry-file]').files[0] : null;
+      if (action === 'retry' && (!selected || selected.name.trim() !== file.name || selected.size !== file.size)) {
+        return showToast('Select the original file with the same name and size to retry.', true);
+      }
+      const requestOwner = identity(), requestSession = sessionVersion();
+      fileButton.disabled = true;
+      void (async () => {
+        try {
+          if (action === 'share') {
+            await client.shareSiteWorkFile(file.id, !file.shared);
+            if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+            showToast(file.shared ? 'File hidden from customer.' : 'File shared with customer.');
+            await loadFiles(panel);
+          } else if (action === 'retry') {
+            await client.uploadSiteWorkFile(panel.dataset.projectId, file.id, file.kind, file.categoryId, selected);
+            if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+            showToast('Project file uploaded.');
+            await loadFiles(panel);
+          } else if (action === 'download') {
+            const blob = await client.downloadSiteWorkFile(panel.dataset.projectId, file.id);
+            if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+            const url = URL.createObjectURL(blob), link = document.createElement('a');
+            link.href = url;
+            link.download = file.name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 30000);
+          }
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            showToast(`${failure instanceof Error ? failure.message : 'Project file action failed.'}${action === 'retry' ? ' Retry with the same file.' : ''}`, true);
+          }
+        } finally { fileButton.disabled = false; }
+      })();
+      return;
+    }
+    const remove = event.target.closest('[data-site-work-delete]');
+    if (remove) {
+      if (!isAdmin() || workspace() !== 'real' || !secureOrigin() || !window.quoteStudioSiteWorkAvailable()) return;
+      if (!window.confirm('Remove this progress update from the customer portal?')) return;
+      const requestOwner = identity(), requestSession = sessionVersion();
+      const panel = remove.closest('[data-site-work-updates]');
+      remove.disabled = true;
+      void (async () => {
+        try {
+          await client.deleteSiteWorkUpdate(remove.dataset.siteWorkDelete);
+          if (requestOwner !== identity() || requestSession !== sessionVersion() || !isAdmin()) return;
+          showToast('Progress update removed.');
+          await loadUpdates(panel);
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && isAdmin()) {
+            showToast(`${failure instanceof Error ? failure.message : 'Progress update could not be removed.'} Reload the history before retrying.`, true);
+          }
+        } finally { remove.disabled = false; }
+      })();
+      return;
+    }
+    const copy = event.target.closest('[data-site-work-copy]');
+    if (!copy || !isAdmin() || workspace() !== 'real') return;
+    const project = projects.find((entry) => entry.id === copy.dataset.projectId);
+    if (!project?.token) return showToast('This customer link is unavailable. Reload the project list.', true);
+    const link = portalLink(project);
+    const text = copy.dataset.siteWorkCopy === 'greeting'
+      ? `Hello${project.clientName ? ` ${project.clientName}` : ''}, to follow your project updates, please use this private link: ${link}`
+      : link;
+    void (async () => {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable. Select the link above to copy it.');
+        await navigator.clipboard.writeText(text);
+        showToast(copy.dataset.siteWorkCopy === 'greeting' ? 'Greeting and link copied.' : 'Customer link copied.');
+      } catch (failure) { showToast(failure instanceof Error ? failure.message : 'The link could not be copied.', true); }
+    })();
+  });
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (['photo','document'].includes(form.dataset.siteWorkUpload)) {
+      event.preventDefault();
+      if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return showToast('Use HTTPS and an authorized account to upload files.', true);
+      const project = projects.find((entry) => entry.id === form.dataset.projectId);
+      const values = new FormData(form), file = values.get('file'), kind = form.dataset.siteWorkUpload;
+      const categoryId = kind === 'photo' ? String(values.get('category') || '') : null;
+      if (!project || !file || typeof file.name !== 'string' || !file.name || !Number.isSafeInteger(file.size)
+        || file.size < 1 || file.size > 20000000 || (kind === 'photo' && !categoryId)) {
+        return showToast('Choose a project, category and file up to 20 MB.', true);
+      }
+      const button = form.querySelector('button[type="submit"]');
+      const requestOwner = identity(), requestSession = sessionVersion(), panel = form.closest('[data-site-work-files]');
+      form.dataset.uploadId ||= crypto.randomUUID();
+      button.disabled = true;
+      void (async () => {
+        try {
+          await client.uploadSiteWorkFile(project.id, form.dataset.uploadId, kind, categoryId, file);
+          if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+          showToast(kind === 'photo' ? 'Site photo uploaded and shared.' : 'Document uploaded privately. Choose Share with customer when ready.');
+          await loadFiles(panel);
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            showToast(`${failure instanceof Error ? failure.message : 'Project file upload failed.'} Retry with the same file.`, true);
+          }
+        } finally { button.disabled = false; }
+      })();
+      return;
+    }
+    if (form.dataset.siteWorkUpdate === 'true') {
+      event.preventDefault();
+      if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return showToast('Use HTTPS and an authorized account to post updates.', true);
+      const project = projects.find((entry) => entry.id === form.dataset.projectId);
+      if (!project) return showToast('The project is unavailable. Reload the project list.', true);
+      const message = String(new FormData(form).get('message') || '').trim();
+      if (!message || message.length > 2000) return showToast('Enter a project update of 1-2000 characters.', true);
+      const button = form.querySelector('button[type="submit"]');
+      const requestOwner = identity(), requestSession = sessionVersion();
+      button.disabled = true;
+      void (async () => {
+        try {
+          await client.postSiteWorkUpdate(project.id, message);
+          if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+          form.reset();
+          showToast('Progress update posted.');
+          await loadUpdates(form.closest('[data-site-work-updates]'));
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            showToast(`${failure instanceof Error ? failure.message : 'Progress update could not be posted.'} Reload the history before retrying in case the update was saved.`, true);
+          }
+        } finally { button.disabled = false; }
+      })();
+      return;
+    }
+    if (!form.matches('[data-site-work-assignment-form]')) return;
+    event.preventDefault();
+    if (!isAdmin() || workspace() !== 'real' || !secureOrigin()) return showToast('Use HTTPS and a real-workspace Admin account to manage project settings.', true);
+    const project = projects.find((entry) => entry.id === form.dataset.projectId);
+    if (!project) return showToast('The project is unavailable. Reload the project list.', true);
+    const values = new FormData(form);
+    const assignees = values.getAll('assignee');
+    const settings = {enabled:values.get('enabled') === 'on', update:String(values.get('update') || '').trim(),
+      reminderAmount:Number(values.get('reminderAmount')), reminderMessage:String(values.get('reminderMessage') || '').trim()};
+    if (project.token && !settings.enabled && !window.confirm('Revoke this customer link? Every existing copy will stop working.')) return;
+    const button = form.querySelector('button[type="submit"]');
+    const requestOwner = identity(), requestSession = sessionVersion();
+    button.disabled = true;
+    void (async () => {
+      try {
+        await client.saveSiteWorkSettings(project, assignees, settings);
+        if (requestOwner !== identity() || requestSession !== sessionVersion() || !isAdmin()) return;
+        showToast('Project portal settings saved.');
+        await refresh();
+      } catch (failure) {
+        if (requestOwner === identity() && requestSession === sessionVersion() && isAdmin()) {
+          showToast(failure instanceof Error ? failure.message : 'Project assignments could not be saved.', true);
+        }
+      } finally { button.disabled = false; }
+    })();
+  }, true);
+};

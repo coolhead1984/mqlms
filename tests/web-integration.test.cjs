@@ -63,6 +63,16 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
           : {dashboard:'view',quotes:'view',invoices:'view',customers:'view',leads:'view',projects:'view',catalog:'view',reports:'view'});
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_context')) {
         body = workspace;
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_portal_projects_list')) {
+        body = remote.siteProjects || [];
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_portal_people')) {
+        body = remote.sitePeople || [];
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_invoice_portal_link')) {
+        body = remote.invoicePortal || {status:'unlinked'};
+      } else if (url.endsWith('/functions/v1/portal-files')) {
+        remote.folderRequests ||= [];
+        remote.folderRequests.push(JSON.parse(options.body));
+        body = {saved:true};
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
         body = remote.data === null ? [] : [{ revision: remote.revision,
           data: structuredClone(remote.projectRead ? remote.projectRead(remote.data) : remote.data) }];
@@ -91,7 +101,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -104,6 +114,25 @@ async function waitFor(condition) {
   }
   throw new Error('The web operation did not complete.');
 }
+
+test('Site Engineers enter Site work without receiving the shared project workspace', async () => {
+  const {context, handlers, remote} = harness(storage(), 'site_engineer');
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+  remote.data.projects = [{id:'private', name:'Another project'}];
+  remote.projectRead = ({version, settings}) => ({version, settings:{companyName:settings.companyName, currency:settings.currency}});
+  remote.modules = {};
+  remote.siteProjects = [{id:'assigned',name:'Assigned project'}];
+  remote.revision = 1;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'engineer@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext("currentView === 'site-work' && pageContent.innerHTML.includes('Assigned project')", context));
+  assert.equal(vm.runInContext('state.projects.length', context), 0);
+  assert.doesNotMatch(vm.runInContext('pageContent.innerHTML', context), /Another project/);
+  assert.equal(vm.runInContext("quoteStudioProjectFilesAvailable()", context), false);
+  assert.equal(vm.runInContext("quoteStudioSiteWorkAvailable()", context), true);
+});
 
 test('only real Admin and Designer see Project Files; only real Admin sees its Drive settings', async () => {
   for (const [role, workspace, canOpen, canConfigure] of [
@@ -500,6 +529,53 @@ test('a quotation created in the existing editor is saved to web storage', async
   await vm.runInContext('persistDriveHistory()', context);
   assert.equal(remote.data.quotes.length, 1);
   assert.equal(remote.data.quotes[0].createdByEmail, 'admin@example.test');
+});
+
+test('a cloud invoice saves its project before requesting its Drive folder', async () => {
+  const {context, handlers, remote} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  await vm.runInContext('persistDriveHistory()', context);
+  vm.runInContext(`
+    const sample = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.quotes = [sample.quotes[0]];
+    state.invoices = [];
+    state.projects = [];
+    validateForPrint = () => true;
+    window.confirm = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:state.quotes[0].packageId} : null;
+    createInvoiceFromQuote(state.quotes[0].id);
+  `, context);
+  await vm.runInContext('persistDriveHistory()', context);
+  await waitFor(() => remote.folderRequests?.length === 1);
+  assert.equal(remote.folderRequests[0].action, 'provision');
+  assert.equal(remote.folderRequests[0].projectId, remote.data.invoices[0].portalProjectId);
+  assert.equal(remote.data.projects[0].id, remote.folderRequests[0].projectId);
+  await vm.runInContext('persistDriveHistory()', context);
+  assert.equal(remote.folderRequests.length, 1);
+});
+
+test('invoice exports fetch current portal links only after cloud saves', async () => {
+  const {context,handlers,remote} = harness();
+  context.location = {href:'https://studio.example/index.html'};
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  remote.invoicePortal = {status:'active',token:'a'.repeat(64)};
+  const url = await vm.runInContext("quoteStudioInvoicePortalLink({id:'i',portalProjectId:'project-1'})", context);
+  assert.equal(url, `https://studio.example/portal.html#${'a'.repeat(64)}`);
+  remote.invoicePortal = {status:'disabled'};
+  context.confirm = () => false;
+  await assert.rejects(vm.runInContext("quoteStudioInvoicePortalLink({id:'i',portalProjectId:'project-1'})", context), /canceled/);
+  context.confirm = () => true;
+  assert.equal(await vm.runInContext("quoteStudioInvoicePortalLink({id:'i',portalProjectId:'project-1'})", context), null);
+  vm.runInContext("state.settings.companyName = 'Pending'; scheduleDriveSave()", context);
+  await assert.rejects(vm.runInContext("quoteStudioInvoicePortalLink({id:'i',portalProjectId:'project-1'})", context), /Wait for the cloud save/);
 });
 
 test('a signed-in non-admin cannot initialize or read the workspace', async () => {

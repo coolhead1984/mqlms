@@ -39,6 +39,270 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('project portal assignments and customer tokens are isolated, revocable and removed with projects', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const engineer = '88888888-8888-4888-8888-888888888888';
+  const otherEngineer = '99999999-9999-4999-8999-999999999999';
+  const designer = '55555555-5555-4555-8555-555555555555';
+  const inactive = '66666666-6666-4666-8666-666666666666';
+  await db.query('insert into auth.users values ($1), ($2), ($3), ($4)', [engineer, otherEngineer, designer, inactive]);
+  await db.query(`insert into public.quote_studio_members(user_id, workspace, role, active) values
+    ($1, 'real', 'site_engineer', true), ($2, 'real', 'site_engineer', true),
+    ($3, 'real', 'designer', true), ($4, 'real', 'site_engineer', false)`,
+  [engineer, otherEngineer, designer, inactive]);
+  const workspace = {settings:{companyName:'Studio',currency:'INR'}, projects:[
+    {id:'p1',name:'First project',clientName:'First customer'},
+    {id:'p2',name:'Second project',clientName:'Second customer'}
+  ]};
+  const projects = async () => (await db.query('select public.quote_studio_portal_projects_list() as result')).rows[0].result;
+  const save = async (id, revision, users, enabled = true, update = 'Walls complete', amount = 100, message = 'Payment due') =>
+    (await db.query('select public.quote_studio_portal_save($1,$2,$3::uuid[],$4,$5,$6,$7) as result',
+      [id, revision, users, enabled, update, amount, message])).rows[0].result;
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify(workspace)]);
+  assert.equal((await projects()).length, 2);
+  await assert.rejects(save('missing', 0, []), /unavailable or duplicated/);
+  await assert.rejects(save('p1', 0, [inactive]), /active real-workspace/);
+  await assert.rejects(save('p1', 0, [engineer, engineer]), /Invalid project portal settings/);
+  await assert.rejects(save('p1', 0, [], true, '', 1, ''), /Invalid project portal settings/);
+  const first = await save('p1', 0, [engineer, designer]);
+  assert.match(first.token, /^[0-9a-f]{64}$/);
+  const secondProject = await save('p2', 0, [otherEngineer], true, 'Other private update', 0, '');
+  await assert.rejects(save('p1', 0, [engineer]), /changed/);
+  assert.deepEqual((await projects())[0].assignees.sort(), [engineer, designer].sort());
+  await assert.rejects(db.query('select * from public.quote_studio_portal_projects'), /permission denied/);
+  await assert.rejects(db.query("select public.quote_studio_configure_role('site_engineer','Site Engineer','{\"projects\":\"view\"}')"), /limited to assigned projects/);
+  await asUser(db, engineer);
+  assert.deepEqual((await db.query('select public.quote_studio_role_modules() as modules')).rows[0].modules, {});
+  assert.deepEqual(await projects(), [{id:'p1',name:'First project'}]);
+  await assert.rejects(save('p1', 1, [engineer]), /Admin access required/);
+  await assert.rejects(db.query("select public.quote_studio_save_workspace(1, '{}'::jsonb)"), /read-only/);
+  await asUser(db, designer);
+  assert.deepEqual(await projects(), [{id:'p1',name:'First project'}]);
+  await db.exec('reset role');
+  await db.query("update public.quote_studio_members set role = 'sales' where user_id = $1", [designer]);
+  await asUser(db, designer);
+  await assert.rejects(projects(), /access denied/);
+  await asUser(db, otherEngineer);
+  assert.deepEqual(await projects(), [{id:'p2',name:'Second project'}]);
+  await db.exec('reset role');
+  await db.query('update public.quote_studio_members set active = false where user_id = $1', [otherEngineer]);
+  await asUser(db, otherEngineer);
+  await assert.rejects(projects(), /access denied/);
+  await asUser(db, inactive);
+  await assert.rejects(projects(), /access denied/);
+  await asUser(db, demoAdmin);
+  await assert.rejects(projects(), /access denied/);
+  await db.exec('reset role; set role anon');
+  const customer = async (token) => (await db.query('select public.quote_studio_portal_customer($1) as result', [token])).rows[0].result;
+  assert.deepEqual(await customer(first.token), {projectName:'First project',clientName:'First customer',
+    companyName:'Studio',currency:'INR',update:'Walls complete',reminderAmount:100,reminderMessage:'Payment due',updates:[]});
+  assert.equal((await customer(secondProject.token)).projectName, 'Second project');
+  await assert.rejects(customer('not-a-token'), /invalid or has been revoked/);
+  await assert.rejects(db.query('select * from public.quote_studio_portal_assignments'), /permission denied/);
+  await asUser(db, admin);
+  await save('p1', 1, [engineer], false);
+  await db.exec('reset role');
+  await assert.rejects(customer(first.token), /invalid or has been revoked/);
+  await asUser(db, admin);
+  const second = await save('p1', 2, [engineer]);
+  assert.notEqual(first.token, second.token);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({...workspace,workspaceResetId:''})]);
+  assert.equal((await projects()).find((project) => project.id === 'p1').revision, 3);
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({...workspace,workspaceResetId:'',projects:[workspace.projects[1]]})]);
+  await db.exec('reset role');
+  await assert.rejects(customer(second.token), /invalid or has been revoked/);
+  assert.equal((await db.query("select count(*)::int as count from public.quote_studio_portal_assignments where project_id='p1'")).rows[0].count, 0);
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(3,$1::jsonb)',
+    [JSON.stringify({...workspace,workspaceResetId:'reset',projects:[workspace.projects[1]]})]);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(customer(secondProject.token), /invalid or has been revoked/);
+});
+
+test('only assigned active project staff can post updates, visible only through the matching active link', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const engineer = '88888888-8888-4888-8888-888888888888';
+  const designer = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1), ($2)', [engineer, designer]);
+  await db.query(`insert into public.quote_studio_members(user_id, workspace, role, active) values
+    ($1, 'real', 'site_engineer', true), ($2, 'real', 'designer', true)`, [engineer, designer]);
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({
+    settings:{companyName:'Studio',currency:'INR'}, projects:[
+      {id:'p1',name:'First',clientName:'One'}, {id:'p2',name:'Second',clientName:'Two'}]
+  })]);
+  const save = async (id, revision, users, enabled) => (await db.query(
+    "select public.quote_studio_portal_save($1,$2,$3::uuid[],$4,'',0,'') as result",
+    [id, revision, users, enabled])).rows[0].result;
+  const first = await save('p1', 0, [engineer], true);
+  const second = await save('p2', 0, [designer], true);
+  const post = (project, message) => db.query('select public.quote_studio_portal_update_post($1,$2)', [project, message]);
+  const list = async (project) => (await db.query('select public.quote_studio_portal_updates_list($1) as result', [project])).rows[0].result;
+  await asUser(db, engineer);
+  await post('p1', '  Painting complete  ');
+  const firstUpdate = (await list('p1'))[0];
+  assert.equal(firstUpdate.message, 'Painting complete');
+  await assert.rejects(db.query('select public.quote_studio_portal_update_delete($1)', [firstUpdate.id]), /Admin access required/);
+  await assert.rejects(post('p1', '   '), /Enter a project update/);
+  await assert.rejects(post('p2', 'Private'), /unavailable/);
+  await assert.rejects(list('p2'), /unavailable/);
+  await assert.rejects(db.query('select * from public.quote_studio_portal_updates'), /permission denied/);
+  await asUser(db, designer);
+  await post('p2', 'Design approved');
+  await db.exec('reset role; set role anon');
+  const customer = async (token) => (await db.query('select public.quote_studio_portal_customer($1) as result', [token])).rows[0].result;
+  assert.equal((await customer(first.token)).updates[0].message, 'Painting complete');
+  assert.equal((await customer(second.token)).updates[0].message, 'Design approved');
+  await assert.rejects(post('p1', 'Unauthorized'), /permission denied/);
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_portal_update_delete($1)', [firstUpdate.id]);
+  await assert.rejects(db.query('select public.quote_studio_portal_update_delete($1)', [firstUpdate.id]), /no longer exists/);
+  await post('p1', 'Corrected update');
+  await save('p1', 1, [], false);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(customer(first.token), /invalid or has been revoked/);
+  await asUser(db, engineer);
+  await assert.rejects(post('p1', 'After removal'), /unavailable/);
+  await db.exec('reset role');
+  await db.query('update public.quote_studio_members set active = false where user_id = $1', [designer]);
+  await asUser(db, designer);
+  await assert.rejects(list('p2'), /unavailable/);
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({
+    settings:{companyName:'Studio',currency:'INR'}, projects:[{id:'p2',name:'Second',clientName:'Two'}]
+  })]);
+  await db.exec('reset role');
+  assert.equal((await db.query("select count(*)::int as count from public.quote_studio_portal_updates where project_id='p1'")).rows[0].count, 0);
+});
+
+test('new cloud invoices atomically create one project, customer link and Designer assignment', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const designer = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1)', [designer]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','designer',true)", [designer]);
+  await asUser(db, admin);
+  const workspace = {settings:{companyName:'Studio',currency:'INR'},quotes:[],invoices:[],projects:[],deletedProjectIds:[]};
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify(workspace)]);
+  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-abc-123',
+    createdAt:'2026-01-01T10:00:00Z',snapshot:{projectName:'House',clientName:'Customer',clientPhone:'9876543210',
+      clientEmail:'customer@example.test',clientAddress:'Address'}};
+  await asUser(db, designer);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({invoices:[invoice]})]);
+  const assigned = (await db.query('select public.quote_studio_portal_projects_list() as value')).rows[0].value;
+  assert.deepEqual(assigned, [{id:'project-abc-123',name:'House'}]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({invoices:[invoice]})]), /changed/);
+  await db.exec('reset role');
+  const saved = (await db.query('select data from public.quote_studio_workspace')).rows[0].data;
+  assert.equal(saved.projects.length, 1);
+  assert.equal(saved.projects[0].sourceInvoiceId, invoice.id);
+  const portal = (await db.query("select customer_token from public.quote_studio_portal_projects where project_id='project-abc-123'")).rows[0];
+  assert.match(portal.customer_token, /^[0-9a-f]{64}$/);
+  await asUser(db, designer);
+  const invoiceLink = async () => (await db.query("select public.quote_studio_invoice_portal_link('invoice-1') as value")).rows[0].value;
+  assert.deepEqual(await invoiceLink(), {status:'active',token:portal.customer_token});
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',
+    [JSON.stringify({invoices:[{...invoice,portalProjectId:'project-other'}]})]), /project link cannot be changed/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',
+    [JSON.stringify({invoices:[invoice,{...invoice,id:'invoice-2',portalProjectId:'project-def-456'}]})]), /could not be created safely/);
+  await db.exec('reset role');
+  assert.equal((await db.query('select revision from public.quote_studio_workspace')).rows[0].revision, 2);
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 1);
+  await asUser(db, designer);
+  const second = {...invoice,id:'invoice-2',quoteId:'quote-2',portalProjectId:'project-def-456'};
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({invoices:[invoice,second]})]);
+  await db.query('select public.quote_studio_save_workspace(3,$1::jsonb)', [JSON.stringify({invoices:[invoice,second]})]);
+  await db.exec('reset role');
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 2);
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_assignments')).rows[0].count, 2);
+  await asUser(db, admin);
+  await db.query("select public.quote_studio_portal_save('project-abc-123',1,$1::uuid[],false,'',0,'')", [[designer]]);
+  await asUser(db, designer);
+  assert.deepEqual(await invoiceLink(), {status:'disabled'});
+  await asUser(db, viewer);
+  await assert.rejects(invoiceLink(), /access denied/);
+  await asUser(db, admin);
+  await db.query("select public.quote_studio_portal_save('project-abc-123',2,'{}'::uuid[],true,'',0,'')");
+  await asUser(db, designer);
+  await assert.rejects(invoiceLink(), /unavailable/);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(invoiceLink(), /permission denied/);
+});
+
+test('project files require current assignments and explicit document sharing', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const engineer = '88888888-8888-4888-8888-888888888888';
+  const designer = '55555555-5555-4555-8555-555555555555';
+  const photo = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const document = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  await db.query('insert into auth.users values ($1), ($2)', [engineer, designer]);
+  await db.query(`insert into public.quote_studio_members(user_id, workspace, role, active) values
+    ($1, 'real', 'site_engineer', true), ($2, 'real', 'designer', true)`, [engineer, designer]);
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({
+    settings:{companyName:'Studio',currency:'INR'}, projects:[
+      {id:'p1',name:'First',clientName:'One'}, {id:'p2',name:'Second',clientName:'Two'}]
+  })]);
+  await db.query("select public.quote_studio_site_photo_category_save(null,'Bedroom',true,null)");
+  const category = (await db.query('select id from public.quote_studio_site_photo_categories_list()')).rows[0].id;
+  const save = async (id, revision, users, enabled) => (await db.query(
+    "select public.quote_studio_portal_save($1,$2,$3::uuid[],$4,'',0,'') as result",
+    [id, revision, users, enabled])).rows[0].result;
+  const first = await save('p1', 0, [engineer, designer], true);
+  const second = await save('p2', 0, [], true);
+  await asUser(db, engineer);
+  assert.equal((await db.query('select public.quote_studio_portal_file_categories($1) as value', ['p1'])).rows[0].value[0].name, 'Bedroom');
+  await assert.rejects(db.query('select public.quote_studio_portal_file_categories($1)', ['p2']), /unavailable/);
+  await assert.rejects(db.query("select public.quote_studio_portal_folder_reserve('p1',$1,'root','folder')", [engineer]), /permission denied/);
+  await db.exec('reset role; set role service_role');
+  const reserveFolder = (actor, folder) => db.query("select public.quote_studio_portal_folder_reserve('p1',$1,'root',$2) as value", [actor, folder]);
+  assert.equal((await reserveFolder(engineer, 'folder1')).rows[0].value.folderId, 'folder1');
+  assert.equal((await reserveFolder(designer, 'folder2')).rows[0].value.folderId, 'folder1');
+  await assert.rejects(db.query("select public.quote_studio_portal_folder_reserve('p1',$1,'another-root','folder3')", [engineer]), /different Drive connection/);
+  const reserve = (actor, id, driveId, kind, mime, categoryId) => db.query(
+    "select public.quote_studio_portal_file_reserve('p1',$1,$2,$3,$4,'test',$5,100,repeat('a',64),$6) as value",
+    [actor, id, driveId, kind, mime, categoryId]);
+  await assert.rejects(reserve(engineer, document, 'drive-doc', 'document', 'application/pdf', null), /cannot upload/);
+  assert.equal((await reserve(engineer, photo, 'drive-photo', 'photo', 'image/jpeg', category)).rows[0].value.driveId, 'drive-photo');
+  assert.equal((await reserve(engineer, photo, 'other-generated-id', 'photo', 'image/jpeg', category)).rows[0].value.driveId, 'drive-photo');
+  await assert.rejects(reserve(designer, photo, 'drive-other', 'document', 'application/pdf', null), /already in use/);
+  await reserve(designer, document, 'drive-doc', 'document', 'application/pdf', null);
+  await db.query('select public.quote_studio_portal_file_finish($1,$2)', [photo, engineer]);
+  await db.query('select public.quote_studio_portal_file_finish($1,$2)', [document, designer]);
+  await asUser(db, engineer);
+  const staff = (await db.query("select public.quote_studio_portal_files_list('p1') as value")).rows[0].value;
+  assert.deepEqual(staff.map((f) => f.id), [photo]);
+  await assert.rejects(db.query('select public.quote_studio_portal_file_share($1,true)', [photo]), /cannot change sharing/);
+  await asUser(db, designer);
+  await db.query('select public.quote_studio_portal_file_share($1,true)', [document]);
+  await db.exec('reset role; set role anon');
+  const customerFiles = async (token) => (await db.query('select public.quote_studio_portal_customer_files($1) as value', [token])).rows[0].value;
+  assert.deepEqual(new Set((await customerFiles(first.token)).map((f) => f.id)), new Set([photo, document]));
+  assert.deepEqual(await customerFiles(second.token), []);
+  await assert.rejects(db.query('select public.quote_studio_portal_file_customer_info($1,$2)', [photo, first.token]), /permission denied/);
+  await asUser(db, designer);
+  await db.query('select public.quote_studio_portal_file_share($1,false)', [document]);
+  await db.exec('reset role; set role service_role');
+  await assert.rejects(db.query('select public.quote_studio_portal_file_customer_info($1,$2)', [document, first.token]), /unavailable/);
+  assert.equal((await db.query('select public.quote_studio_portal_file_customer_info($1,$2) as value', [photo, first.token])).rows[0].value.driveId, 'drive-photo');
+  await asUser(db, admin);
+  await save('p1', 1, [designer], false);
+  await db.exec('reset role; set role service_role');
+  await assert.rejects(db.query('select public.quote_studio_portal_file_finish($1,$2)', [photo, engineer]), /cannot finish/);
+  await assert.rejects(db.query('select public.quote_studio_portal_file_customer_info($1,$2)', [photo, first.token]), /invalid or has been revoked/);
+});
+
+test('migration refuses to silently narrow an existing Site Engineer role', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  await db.query("update public.quote_studio_roles set modules = '{\"projects\":\"view\"}'::jsonb where workspace = 'real' and id = 'site_engineer'");
+  await assert.rejects(db.exec(await readFile(sqlFile, 'utf8')), /existing site_engineer role has workspace module access/);
+});
+
 test('site photo categories are real-admin-only, retain identities and reject stale edits', async (t) => {
   const db = await database();
   t.after(() => db.close());

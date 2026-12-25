@@ -93,6 +93,8 @@ class QuoteStudioWebClient {
       if (detail?.code === '40001') {
         const error = new Error(path === '/rest/v1/rpc/quote_studio_site_photo_category_save'
           ? 'The category changed elsewhere. Reload and review it before saving.'
+          : path === '/rest/v1/rpc/quote_studio_portal_save'
+            ? 'The project portal settings changed elsewhere. Reload and review them before saving.'
           : 'The workspace changed elsewhere. Reconnect and review your changes before saving.');
         error.code = '40001';
         throw error;
@@ -100,6 +102,12 @@ class QuoteStudioWebClient {
       if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
       if (path === '/rest/v1/rpc/quote_studio_site_photo_category_save'
         && ['22023', '23505'].includes(detail?.code) && typeof detail.message === 'string') throw new Error(detail.message);
+      if (path === '/rest/v1/rpc/quote_studio_portal_save'
+        && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
+      if (path === '/rest/v1/rpc/quote_studio_invoice_portal_link'
+        && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
+      if (['/rest/v1/rpc/quote_studio_portal_update_post','/rest/v1/rpc/quote_studio_portal_update_delete'].includes(path)
+        && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
       if (path === manageUsersPath) {
         if (response.status === 404) throw new Error('User management is not deployed. Deploy the manage-users Edge Function in the Supabase project used by this site.');
         if (typeof detail?.error === 'string') throw new Error(detail.error);
@@ -226,6 +234,122 @@ class QuoteStudioWebClient {
 
   async listSitePhotoCategories() {
     return this.request('/rest/v1/rpc/quote_studio_site_photo_categories_list', { method:'POST', body:{}, token:await this.accessToken() });
+  }
+
+  async listSiteWorkProjects() {
+    return this.request('/rest/v1/rpc/quote_studio_portal_projects_list', {method:'POST', body:{}, token:await this.accessToken()});
+  }
+
+  async listSiteWorkPeople() {
+    return this.request('/rest/v1/rpc/quote_studio_portal_people', {method:'POST', body:{}, token:await this.accessToken()});
+  }
+
+  async invoicePortalLink(invoiceId) {
+    return this.request('/rest/v1/rpc/quote_studio_invoice_portal_link', {
+      method:'POST', body:{p_invoice_id:invoiceId}, token:await this.accessToken()
+    });
+  }
+
+  async whatsAppGroups(body) {
+    const token = await this.accessToken();
+    let response;
+    try {
+      response = await this.fetch(`${this.url}/functions/v1/whatsapp-groups`, {
+        method:'POST', headers:{apikey:this.key, Authorization:`Bearer ${token}`, 'Content-Type':'application/json'},
+        body:JSON.stringify(body), cache:'no-store', signal:AbortSignal.timeout(45000)
+      });
+    } catch (error) {
+      throw new Error(['create','invite'].includes(body.action)
+        ? 'WhatsApp did not confirm the request. Check the group or message status before retrying.'
+        : 'The WhatsApp service could not be reached. Check the connection and deployment.', {cause:error});
+    }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(typeof detail.error === 'string' ? detail.error : `The WhatsApp request failed (${response.status}).`);
+    }
+    return response.json();
+  }
+
+  async listSiteWorkUpdates(projectId) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_updates_list', {
+      method:'POST', body:{p_project_id:projectId}, token:await this.accessToken()
+    });
+  }
+
+  async postSiteWorkUpdate(projectId, message) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_update_post', {
+      method:'POST', body:{p_project_id:projectId, p_message:message}, token:await this.accessToken()
+    });
+  }
+
+  async deleteSiteWorkUpdate(id) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_update_delete', {
+      method:'POST', body:{p_id:id}, token:await this.accessToken()
+    });
+  }
+
+  async listSiteWorkFiles(projectId) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_files_list', {
+      method:'POST', body:{p_project_id:projectId}, token:await this.accessToken()
+    });
+  }
+
+  async listSiteWorkFileCategories(projectId) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_file_categories', {
+      method:'POST', body:{p_project_id:projectId}, token:await this.accessToken()
+    });
+  }
+
+  async shareSiteWorkFile(id, shared) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_file_share', {
+      method:'POST', body:{p_id:id, p_shared:shared}, token:await this.accessToken()
+    });
+  }
+
+  async siteWorkFileRequest(body, binary = false) {
+    const token = await this.accessToken();
+    let response;
+    try {
+      response = await this.fetch(`${this.url}/functions/v1/portal-files`, {
+        method:'POST', headers:{apikey:this.key, Authorization:`Bearer ${token}`,
+          ...(body instanceof FormData ? {} : {'Content-Type':'application/json'})},
+        body:body instanceof FormData ? body : JSON.stringify(body), cache:'no-store', signal:AbortSignal.timeout(180000)
+      });
+    } catch (error) {
+      throw new Error('The project file service could not be reached. Check the connection and deployment.', {cause:error});
+    }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(typeof detail.error === 'string' ? detail.error : `The project file request failed (${response.status}).`);
+    }
+    return binary ? response.blob() : response.json();
+  }
+
+  async uploadSiteWorkFile(projectId, id, kind, categoryId, file) {
+    const form = new FormData();
+    form.set('action','upload');
+    form.set('projectId',projectId);
+    form.set('id',id);
+    form.set('kind',kind);
+    if (categoryId) form.set('categoryId',categoryId);
+    form.set('file',file);
+    return this.siteWorkFileRequest(form);
+  }
+
+  async downloadSiteWorkFile(projectId, id) {
+    return this.siteWorkFileRequest({action:'download',projectId,id}, true);
+  }
+
+  async provisionSiteWorkFolder(projectId) {
+    return this.siteWorkFileRequest({action:'provision',projectId});
+  }
+
+  async saveSiteWorkSettings(project, assignees, settings) {
+    return this.request('/rest/v1/rpc/quote_studio_portal_save', {method:'POST', token:await this.accessToken(), body:{
+      p_project_id:project.id, p_revision:project.revision, p_assignees:assignees,
+      p_enabled:settings.enabled, p_update:settings.update, p_reminder_amount:settings.reminderAmount,
+      p_reminder_message:settings.reminderMessage
+    }});
   }
 
   async saveSitePhotoCategory(id, name, active, revision) {

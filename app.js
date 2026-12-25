@@ -2565,6 +2565,10 @@ function hydrateState(value) {
       && typeof invoice.quoteId === 'string'
       && typeof invoice.number === 'string')) {
     const snapshot = normalizeInvoiceSnapshot(entry.snapshot, entry.number, packages, defaults.settings.terms, value.settings);
+    if (entry.portalProjectId !== undefined && (typeof entry.portalProjectId !== 'string'
+      || !/^project-[a-z0-9-]{1,190}$/.test(entry.portalProjectId))) {
+      throw new Error(`Invoice ${entry.number} has an invalid project link.`);
+    }
     if (entry.deletedPayments !== undefined && (!Array.isArray(entry.deletedPayments)
       || entry.deletedPayments.some((payment) => !payment || typeof payment.id !== 'string' || !payment.id
         || typeof payment.amount !== 'number' || !Number.isFinite(payment.amount) || payment.amount <= 0
@@ -2619,6 +2623,7 @@ function hydrateState(value) {
       number: entry.number,
       quoteId: entry.quoteId,
       quoteNumber: String(entry.quoteNumber || ''),
+      ...(entry.portalProjectId ? { portalProjectId: entry.portalProjectId } : {}),
       issueDate: snapshot.issueDate,
       clientName: snapshot.clientName,
       projectName: snapshot.projectName,
@@ -3373,7 +3378,9 @@ function updateNavigation() {
   document.querySelectorAll('[data-nav]').forEach((button) => {
     const historyAvailable = driveHistoryReady && navigator.onLine;
     button.hidden = button.dataset.nav === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
-      : !hasPermission(permissionForView(button.dataset.nav));
+      : button.dataset.nav === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
+        : button.dataset.nav === 'utility-tools' ? !window.quoteStudioUtilityToolsAvailable?.()
+        : !hasPermission(permissionForView(button.dataset.nav));
     button.classList.toggle(
       'is-active',
       button.dataset.nav === activeNavigation && (historyAvailable || currentView === 'settings')
@@ -3403,9 +3410,11 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
-  if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.() : !hasPermission(permissionForView(requestedView))) {
+  if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
+    : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
+      : requestedView === 'utility-tools' ? !window.quoteStudioUtilityToolsAvailable?.() : !hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
     view = 'dashboard';
   }
@@ -3488,6 +3497,8 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     leads: 'Lead management',
     projects: 'Project management',
     'project-files': 'Project Files',
+    'site-work': 'Site work',
+    'utility-tools': 'Utility Tools',
     reports: 'Reports',
     bookkeeping: 'Bookkeeping',
     builder: quote ? `Quotation ${quote.number}` : 'New quotation',
@@ -3524,6 +3535,8 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else if (currentView === 'leads') pageContent.innerHTML = renderLeads();
   else if (currentView === 'projects') pageContent.innerHTML = renderProjects();
   else if (currentView === 'project-files') pageContent.innerHTML = window.renderQuoteStudioProjectFiles();
+  else if (currentView === 'site-work') pageContent.innerHTML = window.renderQuoteStudioSiteWork();
+  else if (currentView === 'utility-tools') pageContent.innerHTML = window.renderQuoteStudioUtilityTools();
   else if (currentView === 'builder' && quote) pageContent.innerHTML = quote.approvals?.length ? renderApprovedQuote(quote) : renderBuilder(quote);
   else if (currentView === 'builder') {
     currentView = 'dashboard';
@@ -7571,12 +7584,12 @@ function renderInvoiceEscalation(contacts) {
     <section class="invoice-escalation" aria-label="Escalation path">
       <div class="invoice-escalation-intro">
         <svg class="invoice-escalation-guide" viewBox="0 0 64 64" aria-hidden="true">
-          <circle cx="32" cy="32" r="30" fill="#e2eee2"/>
-          <path d="M17 53c1-10 7-15 15-15s14 5 15 15" fill="#547d60"/>
+          <circle cx="32" cy="32" r="30" fill="#fff3df"/>
+          <path d="M17 53c1-10 7-15 15-15s14 5 15 15" fill="#fba827"/>
           <circle cx="32" cy="27" r="11" fill="#f3c7a2"/>
-          <path d="M21 27c0-10 5-15 12-15 7 0 11 5 11 13-5 0-9-3-11-7-2 5-6 8-12 9" fill="#354a3c"/>
-          <circle cx="28" cy="28" r="1.2" fill="#354a3c"/><circle cx="36" cy="28" r="1.2" fill="#354a3c"/>
-          <path d="M28 33c2 2 6 2 8 0M18 28c0-9 5-17 14-17s14 8 14 17M17 26h4v8h-4zM43 26h4v8h-4zM46 34c0 5-4 7-9 7" fill="none" stroke="#315a46" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M21 27c0-10 5-15 12-15 7 0 11 5 11 13-5 0-9-3-11-7-2 5-6 8-12 9" fill="#59442d"/>
+          <circle cx="28" cy="28" r="1.2" fill="#59442d"/><circle cx="36" cy="28" r="1.2" fill="#59442d"/>
+          <path d="M28 33c2 2 6 2 8 0M18 28c0-9 5-17 14-17s14 8 14 17M17 26h4v8h-4zM43 26h4v8h-4zM46 34c0 5-4 7-9 7" fill="none" stroke="#8e6229" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <div><strong>We're here to help</strong><span>${contacts.length > 1 ? 'Call the first person below. If your concern is not resolved, follow the arrows to the next level.' : 'For help with your project, call your contact below.'}</span></div>
       </div>
@@ -7659,6 +7672,7 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
       ${useCurrentTerms && state.settings.termsImage ? `<img class="quote-terms-image" src="${escapeHtml(state.settings.termsImage)}" alt="Terms and conditions illustration">` : ''}
       ${isInvoice ? renderInvoiceEscalation(quote.escalation) : ''}
       ${isInvoice ? renderInvoiceProcess(quote) : ''}
+      ${invoice ? '<section class="invoice-portal-link" data-invoice-portal hidden></section>' : ''}
 
       <div class="document-bottom">
         <section class="quote-signatures" aria-label="${isInvoice ? 'Invoice acknowledgement' : 'Quotation acceptance'}">
@@ -8710,18 +8724,46 @@ function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
   watermark = normalizeWatermark(watermark);
   const exportPaper = paper.cloneNode(true);
   exportPaper.classList.add('pdf-render');
-  const worker = window.html2pdf()
+  const privateLink = !!paper.querySelector?.('[data-invoice-portal] a');
+  let worker = window.html2pdf()
     .set({
       margin: [10, 12, 10, 12],
       filename: fileName,
       image: { type: 'jpeg', quality: 0.98 },
+      enableLinks: !privateLink,
       html2canvas: { scale: 2, backgroundColor: '#ffffff', useCORS: false },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
       pagebreak: { mode: ['css', 'legacy'] }
     })
     .from(exportPaper);
+  if (privateLink) {
+    let links = [];
+    // html2pdf's hyperlink plugin shares its link list across concurrent exports.
+    worker = worker.toContainer().then(function () {
+      const {container, pageSize} = this.prop;
+      const bounds = container.getBoundingClientRect();
+      const factor = 72 / 96 / pageSize.k;
+      links = Array.from(container.querySelectorAll('a')).flatMap((anchor) =>
+        Array.from(anchor.getClientRects(), (rect) => {
+          const top = (rect.top - bounds.top) * factor;
+          return {url:anchor.href, page:Math.floor(top / pageSize.inner.height) + 1,
+            x:12 + (rect.left - bounds.left) * factor, y:10 + top % pageSize.inner.height,
+            width:rect.width * factor, height:rect.height * factor};
+        }));
+      if (!links.some((link) => link.url === paper.querySelector('[data-invoice-portal] a').href)) {
+        throw new Error('The customer link could not be positioned in the PDF.');
+      }
+    }).toPdf().get('pdf').then((pdf) => {
+      for (const link of links) {
+        if (link.page > pdf.getNumberOfPages()) throw new Error('The customer link is outside the PDF.');
+        pdf.setPage(link.page);
+        pdf.link(link.x, link.y, link.width, link.height, {url:link.url});
+      }
+      pdf.setPage(pdf.getNumberOfPages());
+    });
+  }
   if (watermark.mode === 'none') return worker;
-  return worker.toPdf().get('pdf').then(async (pdf) => {
+  return (privateLink ? worker : worker.toPdf()).get('pdf').then(async (pdf) => {
     const image = await createWatermarkOverlay(watermark);
     const width = pdf.internal.pageSize.getWidth();
     const height = pdf.internal.pageSize.getHeight();
@@ -8947,11 +8989,13 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     state.settings
   );
   const initialVersionId = makeId('invoice-version');
+  const portalProjectId = window.quoteStudioInvoiceProjectEnabled?.() ? makeId('project') : '';
   const invoice = {
     id: invoiceId,
     number: invoiceNumber,
     quoteId: quote.id,
     quoteNumber: quote.number,
+    ...(portalProjectId ? { portalProjectId } : {}),
     issueDate: normalizedSnapshot.issueDate,
     clientName: normalizedSnapshot.clientName,
     projectName: normalizedSnapshot.projectName,
@@ -8970,8 +9014,20 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   const previousInvoiceId = state.currentInvoiceId;
   const previousActivity = state.activityLog;
   const previousQuote = { ...quote };
+  const previousProjects = state.projects;
   state.nextInvoiceSequence += 1;
   state.invoices.unshift(invoice);
+  if (portalProjectId && hasPermission('view.projects')) {
+    state.projects = [...state.projects, {
+      id: portalProjectId, sourceLeadId: '', sourceInvoiceId: invoiceId,
+      name: normalizedSnapshot.projectName.trim() || `Invoice ${invoiceNumber}`,
+      clientName: normalizedSnapshot.clientName.trim(), phone: normalizedSnapshot.clientPhone,
+      email: normalizedSnapshot.clientEmail, address: normalizedSnapshot.clientAddress,
+      googleLocation: '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
+      budget: 0, progress: { history: [], deletedIds: [] }, amountPaid: 0, payments: [], notes: '', tasks: [],
+      createdAt: now, updatedAt: now
+    }];
+  }
   state.currentInvoiceId = invoice.id;
   if (!quote.approvals?.length) {
     quote.status = 'saved';
@@ -8983,13 +9039,16 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   if (!saveState()) {
     state.nextInvoiceSequence -= 1;
     state.invoices = state.invoices.filter((entry) => entry.id !== invoice.id);
+    state.projects = previousProjects;
     state.currentInvoiceId = previousInvoiceId;
     state.activityLog = previousActivity;
     Object.assign(quote, previousQuote);
     return;
   }
   showView('invoice');
-  showToast(`${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`);
+  showToast(portalProjectId
+    ? `${invoice.number} was created from quotation ${quote.number}. The project and customer link will be created when the cloud save completes.`
+    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`);
 }
 
 function readInvoiceDraftItems() {
@@ -9537,10 +9596,40 @@ function invoicePdfFileName(invoice) {
   return `Invoice - ${[safePart(invoice.number), safePart(invoice.clientName)].filter(Boolean).join(' - ') || 'Invoice'}.pdf`;
 }
 
+async function prepareInvoicePortal(invoice, paper) {
+  if (typeof window.quoteStudioInvoicePortalLink !== 'function') {
+    if (invoice.portalProjectId) throw new Error('Open this invoice in the cloud workspace to include its customer link.');
+    return;
+  }
+  const section = paper?.querySelector('[data-invoice-portal]');
+  if (!section) throw new Error('The invoice portal section is unavailable. Reopen the invoice.');
+  const fingerprint = JSON.stringify([invoice, state.settings]);
+  section.hidden = true;
+  section.replaceChildren();
+  const url = await window.quoteStudioInvoicePortalLink(invoice);
+  if (currentView !== 'invoice' || state.currentInvoiceId !== invoice.id
+    || document.getElementById('salesInvoicePaper') !== paper || editingInvoiceId === invoice.id || currentInvoiceVersionId
+    || JSON.stringify([state.invoices.find((item) => item.id === invoice.id), state.settings]) !== fingerprint) {
+    throw new Error('The invoice changed. Open it again before exporting.');
+  }
+  section.hidden = !url;
+  if (!url) {
+    section.replaceChildren();
+    return;
+  }
+  if (typeof window.qrcode !== 'function') throw new Error('The customer QR component did not load. Refresh and try again.');
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  section.innerHTML = `<img src="${escapeHtml(qr.createDataURL(6, 24))}" alt="Customer project portal QR code">
+    <div><strong>Follow your project</strong><p>Scan the QR code or <a href="${escapeHtml(url)}">open your private project portal</a> for updates and documents.</p></div>`;
+}
+
 async function exportSalesInvoicePdf(invoice, forPrint = false) {
   try {
     let fileName;
     const paper = document.getElementById('salesInvoicePaper');
+    await prepareInvoicePortal(invoice, paper);
     await preparePdfImages(paper);
     if (window.quoteStudio?.exportPdf) {
       const result = await exportDesktopPdf(paper, {
@@ -9581,6 +9670,7 @@ async function prepareInvoiceShare(invoice, button) {
   try {
     if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
     const paper = document.getElementById('salesInvoicePaper');
+    await prepareInvoicePortal(invoice, paper);
     const fingerprint = JSON.stringify([invoice, state.settings]);
     const paperMarkup = paper?.outerHTML;
     const isCurrent = () => currentView === 'invoice' && state.currentInvoiceId === invoice.id

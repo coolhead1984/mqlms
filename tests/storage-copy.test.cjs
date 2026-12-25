@@ -104,10 +104,11 @@ test('cloud status and save messages use workspace wording without modifying use
 
 test('web build produces cloud and isolated demo shells without Drive claims', () => {
   const writes = new Map();
+  const copied = [];
   const fakeFs = {
     readFileSync: fs.readFileSync,
     mkdirSync() {},
-    copyFileSync() {},
+    copyFileSync: (_source, target) => copied.push(path.basename(target)),
     writeFileSync: (file, content) => writes.set(path.basename(file), content)
   };
   const code = fs.readFileSync(path.join(root, 'web', 'build.cjs'), 'utf8');
@@ -122,6 +123,13 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   }
   assert.match(writes.get('index.html'), /Sign in required/);
   assert.match(writes.get('index.html'), /web\/bridge\.js[\s\S]*web\/demo\.js[\s\S]*app\.js/);
+  assert.match(writes.get('index.html'), /data-nav="site-work"/);
+  assert.match(writes.get('index.html'), /web\/site-work\.js/);
+  assert.match(writes.get('index.html'), /data-nav="utility-tools"/);
+  assert.match(writes.get('index.html'), /web\/utility-tools\.js/);
+  assert.ok(copied.includes('qrcode.js'));
+  assert.ok(copied.includes('qrcode-generator.LICENSE.txt'));
+  for (const name of ['portal.html','portal.js','portal.css']) assert.ok(copied.includes(name));
   assert.match(writes.get('demo.html'), /Demo tab storage/);
   assert.match(writes.get('demo.html'), /web\/demo\.js/);
 });

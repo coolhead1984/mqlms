@@ -6,6 +6,17 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+test('shipped PDF bundle contains the locked, patched DOMPurify version', () => {
+  const root = path.join(__dirname, '..');
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const version = lock.packages['node_modules/dompurify'].version;
+  assert.ok(version.localeCompare('3.5.0', undefined, {numeric: true}) >= 0);
+  const bundle = fs.readFileSync(path.join(root, 'assets', 'html2pdf.bundle.min.js'), 'utf8');
+  const license = fs.readFileSync(path.join(root, 'assets', 'html2pdf.bundle.min.js.LICENSE.txt'), 'utf8');
+  assert.ok(bundle.includes(`.version="${version}"`));
+  assert.ok(license.includes(`DOMPurify ${version}`));
+});
+
 function appContext() {
   const element = { classList: { toggle() {}, add() {}, remove() {} }, lastChild: {}, innerHTML: '', querySelectorAll: () => [] };
   const context = vm.createContext({
@@ -80,6 +91,66 @@ function invoiceShareContext() {
   `, context);
   return context;
 }
+
+test('invoice portal export embeds a locally generated QR and clickable private link', async () => {
+  const context = appContext();
+  context.qrFactory = require('qrcode-generator');
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.currentInvoiceId = state.invoices[0].id;
+    currentView = 'invoice';
+    const section = { hidden:true, innerHTML:'', replaceChildren() { this.innerHTML = ''; } };
+    const paper = { querySelector: () => section };
+    document.getElementById = () => paper;
+    window.qrcode = qrFactory;
+    window.quoteStudioInvoicePortalLink = async () => 'https://studio.example/portal.html#' + 'a'.repeat(64);
+  `, context);
+  await vm.runInContext('prepareInvoicePortal(state.invoices[0], paper)', context);
+  const html = vm.runInContext('section.innerHTML', context);
+  assert.match(html, /data:image\/gif;base64,/);
+  assert.match(html, /href="https:\/\/studio\.example\/portal\.html#a{64}"/);
+  assert.equal(vm.runInContext('section.hidden', context), false);
+  vm.runInContext('window.quoteStudioInvoicePortalLink = async () => null', context);
+  await vm.runInContext('prepareInvoicePortal(state.invoices[0], paper)', context);
+  assert.equal(vm.runInContext('section.hidden', context), true);
+  assert.equal(vm.runInContext('section.innerHTML', context), '');
+});
+
+test('generated customer QR decodes to the complete private URL', () => {
+  const qrcode = require('qrcode-generator');
+  const jsQR = require('jsqr');
+  const url = `https://studio.example/portal.html#${'a'.repeat(64)}`;
+  const qr = qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const scale = 5, margin = 4, size = (qr.getModuleCount() + margin * 2) * scale;
+  const pixels = new Uint8ClampedArray(size * size * 4).fill(255);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const row = Math.floor(y / scale) - margin, col = Math.floor(x / scale) - margin;
+    if (row >= 0 && col >= 0 && row < qr.getModuleCount() && col < qr.getModuleCount() && qr.isDark(row, col)) {
+      const offset = (y * size + x) * 4;
+      pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = 0;
+    }
+  }
+  assert.equal(jsQR(pixels, size, size)?.data, url);
+});
+
+test('invoice portal export stops if the invoice changes while its link is loading', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeSampleHistory(makeDefaultState());
+    state.currentInvoiceId = state.invoices[0].id;
+    currentView = 'invoice';
+    const section = {hidden:false,replaceChildren() {}};
+    const paper = {querySelector:() => section};
+    document.getElementById = () => paper;
+    window.quoteStudioInvoicePortalLink = () => new Promise((resolve) => { releasePortal = resolve; });
+  `, context);
+  const pending = vm.runInContext('prepareInvoicePortal(state.invoices[0], paper)', context);
+  vm.runInContext("state.invoices[0].snapshot.clientName = 'Changed'; releasePortal('https://studio.example/portal.html#a')", context);
+  await assert.rejects(pending, /invoice changed/i);
+  assert.equal(vm.runInContext('section.hidden', context), true);
+});
 
 test('payment statement PDF uses a wide proportional logo container', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8');
@@ -213,6 +284,7 @@ test('invoice sharing handles cancellation and prevents sharing stale or unautho
   const duringPreparation = invoiceShareContext();
   vm.runInContext('preparePdfImages = () => new Promise((resolve) => { releaseImages = resolve; });', duringPreparation);
   const preparation = vm.runInContext('prepareInvoiceShare(state.invoices[0], trigger)', duringPreparation);
+  await Promise.resolve();
   vm.runInContext("state.invoices[0].snapshot.clientPhone = '0000000000'; releaseImages();", duringPreparation);
   await preparation;
   assert.equal(vm.runInContext('typeof dialog', duringPreparation), 'undefined');

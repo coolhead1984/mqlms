@@ -49,10 +49,10 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
       <label class="field-group"><span class="field-label">Role name</span><input class="form-control" name="name" required maxlength="80" value="${escapeHtml(role.name || '')}"></label>
     </div><div class="form-grid form-grid-three">${QuoteStudioAccess.modules.map(([id,name,,edit]) => `<label class="field-group">
       <span class="field-label">${name}</span><select class="form-control" name="module-${id}">
-        ${[['none','No access'],['view','View'],...(edit.length ? [['edit','View & edit']] : [])].map(([level,label]) =>
+        ${[['none','No access'],...(role.id === 'site_engineer' && workspace() === 'real' ? [] : [['view','View'],...(edit.length ? [['edit','View & edit']] : [])])].map(([level,label]) =>
           `<option value="${level}" ${(role.modules?.[id] || 'none') === level ? 'selected' : ''}>${label}</option>`).join('')}
       </select></label>`).join('')}</div>
-      <p class="field-help">Bookkeeping requires Invoices View for balances; project-linked expenses and customer advances, which follow project work progress, need Projects View. Dashboard and Reports show data from the other modules this role can view. User/role management and workspace resets remain Admin-only. Admin-only customer deletion preserves linked history.</p>
+      <p class="field-help">${role.id === 'site_engineer' && workspace() === 'real' ? 'Site Engineers can access only projects assigned under Site work.' : 'Bookkeeping requires Invoices View for balances; project-linked expenses and customer advances, which follow project work progress, need Projects View. Dashboard and Reports show data from the other modules this role can view. User/role management and workspace resets remain Admin-only. Admin-only customer deletion preserves linked history.'}</p>
       <button class="button button-secondary" type="submit" ${!loaded || loading ? 'disabled' : ''}>${role.id ? 'Save role' : 'Add role'}</button></form>`;
   const originalSettings = renderSettings;
   renderSettings = () => {

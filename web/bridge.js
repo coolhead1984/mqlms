@@ -19,6 +19,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let webReadOnly = false;
   let webWorkspace = '';
   let verifiedUserId = '';
+  let accessEpoch = 0;
   let recoveryAuthorized = false;
   let legacySalesRecovery = false;
   let storageCleanupError = '';
@@ -114,10 +115,44 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   const signOutButton = document.getElementById('webSignOutAction');
   const mobileSignOutButton = document.getElementById('mobileSignOutAction');
   window.quoteStudioProjectFilesAvailable = () => driveHistoryReady && QuoteStudioAccess.projectFilesAllowed(webRole, webWorkspace);
+  window.quoteStudioSiteWorkAvailable = () => driveHistoryReady && webWorkspace === 'real'
+    && ['admin', 'designer', 'site_engineer'].includes(webRole);
+  window.quoteStudioUtilityToolsAvailable = () => driveHistoryReady && webWorkspace === 'real' && webRole === 'admin';
+  window.quoteStudioInvoiceProjectEnabled = () => window.quoteStudioSiteWorkAvailable()
+    && ['admin', 'designer'].includes(webRole);
+  window.quoteStudioInvoicePortalLink = async (invoice) => {
+    if (webWorkspace !== 'real') return null;
+    if (!window.quoteStudioInvoiceProjectEnabled()) {
+      if (invoice.portalProjectId && !window.confirm('Your account cannot access this project link. Export without a link or QR code?')) {
+        throw new Error('Invoice export canceled. Ask an assigned Designer or Admin to include the customer link.');
+      }
+      return null;
+    }
+    if (saveGeneration > savedGeneration || driveSyncInProgress) throw new Error('Wait for the cloud save to finish before exporting the invoice.');
+    const requestEpoch = accessEpoch;
+    const result = await client.invoicePortalLink(invoice.id);
+    if (requestEpoch !== accessEpoch || !window.quoteStudioInvoiceProjectEnabled()) throw new Error('Your session changed. Open the invoice again.');
+    if (result?.status === 'unlinked') return null;
+    if (result?.status === 'disabled') {
+      if (window.confirm('The customer link is disabled. Export this invoice without a project link or QR code?')) return null;
+      throw new Error('Invoice export canceled. An Admin can enable the customer link in Site work.');
+    }
+    if (result?.status !== 'active' || typeof result.token !== 'string' || !/^[0-9a-f]{64}$/.test(result.token)) {
+      throw new Error('The customer link returned by the workspace is invalid.');
+    }
+    const url = new URL('portal.html', window.location.href);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) {
+      throw new Error('Use HTTPS to include the customer link on an invoice.');
+    }
+    url.hash = result.token;
+    return url.href;
+  };
   if (!signOutButton) throw new Error('The web sign-out control is missing.');
   showView = (view, options) => {
-    const canOpen = (page) => page === 'project-files' ? window.quoteStudioProjectFilesAvailable() : hasPermission(permissionForView(page));
-    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files']
+    const canOpen = (page) => page === 'project-files' ? window.quoteStudioProjectFilesAvailable()
+      : page === 'site-work' ? window.quoteStudioSiteWorkAvailable()
+        : page === 'utility-tools' ? window.quoteStudioUtilityToolsAvailable() : hasPermission(permissionForView(page));
+    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files','site-work']
       .find(canOpen);
     if (driveHistoryReady && !home) {
       updateNavigation();
@@ -172,10 +207,23 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
     const revision = fileId === '' ? 0 : Number(fileId);
     const data = JSON.parse(content);
+    const previousInvoiceIds = new Set((savedWorkspace?.invoices || []).map((invoice) => invoice.id));
+    const newProjectIds = (savedWorkspace ? data.invoices || [] : []).filter((invoice) => invoice.portalProjectId && !previousInvoiceIds.has(invoice.id))
+      .map((invoice) => invoice.portalProjectId);
     if (webWorkspace === 'demo' && replacingHistory) await client.resetDemo(revision, data);
     else await client.saveWorkspace(revision, data);
     observedRevision = revision + 1;
     savedWorkspace = writeSnapshot(data);
+    if (webWorkspace === 'real' && ['admin', 'designer'].includes(webRole)) {
+      const currentEpoch = accessEpoch;
+      for (const projectId of newProjectIds) {
+        void client.provisionSiteWorkFolder(projectId).catch((error) => {
+          if (currentEpoch !== accessEpoch) return;
+          const detail = error instanceof Error ? error.message : 'The Drive folder could not be created.';
+          showToast(`Project saved, but its Drive folder needs attention. Retry in Site work. ${detail}`, true);
+        });
+      }
+    }
     return { id: String(revision + 1) };
   };
 
@@ -253,6 +301,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       ? '<span class="privacy-indicator"><span></span>DEMO WORKSPACE</span><p>Fictional data, separate from your real workspace.</p>'
       : '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span><p>Web preview</p>';
     verifiedUserId = user.id;
+    accessEpoch += 1;
     recoveryAuthorized = false;
     if (webWorkspace === 'demo' && webRole === 'admin') {
       const workspace = await client.readWorkspace();
@@ -415,6 +464,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
           window.quoteStudioCloudDemo = false;
           if (footer) footer.innerHTML = '<span class="privacy-indicator"><span></span>CLOUD WORKSPACE</span><p>Web preview</p>';
           verifiedUserId = '';
+          accessEpoch += 1;
           recoveryAuthorized = false;
           localDrafts = null;
           state = makeDefaultState();
@@ -453,5 +503,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   };
   window.installQuoteStudioUsers({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
   window.installQuoteStudioSitePhotos({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
+  window.installQuoteStudioSiteWork({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
+    sessionVersion:() => accessEpoch,role:() => webRole,isAdmin:() => driveHistoryReady && webRole === 'admin'});
+  window.installQuoteStudioUtilityTools({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
+    sessionVersion:() => accessEpoch});
   window.installQuoteStudioProjectFiles({client, isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
 };
