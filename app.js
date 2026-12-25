@@ -2027,6 +2027,15 @@ function emptyInvoiceProcess() {
   return { revision: '', ancestors: [], title: 'Project Crew Process', milestones: [] };
 }
 
+function defaultInvoiceProcessContent() {
+  return { title: 'Project Crew Process', milestones: [
+    { id: 'default-process-p1', code: 'P1', description: '3D design sign-off by La Casa and the client.', basisPoints: 1000 },
+    { id: 'default-process-p2', code: 'P2', description: 'False ceiling work and material procurement.', basisPoints: 5000 },
+    { id: 'default-process-p3', code: 'P3', description: 'Installation of carcasses and doors; handles to be fitted later.', basisPoints: 3000 },
+    { id: 'default-process-p4', code: 'P4', description: 'Wallpaper, cushions and mirrors installation, followed by site cleaning.', basisPoints: 1000 }
+  ] };
+}
+
 function normalizeInvoiceProcessContent(value) {
   if (!value || typeof value !== 'object' || typeof value.title !== 'string' || !value.title.trim()
     || value.title.length > 120 || !Array.isArray(value.milestones)) {
@@ -2063,6 +2072,11 @@ function normalizeInvoiceProcess(value) {
     throw new Error('The invoice process settings have no revision.');
   }
   return { revision: value.revision, ancestors: [...value.ancestors], ...content };
+}
+
+function invoiceProcessForUse(value) {
+  const process = normalizeInvoiceProcess(value);
+  return process.revision ? process : { ...process, ...defaultInvoiceProcessContent() };
 }
 
 function mergeInvoiceProcess(first, second) {
@@ -4879,7 +4893,7 @@ function makeSampleHistory(base) {
     return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone,
       ...(employee.photo ? { photo: employee.photo } : {}) };
   }) : [];
-  const process = normalizeInvoiceProcess(base.settings.invoiceProcess);
+  const process = invoiceProcessForUse(base.settings.invoiceProcess);
   for (let index = 1; index <= 10; index += 1) {
     const suffix = String(index).padStart(2, '0');
     const quoteDate = dateDaysAgo(60 - index * 3);
@@ -6551,7 +6565,7 @@ function renderInvoiceTeamSettings() {
       <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required. Assign at most one default employee per role. Photos are optional PNG, JPEG or WebP files up to 512 KB.</p>
       <div id="invoiceTeamEmployees">${team.employees.map((entry) => renderInvoiceTeamEmployee(entry, team.roles)).join('')}</div>
       <button class="button button-secondary" type="button" data-action="add-team-employee">+ Add employee</button>
-      <h3>Escalation roles, in order</h3><p class="field-help">For example: Site Engineer, 3D Designer, Project Manager. Each role requires an employee when an invoice is created. Leave this list empty to create invoices without a matrix.</p>
+      <h3>Escalation roles, in order</h3><p class="field-help">For example: Site Engineer, 3D Designer, Project Manager. Select an employee for each included role when creating an invoice; you can remove roles for that invoice. Leave this list empty to create invoices without a matrix.</p>
       <div id="invoiceTeamRoles">${team.roles.map(renderInvoiceTeamRole).join('')}</div>
       <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="add-team-role">+ Add role</button>
       <button class="button button-primary" type="submit">Save employees and roles</button></div>
@@ -6659,7 +6673,7 @@ function renderInvoiceProcessRow(entry = { id: '', code: '', description: '', ba
 }
 
 function renderInvoiceProcessSettings() {
-  const process = state.settings.invoiceProcess;
+  const process = invoiceProcessForUse(state.settings.invoiceProcess);
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Process configuration</h2>
     <p>Configure the payment schedule shown after the invoice terms. These milestones are separate from project progress.</p></div></div>
     <form id="invoiceProcessSettingsForm" class="section-card-body">
@@ -6702,7 +6716,7 @@ function saveInvoiceProcessSettings(form) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Invoice process settings are invalid.', true);
   }
-  if (next.title === previous.title && sameJsonData(next.milestones, previous.milestones)) {
+  if (previous.revision && next.title === previous.title && sameJsonData(next.milestones, previous.milestones)) {
     return showToast('Invoice process configuration is unchanged.');
   }
   const updatedAt = state.settings.updatedAt;
@@ -8726,21 +8740,24 @@ function openInvoiceAssignmentDialog(quoteId) {
   }
   const team = state.settings.invoiceTeam;
   if (!team.roles.length) return createInvoiceFromQuote(quoteId, []);
-  if (!team.employees.length) return showToast('Add employees in Settings > Invoice before creating this invoice.', true);
   const workspace = state;
   const account = driveAccountEmail;
   const revision = team.revision;
   const processRevision = state.settings.invoiceProcess.revision;
   const dialog = document.createElement('dialog');
   dialog.className = 'quote-leave-dialog';
-  dialog.innerHTML = `<form><h2>Assign invoice responsibilities</h2><p>Select an employee for every escalation role.</p>
-    <div class="invoice-assignment-fields">${team.roles.map((role) => `<label class="field-group"><span class="field-label">${escapeHtml(role.name)}</span>
+  dialog.innerHTML = `<form><h2>Assign invoice responsibilities</h2><p>Select an employee for each role, or remove roles not needed on this invoice. To restore a removed role, cancel and reopen this dialog.</p>
+    ${team.employees.length ? '' : '<p>Add employees in Settings > Invoice, or remove all roles to continue without an escalation matrix.</p>'}
+    <div class="invoice-assignment-fields">${team.roles.map((role) => `<div class="invoice-assignment-row" data-assignment-row><label class="field-group"><span class="field-label">${escapeHtml(role.name)}</span>
       <select class="form-control" data-assignment-role="${escapeHtml(role.id)}" required><option value="">Select employee</option>
         ${team.employees.map((employee) => `<option value="${escapeHtml(employee.id)}" ${employee.roleId === role.id ? 'selected' : ''}>${escapeHtml(employee.name)} · ${escapeHtml(employee.phone)}</option>`).join('')}
-      </select></label>`).join('')}</div>
+      </select></label><button class="button button-secondary" type="button" data-remove-assignment aria-label="Remove ${escapeHtml(role.name)} from this invoice">Remove</button></div>`).join('')}</div>
     <div class="print-actions"><button class="button" type="button" data-choice="cancel">Cancel</button><button class="button button-primary" type="submit">Create invoice</button></div></form>`;
   document.body.append(dialog);
   dialog.querySelector('[data-choice="cancel"]').addEventListener('click', () => dialog.close());
+  dialog.querySelectorAll('[data-remove-assignment]').forEach((button) => {
+    button.addEventListener('click', () => button.closest('[data-assignment-row]').remove());
+  });
   dialog.querySelector('form').addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress
@@ -8802,17 +8819,23 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   delete snapshot.escalation;
   delete snapshot.invoiceProcess;
   const team = state.settings.invoiceTeam;
-  if (assignments.length !== team.roles.length || team.roles.some((role, index) =>
-    assignments[index]?.roleId !== role.id || !team.employees.some((employee) => employee.id === assignments[index].employeeId))) {
-    return showToast('Select an employee for every configured escalation role before creating the invoice.', true);
+  const assignedEmployees = new Map();
+  for (const assignment of assignments) {
+    if (!team.roles.some((role) => role.id === assignment.roleId) || assignedEmployees.has(assignment.roleId)
+      || !team.employees.some((employee) => employee.id === assignment.employeeId)) {
+      return showToast('Select a valid employee for each included escalation role before creating the invoice.', true);
+    }
+    assignedEmployees.set(assignment.roleId, assignment.employeeId);
   }
-  if (team.roles.length) snapshot.escalation = team.roles.map((role, index) => {
-    const employee = team.employees.find((entry) => entry.id === assignments[index].employeeId);
+  const includedRoles = team.roles.filter((role) => assignedEmployees.has(role.id));
+  if (includedRoles.length) snapshot.escalation = includedRoles.map((role) => {
+    const employee = team.employees.find((entry) => entry.id === assignedEmployees.get(role.id));
     return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone,
       ...(employee.photo ? { photo: employee.photo } : {}) };
   });
-  if (state.settings.invoiceProcess.milestones.length) {
-    snapshot.invoiceProcess = normalizeInvoiceProcessContent(state.settings.invoiceProcess);
+  const process = invoiceProcessForUse(state.settings.invoiceProcess);
+  if (process.milestones.length) {
+    snapshot.invoiceProcess = normalizeInvoiceProcessContent(process);
   }
   snapshot.packageId = selectedPackage.id;
   snapshot.presentationPackageId = selectedPackage.id;

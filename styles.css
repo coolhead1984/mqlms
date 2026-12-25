@@ -7834,6 +7834,8 @@ td > span.field-help,
 .invoice-process-row .field-group { flex: 1 1 120px; }
 .invoice-process-row .field-group:nth-child(2) { flex: 3 1 220px; }
 .invoice-assignment-fields { display: grid; gap: 12px; margin: 16px 0; }
+.invoice-assignment-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.invoice-assignment-row .field-group { flex: 1 1 200px; min-width: 0; }
 .invoice-escalation {
   display: flex;
   flex-wrap: wrap;

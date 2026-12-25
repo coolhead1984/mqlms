@@ -53,13 +53,7 @@ function makeDemoData() {
       ]
     };
     base.settings.invoiceProcess = {
-      revision: 'demo-invoice-process', ancestors: [], title: 'Sample Project Crew Process',
-      milestones: [
-        { id: 'demo-process-1', code: 'P1', description: 'Sample design commencement', basisPoints: 2500 },
-        { id: 'demo-process-2', code: 'P2', description: 'Sample design approval', basisPoints: 2500 },
-        { id: 'demo-process-3', code: 'P3', description: 'Sample production', basisPoints: 2500 },
-        { id: 'demo-process-4', code: 'P4', description: 'Sample completion', basisPoints: 2500 }
-      ]
+      revision: 'demo-invoice-process', ancestors: [], ...defaultInvoiceProcessContent()
     };
     base.settings.leadPipelineStages = [{ id: 'lead-stage-demo-visit', name: 'Sample site visit' }];
     base.settings.companyEmail = 'studio@example.com';

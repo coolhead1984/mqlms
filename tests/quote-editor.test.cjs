@@ -848,6 +848,57 @@ test('invoice process configuration requires exact percentages and rejects concu
   assert.equal(vm.runInContext('withoutSharedImages({invoiceProcess:base}).invoiceProcess.milestones.length', context), 0);
 });
 
+test('unconfigured workspaces show default milestones and snapshot tax-inclusive payment amounts', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    const settingsHtml = renderInvoiceProcessSettings();
+    const source = state.quotes[0];
+    source.taxRate = 10;
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:source.packageId}
+      : selector === '[data-invoice-tax]' ? {checked:true} : null;
+    createInvoiceFromQuote(source.id);
+    const invoice = state.invoices[0];
+    const schedule = invoice.snapshot.invoiceProcess;
+    const amounts = invoiceProcessAmounts(invoice.snapshot).map((row) => row.cents);
+    const sample = makeSampleHistory(makeDefaultState());
+  `, context);
+  assert.match(vm.runInContext('settingsHtml', context), /3D design sign-off by La Casa and the client/);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(schedule.milestones.map(row => [row.code,row.basisPoints]))', context)), [
+    ['P1', 1000], ['P2', 5000], ['P3', 3000], ['P4', 1000]
+  ]);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(amounts)', context)), [121000, 605000, 363000, 121000]);
+  assert.equal(vm.runInContext('sample.invoices[0].snapshot.invoiceProcess.milestones[1].basisPoints', context), 5000);
+});
+
+test('configured or intentionally cleared processes override defaults without merge conflicts', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    const original = JSON.stringify(state.settings.invoiceProcess);
+    const form = {reportValidity:() => true, querySelector:() => ({value:'Project Crew Process'}), querySelectorAll:() => []};
+    saveState = () => true;
+    saveInvoiceProcessSettings(form);
+    const cleared = state.settings.invoiceProcess;
+    const merged = mergeInvoiceProcess(emptyInvoiceProcess(), cleared);
+    const restored = hydrateState({...state, settings:{...state.settings, invoiceProcess:merged}});
+    const sample = makeSampleHistory(restored);
+  `, context);
+  assert.equal(vm.runInContext("JSON.parse(original).revision", context), '');
+  assert.notEqual(vm.runInContext('cleared.revision', context), '');
+  assert.equal(vm.runInContext('invoiceProcessForUse(restored.settings.invoiceProcess).milestones.length', context), 0);
+  assert.equal(vm.runInContext('sample.invoices[0].snapshot.invoiceProcess', context), undefined);
+  vm.runInContext(`
+    state.settings.invoiceProcess = {revision:'custom',ancestors:[],title:'Custom',milestones:[
+      {id:'custom-p1',code:'P1',description:'Custom work',basisPoints:10000}]};
+  `, context);
+  assert.equal(vm.runInContext('invoiceProcessForUse(state.settings.invoiceProcess).milestones[0].description', context), 'Custom work');
+  assert.equal(vm.runInContext('mergeInvoiceProcess(emptyInvoiceProcess(), state.settings.invoiceProcess).revision', context), 'custom');
+});
+
 test('invoice team settings save atomically and retain prior data when persistence fails', () => {
   const context = appContext();
   vm.runInContext(`
@@ -947,23 +998,27 @@ test('employee photo reads ignore older results and removals, and block saving w
   assert.equal(vm.runInContext('input.dataset.photoLoading', context), undefined);
 });
 
-test('invoice conversion requires all configured roles and snapshots ordered employee details', () => {
+test('invoice conversion validates included roles and snapshots them in configured order', () => {
   const context = appContext();
   vm.runInContext(`
     state = hydrateState(makeSampleHistory(makeDefaultState()));
     state.invoices = [];
     state.settings.invoiceTeam = {revision:'team1',ancestors:[],employees:[
       {id:'e1',name:'Alex',phone:'1234567890'}, {id:'e2',name:'Blair',phone:'0987654321'}],
-      roles:[{id:'r1',name:'Site Engineer'}, {id:'r2',name:'Project Manager'}]};
+      roles:[{id:'r1',name:'Site Engineer'}, {id:'r2',name:'Project Manager'}, {id:'r3',name:'Designer'}]};
     const source = state.quotes[0];
     validateForPrint = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
-    createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:'e1'}]);
+    createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:''}]);
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 0);
-  assert.match(vm.runInContext('lastMessage', context), /every configured escalation role/);
+  assert.match(vm.runInContext('lastMessage', context), /valid employee/);
+  vm.runInContext("createInvoiceFromQuote(source.id, [{roleId:'unknown',employeeId:'e1'}])", context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  vm.runInContext("createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:'e1'}, {roleId:'r1',employeeId:'e2'}])", context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
   vm.runInContext(`
-    createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:'e1'}, {roleId:'r2',employeeId:'e2'}]);
+    createInvoiceFromQuote(source.id, [{roleId:'r2',employeeId:'e2'}, {roleId:'r1',employeeId:'e1'}]);
     state.settings.invoiceTeam.employees[0].name = 'Renamed';
     const restored = hydrateState(JSON.parse(JSON.stringify(state)));
   `, context);
@@ -971,7 +1026,24 @@ test('invoice conversion requires all configured roles and snapshots ordered emp
     { roleId: 'r1', role: 'Site Engineer', employeeId: 'e1', name: 'Alex', phone: '1234567890' },
     { roleId: 'r2', role: 'Project Manager', employeeId: 'e2', name: 'Blair', phone: '0987654321' }
   ]);
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.roles.length', context), 3);
   assert.match(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot, true)', context), /Escalation matrix[\s\S]*Site Engineer[\s\S]*Alex[\s\S]*Project Manager[\s\S]*Blair/);
+});
+
+test('invoice conversion can omit all roles without changing shared settings', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.settings.invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Engineer'}],employees:[]};
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id, []);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 1);
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.escalation', context), undefined);
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.roles.length', context), 1);
 });
 
 test('invoice creation snapshots team photos and the configured payment process', () => {
@@ -1018,7 +1090,7 @@ test('invoice assignment defaults can be changed and stale configurations cannot
     document.createElement = () => ({
       innerHTML:'', addEventListener() {}, showModal() {}, close() {},
       querySelector:(selector) => selector === 'form' ? form : cancel,
-      querySelectorAll:() => [select]
+      querySelectorAll:(selector) => selector === '[data-assignment-role]' ? [select] : []
     });
     openInvoiceAssignmentDialog('q1');
     state.settings.invoiceProcess.revision = 'new-process';
@@ -1030,6 +1102,37 @@ test('invoice assignment defaults can be changed and stale configurations cannot
   assert.equal(vm.runInContext('afterStale', context), 0);
   assert.equal(vm.runInContext('created', context), 1);
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(lastAssignments)', context)), [{roleId:'r1',employeeId:'e2'}]);
+});
+
+test('assignment dialog removes roles only from the current invoice, including with no employees', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    currentView = 'invoice-conversion';
+    state.currentQuoteId = 'q1';
+    state.settings.invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Engineer'}],employees:[]};
+    let assignments;
+    createInvoiceFromQuote = (id, selected) => { assignments = selected; };
+    const form = {listeners:{},addEventListener(name, callback) { this.listeners[name] = callback; },reportValidity:() => true};
+    const row = {removed:false,remove() { this.removed = true; }};
+    const removeButton = {listeners:{},addEventListener(name, callback) { this.listeners[name] = callback; },closest:() => row};
+    const cancel = {addEventListener() {}};
+    let dialog;
+    document.createElement = () => dialog = {
+      innerHTML:'',addEventListener() {},showModal() {},close() {},
+      querySelector:(selector) => selector === 'form' ? form : cancel,
+      querySelectorAll:(selector) => selector === '[data-remove-assignment]' ? [removeButton] :
+        row.removed ? [] : [{dataset:{assignmentRole:'r1'},value:''}]
+    };
+    openInvoiceAssignmentDialog('q1');
+    removeButton.listeners.click();
+    form.listeners.submit({preventDefault() {},currentTarget:form});
+  `, context);
+  assert.match(vm.runInContext('dialog.innerHTML', context), /remove all roles to continue/);
+  assert.equal(vm.runInContext('row.removed', context), true);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(assignments)', context)), []);
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.roles.length', context), 1);
 });
 
 test('invoice conversion retains an unlinked quotation customer without guessing a customer record', () => {
