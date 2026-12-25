@@ -828,10 +828,10 @@ test('report tabs switch sections and reject inaccessible sections', () => {
   assert.doesNotMatch(html, /Customer-wise sales and balances/);
 });
 
-test('Leads follows Customers in the main navigation', () => {
+test('Leads precedes Customers in the main navigation', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const navigation = html.match(/<nav class="navigation"[\s\S]*?<\/nav>/)[0];
-  assert.match(navigation, /data-nav="customers"[\s\S]*?<\/button>\s*<button[^>]*data-nav="leads"/);
+  assert.match(navigation, /data-nav="leads"[\s\S]*?<\/button>\s*<button[^>]*data-nav="customers"/);
 });
 
 test('period presets use inclusive financial-year boundaries and leap days', () => {
