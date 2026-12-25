@@ -7,14 +7,31 @@ const origin = 'https://studio.example';
 const workspace = 'https://project.example';
 const actor = '11111111-1111-4111-8111-111111111111';
 const colleague = '22222222-2222-4222-8222-222222222222';
+const third = '33333333-3333-4333-8333-333333333333';
 const folderMime = 'application/vnd.google-apps.folder';
 const uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=test';
-const managed = (id, name, owner, parent = 'root', mimeType = 'video/mp4') => ({
+const managed = (id, name, owner, parent = 'root', mimeType = 'video/mp4', extra = {}) => ({
   id, name, driveId: 'company-drive', parents: [parent], mimeType,
-  appProperties: { quoteStudioOwner: owner, quoteStudioType: 'project-files' }
+  appProperties: { quoteStudioOwner: owner, quoteStudioType: 'project-files', ...extra }
+});
+const structure = (admin) => ({
+  team: managed('team', 'Designers', admin, 'root', folderMime, { quoteStudioRole: 'designers-root' }),
+  myArea: managed('myArea', 'Me', admin, 'team', folderMime, { quoteStudioRole: 'designer', quoteStudioUser: actor }),
+  myCurrent: managed('myCurrent', '01 Current Projects', admin, 'myArea', folderMime, { quoteStudioRole: 'current' }),
+  myCompleted: managed('myCompleted', '02 Completed Projects', admin, 'myArea', folderMime, { quoteStudioRole: 'completed' }),
+  myProject: managed('myProject', '2026-11-02 – Villa', actor, 'myCurrent', folderMime, { quoteStudioRole: 'project' }),
+  mySection: managed('mySection', '03 2D Plans & Layouts', actor, 'myProject', folderMime, { quoteStudioRole: 'section', quoteStudioSection: 'd3' }),
+  theirArea: managed('theirArea', 'Colleague', admin, 'team', folderMime, { quoteStudioRole: 'designer', quoteStudioUser: colleague }),
+  theirCurrent: managed('theirCurrent', '01 Current Projects', admin, 'theirArea', folderMime, { quoteStudioRole: 'current' }),
+  theirProject: managed('theirProject', 'Office', colleague, 'theirCurrent', folderMime, { quoteStudioRole: 'project' }),
+  audits: managed('audits', 'Auditors', admin, 'root', folderMime, { quoteStudioRole: 'auditors-root' }),
+  auditArea: managed('auditArea', 'Asha', admin, 'audits', folderMime, { quoteStudioRole: 'auditor', quoteStudioUser: actor }),
+  auditPeriod: managed('auditPeriod', '2025-03-31 – Mehta Traders', actor, 'auditArea', folderMime, { quoteStudioRole: 'audit' }),
+  auditSection: managed('auditSection', '03 Bank Statements', actor, 'auditPeriod', folderMime, { quoteStudioRole: 'section', quoteStudioSection: 'a3' }),
+  otherAuditArea: managed('otherAuditArea', 'Ravi', admin, 'audits', folderMime, { quoteStudioRole: 'auditor', quoteStudioUser: colleague })
 });
 
-async function fixture({ role = 'designer', folderId = 'root', oauth = false, refreshToken, grant = {} } = {}) {
+async function fixture({ role = 'designer', folderId = 'root', oauth = false, refreshToken, grant = {}, withStructure = false, layout, extra = {} } = {}) {
   const { createProjectFilesHandler } = await import('../supabase/functions/project-files/handler.mjs');
   const items = {
     root: { id: 'root', mimeType: folderMime, driveId: 'company-drive', capabilities: { canAddChildren: true } },
@@ -26,11 +43,13 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
     external: managed('external', 'External.mp4', actor, 'externalFolder'),
     externalFolder: managed('externalFolder', 'Unconnected', actor, 'elsewhere', folderMime),
     elsewhere: { id: 'elsewhere', mimeType: folderMime, driveId: 'company-drive' },
-    unmanaged: { id: 'unmanaged', name: 'Existing file', driveId: 'company-drive', parents: ['root'], mimeType: 'video/mp4' }
+    unmanaged: { id: 'unmanaged', name: 'Existing file', driveId: 'company-drive', parents: ['root'], mimeType: 'video/mp4' },
+    ...(withStructure ? structure(third) : {}),
+    ...extra
   };
   const changes = [];
   const grants = [];
-  let googleTokens = 0;
+  let googleTokens = 0, created = 0;
   const handle = createProjectFilesHandler({
     url: workspace, publicKey: 'public', serviceKey: 'service', origin,
     ...(oauth ? { oauthClientId: 'oauth-client', oauthClientSecret: 'oauth-secret' } : {}),
@@ -47,14 +66,23 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
           assert.equal(options.headers.Authorization, 'Bearer signed-in-user');
           return Response.json(role ? [{ user_id: actor, role }] : []);
         }
+        if (pathname.endsWith('/quote_studio_project_files_members')) {
+          assert.equal(options.headers.Authorization, 'Bearer service');
+          return Response.json([{ user_id: actor, label: 'me', role: 'designer' }, { user_id: colleague, label: 'colleague', role: 'designer' },
+            { user_id: third, label: 'new.designer', role: 'designer' }, { user_id: actor, label: 'me', role: 'auditor' },
+            { user_id: third, label: 'new.auditor', role: 'auditor' }]);
+        }
         assert.ok(pathname.endsWith('/quote_studio_project_files_config'));
         assert.equal(options.headers.Authorization, 'Bearer service');
         if (options.method === 'POST') {
           assert.equal(options.headers.Prefer, folderId ? 'resolution=merge-duplicates,return=minimal' : 'return=minimal');
-          ({ folder_id: folderId, google_refresh_token: refreshToken } = JSON.parse(options.body));
+          const saved = JSON.parse(options.body);
+          if ('folder_id' in saved) folderId = saved.folder_id;
+          if ('google_refresh_token' in saved) refreshToken = saved.google_refresh_token;
+          if ('folder_layout' in saved) layout = saved.folder_layout;
           return new Response(null, { status: 201 });
         }
-        return Response.json(folderId ? [{ folder_id: folderId, google_refresh_token: refreshToken }] : []);
+        return Response.json(folderId ? [{ folder_id: folderId, google_refresh_token: refreshToken, folder_layout: layout ?? null }] : []);
       }
       assert.equal(host, 'https://www.googleapis.com');
       assert.equal(options.headers.Authorization, oauth ? 'Bearer oauth-access' : 'Bearer drive-token');
@@ -62,6 +90,7 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
       if (options.method !== 'GET') {
         changes.push({ path: pathname, body: JSON.parse(options.body), headers: options.headers });
         if (oauth && options.method === 'POST' && pathname === '/drive/v3/files') return Response.json({ id: 'myDrive' });
+        if (options.method === 'POST' && pathname === '/drive/v3/files') return Response.json({ id: `created-${++created}` });
         return options.headers['X-Upload-Content-Length']
           ? new Response(null, { headers: { Location: uploadUrl } }) : Response.json({ id: 'changed' });
       }
@@ -69,8 +98,10 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
         assert.equal(searchParams.get('driveId'), oauth ? null : 'company-drive');
         assert.equal(searchParams.get('corpora'), oauth ? 'user' : 'drive');
         const query = searchParams.get('q');
-        const parent = /^'(.+?)' in parents/.exec(query)[1];
-        return Response.json({ files: Object.values(items).filter((item) => item.parents?.includes(parent)) });
+        const parent = /^'(.+?)' in parents/.exec(query)?.[1];
+        const [, key, value] = /appProperties has \{ key='(\w+)' and value='([^']+)' \}/.exec(query.split(' and trashed')[0]) || [];
+        return Response.json({ files: Object.values(items).filter((item) => (parent ? item.parents?.includes(parent)
+          : item.appProperties?.[key] === value)) });
       }
       if (searchParams.get('alt') === 'media') return new Response('video bytes');
       const item = items[pathname.split('/').at(-1)];
@@ -78,7 +109,7 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
     }
   });
   return {
-    changes, grants, tokenCount: () => googleTokens,
+    changes, grants, tokenCount: () => googleTokens, layout: () => layout,
     request: (data, token = 'signed-in-user', extraHeaders = {}) => handle(new Request(`${workspace}/functions/v1/project-files`, {
       method: 'POST', headers: { Origin: origin, ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(data)
@@ -124,53 +155,221 @@ test('My Drive connection without offline access saves nothing and creates no fo
   assert.equal((await extraScopes.request(data, undefined, headers)).status, 200);
 });
 
-test('Designers can read personal Drive files but cannot rename others’ files or trash them', async () => {
+test('in a personal Drive, Designers cannot see, rename or trash files outside their folder, while Admins see them', async () => {
   const { request, grants, changes } = await fixture({ folderId: 'myDrive', oauth: true, refreshToken: 'offline-access' });
   const listing = await (await request({ action: 'list' })).json();
-  assert.deepEqual(listing.items.map(({ id, canRename }) => [id, canRename]), [['personalFile', false]]);
+  assert.deepEqual(listing.items, []);
   assert.equal(grants[0].grant_type, 'refresh_token');
   assert.equal(grants[0].refresh_token, 'offline-access');
-  assert.equal((await request({ action: 'rename', id: 'personalFile', name: 'Other.mp4' })).status, 403);
-  assert.equal((await request({ action: 'trash', id: 'personalFile' })).status, 403);
+  for (const action of ['rename', 'trash', 'download']) {
+    assert.equal((await request({ action, id: 'personalFile', name: 'Other.mp4' })).status, 403, action);
+  }
   assert.equal(changes.length, 0);
+  const admin = await fixture({ role: 'admin', folderId: 'myDrive', oauth: true, refreshToken: 'offline-access' });
+  assert.deepEqual((await (await admin.request({ action: 'list' })).json()).items.map(({ id, canRename }) => [id, canRename]),
+    [['personalFile', true]]);
 });
 
-test('Designer can browse all managed files and download files but can rename only their own', async () => {
-  const { request, changes } = await fixture();
-  const root = await (await request({ action: 'list' })).json();
-  assert.deepEqual(root.items.map(({ id, canRename }) => [id, canRename]), [['otherFile', false], ['designs', false]]);
-  const nested = await (await request({ action: 'list', parent: 'designs' })).json();
-  assert.equal(nested.path[0].name, 'Plans');
-  assert.equal(nested.items[0].canRename, true);
-  assert.deepEqual([root.items[1].folder, root.items[1].size, root.items[0].mine], [true, null, false]);
-  assert.deepEqual(['mine', 'size', 'modified', 'mimeType'].map((key) => nested.items[0][key]),
-    [true, 2048, '2026-12-01T10:00:00.000Z', 'video/mp4']);
-  assert.equal((await request({ action: 'rename', id: 'myFile', name: 'Updated.mp4' })).status, 200);
+test('Designers see and download only files in their own folder and rename only their own; Admins see everything', async () => {
+  const extra = {
+    sectionFile: { ...managed('sectionFile', 'Render.mp4', actor, 'mySection'), size: '2048', modifiedTime: '2026-12-01T10:00:00.000Z' },
+    sharedFile: managed('sharedFile', 'Site.mp4', colleague, 'mySection')
+  };
+  const { request, changes } = await fixture({ withStructure: true, extra });
+  assert.deepEqual((await (await request({ action: 'list' })).json()).items.map(({ id }) => id), ['team']);
+  const section = await (await request({ action: 'list', parent: 'mySection' })).json();
+  assert.deepEqual(section.items.map(({ id, mine, canRename }) => [id, mine, canRename]),
+    [['sectionFile', true, true], ['sharedFile', false, false]]);
+  assert.deepEqual(['size', 'modified', 'mimeType'].map((key) => section.items[0][key]), [2048, '2026-12-01T10:00:00.000Z', 'video/mp4']);
+  assert.equal((await request({ action: 'rename', id: 'sectionFile', name: 'Updated.mp4' })).status, 200);
   assert.deepEqual(changes[0].body, { name: 'Updated.mp4' });
-  for (const id of ['otherFile', 'external', 'unmanaged', 'root']) {
-    assert.equal((await request({ action: 'rename', id, name: 'Changed' })).status, 403);
-  }
-  const download = await request({ action: 'download', id: 'otherFile' });
+  assert.equal((await request({ action: 'rename', id: 'sharedFile', name: 'Changed' })).status, 403);
+  const download = await request({ action: 'download', id: 'sharedFile' });
   assert.equal(download.headers.get('Content-Type'), 'application/octet-stream');
   assert.equal(await download.text(), 'video bytes');
-  assert.equal((await request({ action: 'download', id: 'external' })).status, 403);
+
+  // Older files outside the Designer and Auditor folders are Admin-only, even the Designer's own.
+  assert.equal((await request({ action: 'list', parent: 'designs' })).status, 403);
+  for (const id of ['otherFile', 'myFile', 'designs', 'external', 'unmanaged', 'root']) {
+    assert.equal((await request({ action: 'rename', id, name: 'Changed' })).status, 403, id);
+  }
+  for (const id of ['otherFile', 'myFile', 'external']) {
+    assert.equal((await request({ action: 'download', id })).status, 403, id);
+  }
   assert.equal(changes.length, 1);
+
+  const admin = await fixture({ role: 'admin', withStructure: true });
+  assert.deepEqual((await (await admin.request({ action: 'list' })).json()).items.map(({ id }) => id), ['otherFile', 'designs', 'team', 'audits']);
+  assert.deepEqual((await (await admin.request({ action: 'list', parent: 'designs' })).json()).items.map(({ id, canRename }) => [id, canRename]),
+    [['myFile', true]]);
+  assert.equal(await (await admin.request({ action: 'download', id: 'otherFile' })).text(), 'video bytes');
 });
 
 test('folder and upload creation bind ownership to the login and keep Drive credentials server-side', async () => {
-  const { request, changes } = await fixture();
-  const folder = await request({ action: 'folder', name: 'New project', parent: 'designs', owner: colleague });
+  const { request, changes } = await fixture({ withStructure: true });
+  const folder = await request({ action: 'folder', name: 'Elevations', parent: 'mySection', owner: colleague });
   assert.equal(folder.status, 201);
-  assert.deepEqual(await folder.json(), { saved: true, id: 'changed' });
-  const upload = await request({ action: 'upload', name: 'Walkthrough.mp4', size: 400_000_000, mimeType: 'video/mp4', owner: colleague });
+  assert.deepEqual(await folder.json(), { saved: true, id: 'created-1' });
+  const upload = await request({ action: 'upload', name: 'Walkthrough.mp4', parent: 'mySection', size: 400_000_000, mimeType: 'video/mp4', owner: colleague });
   assert.equal(upload.status, 201);
   assert.deepEqual(await upload.json(), { uploadUrl, mimeType: 'video/mp4' });
   assert.equal(changes[1].headers['X-Upload-Content-Length'], '400000000');
   assert.equal(changes[1].headers.Origin, origin);
   assert.deepEqual(changes.map(({ body }) => body.appProperties.quoteStudioOwner), [actor, actor]);
-  assert.deepEqual(changes.map(({ body }) => body.parents), [['designs'], ['root']]);
-  assert.equal((await request({ action: 'upload', name: 'Empty.mp4', size: 0 })).status, 400);
+  assert.deepEqual(changes.map(({ body }) => body.parents), [['mySection'], ['mySection']]);
+  assert.equal((await request({ action: 'upload', name: 'Empty.mp4', parent: 'mySection', size: 0 })).status, 400);
   assert.equal(changes.length, 2);
+});
+
+test('Designers and Auditors see only their own area while Admins see every area', async () => {
+  const designer = await fixture({ withStructure: true });
+  const ids = async (client, parent) => (await (await client.request({ action: 'list', parent })).json()).items.map(({ id }) => id);
+  assert.deepEqual(await ids(designer), ['team']);
+  assert.deepEqual(await ids(designer, 'team'), ['myArea']);
+  for (const parent of ['designs', 'theirArea', 'theirCurrent', 'audits', 'auditArea']) {
+    assert.equal((await designer.request({ action: 'list', parent })).status, 403, parent);
+  }
+  for (const id of ['theirProject', 'auditSection']) {
+    assert.equal((await designer.request({ action: 'rename', id, date: '2026-01-01', client: 'X' })).status, 403, id);
+  }
+  assert.equal((await designer.request({ action: 'download', id: 'otherFile' })).status, 403);
+
+  const auditor = await fixture({ role: 'auditor', withStructure: true });
+  assert.deepEqual(await ids(auditor), ['audits']);
+  assert.deepEqual(await ids(auditor, 'audits'), ['auditArea']);
+  for (const parent of ['designs', 'team', 'myProject', 'otherAuditArea']) {
+    assert.equal((await auditor.request({ action: 'list', parent })).status, 403, parent);
+  }
+  assert.equal((await auditor.request({ action: 'download', id: 'otherFile' })).status, 403);
+
+  const admin = await fixture({ role: 'admin', withStructure: true });
+  assert.deepEqual(await ids(admin, 'team'), ['myArea', 'theirArea']);
+  assert.deepEqual(await ids(admin, 'audits'), ['auditArea', 'otherAuditArea']);
+  assert.equal(designer.changes.length + auditor.changes.length, 0);
+});
+
+test('Designers add only dated client folders, with standard subfolders, and change only their date and client', async () => {
+  const { request, changes } = await fixture({ withStructure: true });
+  const current = await (await request({ action: 'list', parent: 'myCurrent' })).json();
+  assert.deepEqual([current.canCreateUnit, current.unitKind, current.canCreateFolder, current.canUpload], [true, 'designer', false, false]);
+  assert.deepEqual(current.items.map(({ id, unit, canRename, canAddInto, canComplete }) => [id, unit, canRename, canAddInto, canComplete]),
+    [['myProject', true, true, false, true]]);
+  const project = await (await request({ action: 'list', parent: 'myProject' })).json();
+  assert.deepEqual([project.canCreateUnit, project.canCreateFolder, project.canUpload], [false, false, false]);
+  assert.deepEqual(project.items.map(({ id, locked, canRename, canAddInto }) => [id, locked, canRename, canAddInto]),
+    [['mySection', true, false, true]]);
+
+  for (const parent of [undefined, 'team', 'myArea', 'myCurrent', 'myCompleted', 'myProject', 'designs']) {
+    assert.equal((await request({ action: 'folder', parent, name: 'Anything' })).status, 403, `folder in ${parent}`);
+  }
+  assert.equal((await request({ action: 'upload', parent: 'myProject', name: 'X.pdf', size: 10 })).status, 403);
+  for (const parent of ['myArea', 'mySection', 'theirCurrent']) {
+    assert.equal((await request({ action: 'unit', parent, date: '2024-03-15', client: 'Mehta' })).status, 403, `unit in ${parent}`);
+  }
+  for (const [date, client] of [['2024-02-30', 'Mehta'], ['15-03-2024', 'Mehta'], ['1980-01-01', 'Mehta'], ['2024-03-15', '  ']]) {
+    assert.equal((await request({ action: 'unit', parent: 'myCurrent', date, client })).status, 400, `${date} ${client}`);
+  }
+  assert.equal((await request({ action: 'unit', parent: 'myCurrent', date: '2026-11-02', client: 'villa' })).status, 409);
+  assert.equal(changes.length, 0);
+
+  const old = await request({ action: 'unit', parent: 'myCompleted', date: '2019-06-01', client: '  Old   Bungalow ' });
+  assert.equal(old.status, 201);
+  assert.deepEqual(await old.json(), { saved: true, id: 'created-1', name: '2019-06-01 – Old Bungalow' });
+  assert.deepEqual(changes.slice(0, 3).map(({ body }) => [body.name, body.parents[0], body.appProperties.quoteStudioRole, body.appProperties.quoteStudioSection]),
+    [['2019-06-01 – Old Bungalow', 'myCompleted', 'project', undefined], ['01 Brief & Site Measurements', 'created-1', 'section', 'd1'],
+      ['02 Concepts & Moodboards', 'created-1', 'section', 'd2']]);
+  assert.equal(changes.length, 9);
+
+  assert.equal((await request({ action: 'folder', parent: 'mySection', name: 'Revisions' })).status, 201);
+  assert.equal((await request({ action: 'rename', id: 'myProject', name: 'Any name' })).status, 400);
+  const renamed = await request({ action: 'rename', id: 'myProject', date: '2025-01-20', client: 'Villa Phase 2' });
+  assert.deepEqual(await renamed.json(), { saved: true, name: '2025-01-20 – Villa Phase 2' });
+  assert.deepEqual(changes.at(-1).body, { name: '2025-01-20 – Villa Phase 2' });
+  for (const id of ['mySection', 'myArea', 'myCurrent', 'team']) {
+    assert.equal((await request({ action: 'rename', id, name: 'Mine now' })).status, 403, id);
+  }
+});
+
+test('Auditors add dated client folders with the audit subfolders and upload only inside them', async () => {
+  const { request, changes } = await fixture({ role: 'auditor', withStructure: true });
+  const area = await (await request({ action: 'list', parent: 'auditArea' })).json();
+  assert.deepEqual([area.canCreateUnit, area.unitKind, area.canCreateFolder, area.canUpload], [true, 'auditor', false, false]);
+  assert.deepEqual(area.items.map(({ id, unit, canRename, canAddInto, canComplete }) => [id, unit, canRename, canAddInto, canComplete]),
+    [['auditPeriod', true, true, false, false]]);
+  assert.equal((await request({ action: 'folder', parent: 'auditArea', name: 'Misc' })).status, 403);
+  assert.equal((await request({ action: 'upload', parent: 'auditPeriod', name: 'Bank.pdf', size: 10 })).status, 403);
+  assert.equal((await request({ action: 'unit', parent: 'otherAuditArea', date: '2025-03-31', client: 'Shah' })).status, 403);
+  assert.equal(changes.length, 0);
+
+  const created = await request({ action: 'unit', parent: 'auditArea', date: '2024-03-31', client: 'Mehta Traders' });
+  assert.equal(created.status, 201);
+  assert.deepEqual(changes.map(({ body }) => body.name), ['2024-03-31 – Mehta Traders', '01 Sales Invoices', '02 Purchase Bills & Expenses',
+    '03 Bank Statements', '04 GST Returns', '05 TDS & Statutory', '06 Payroll', '07 Agreements & Contracts', '08 Audit Reports & Working Papers']);
+  assert.equal(changes[0].body.appProperties.quoteStudioRole, 'audit');
+  assert.equal((await request({ action: 'upload', parent: 'auditSection', name: 'Bank.pdf', size: 10 })).status, 201);
+  assert.equal((await request({ action: 'rename', id: 'auditPeriod', date: '2025-04-01', client: 'Mehta Traders' })).status, 200);
+  assert.equal((await request({ action: 'rename', id: 'auditSection', name: 'Bank' })).status, 403);
+  assert.equal((await request({ action: 'complete', id: 'auditPeriod' })).status, 400);
+});
+
+test('Admin adds Designer and Auditor folders once per login and renames standard folders everywhere from the layout', async () => {
+  const designer = await fixture({ withStructure: true });
+  for (const action of ['people', 'add-person', 'layout']) {
+    assert.equal((await designer.request({ action, kind: 'designer', name: 'X', userId: third, layout: {} })).status, 403);
+  }
+  const { request, changes, layout } = await fixture({ role: 'admin', withStructure: true });
+  const people = await (await request({ action: 'people' })).json();
+  assert.deepEqual(people.folders.map(({ name, kind, userId }) => [name, kind, userId]),
+    [['Me', 'designer', actor], ['Colleague', 'designer', colleague], ['Asha', 'auditor', actor], ['Ravi', 'auditor', colleague]]);
+  assert.equal(people.users.length, 5);
+  assert.deepEqual(people.layout.auditor.map(({ key }) => key), ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8']);
+  for (const [kind, userId, status] of [['designer', colleague, 409], ['auditor', colleague, 400], ['designer', '44444444-4444-4444-8444-444444444444', 400], ['other', third, 400]]) {
+    assert.equal((await request({ action: 'add-person', kind, name: 'Again', userId })).status, status, `${kind} ${userId}`);
+  }
+  assert.equal(changes.length, 0);
+  assert.equal((await request({ action: 'add-person', kind: 'designer', name: 'New Designer', userId: third })).status, 201);
+  assert.equal((await request({ action: 'add-person', kind: 'auditor', name: 'New Auditor', userId: third })).status, 201);
+  assert.deepEqual(changes.map(({ body }) => [body.name, body.parents[0], body.appProperties.quoteStudioRole, body.appProperties.quoteStudioUser]), [
+    ['Company Templates & Standards', 'root', 'templates', undefined],
+    ['New Designer', 'team', 'designer', third],
+    ['01 Current Projects', 'created-2', 'current', undefined],
+    ['02 Completed Projects', 'created-2', 'completed', undefined],
+    ['New Auditor', 'audits', 'auditor', third]
+  ]);
+  assert.equal((await request({ action: 'rename', id: 'myCurrent', name: 'Ongoing' })).status, 403);
+  assert.equal((await request({ action: 'rename', id: 'myArea', name: 'Me (Senior)' })).status, 200);
+
+  const edited = structuredClone(people.layout);
+  edited.names.completed = edited.names.current;
+  assert.equal((await request({ action: 'layout', layout: edited })).status, 400);
+  edited.names.completed = '02 Completed Projects';
+  edited.names.current = '01 Ongoing Projects';
+  edited.designer[2].name = '03 Plans';
+  edited.designer.push({ name: '09 Extras' }, { key: 'a1', name: '10 Forged key' });
+  changes.length = 0;
+  const saved = await (await request({ action: 'layout', layout: edited })).json();
+  assert.equal(saved.renamed, 3);
+  assert.deepEqual(saved.layout.designer[2], { key: 'd3', name: '03 Plans' });
+  assert.ok(saved.layout.designer.slice(8).every(({ key }) => /^s[0-9a-f]{12}$/.test(key)));
+  assert.deepEqual(layout(), saved.layout);
+  assert.deepEqual(changes.map(({ path, body }) => [path.split('/').at(-1), body.name]),
+    [['myCurrent', '01 Ongoing Projects'], ['theirCurrent', '01 Ongoing Projects'], ['mySection', '03 Plans']]);
+
+  changes.length = 0;
+  assert.equal((await request({ action: 'unit', parent: 'theirCurrent', date: '2026-02-01', client: 'Rao' })).status, 201);
+  assert.deepEqual(changes.slice(3, 4).concat(changes.slice(-2)).map(({ body }) => body.name), ['03 Plans', '09 Extras', '10 Forged key']);
+});
+
+test('a project moves between Current and Completed only for its Designer or an Admin', async () => {
+  const designer = await fixture({ withStructure: true });
+  assert.equal((await designer.request({ action: 'complete', id: 'theirProject' })).status, 403);
+  assert.equal((await designer.request({ action: 'complete', id: 'mySection' })).status, 400);
+  assert.equal((await designer.request({ action: 'reopen', id: 'myProject' })).status, 400);
+  assert.equal(designer.changes.length, 0);
+  assert.equal((await designer.request({ action: 'complete', id: 'myProject' })).status, 200);
+  assert.deepEqual(designer.changes.map(({ path }) => path), ['/drive/v3/files/myProject']);
+  const admin = await fixture({ role: 'admin', withStructure: true });
+  assert.equal((await admin.request({ action: 'complete', id: 'theirProject' })).status, 409);
 });
 
 test('only Admin can configure the Shared Drive, rename others’ files, and trash an item', async () => {
@@ -206,12 +405,17 @@ function browser({ search = '', stored = null, fetchJson }) {
   const content = { innerHTML: '', disabled: false, isConnected: true, parentElement: { querySelector: () => status },
     addEventListener: (type, listener) => { listeners[type] = listener; } };
   const panel = { dataset: {}, querySelector: (selector) => selector.includes('status') ? status : content };
-  const page = { assigned: '', replaced: '', views: [], requests: [], puts: [], status, listeners };
+  const designers = { status: { textContent: '' }, listeners: {} };
+  designers.content = { innerHTML: '', disabled: false, isConnected: true,
+    addEventListener: (type, listener) => { designers.listeners[type] = listener; } };
+  const designersPanel = { dataset: {}, querySelector: (selector) => selector.includes('status') ? designers.status : designers.content };
+  const page = { assigned: '', replaced: '', views: [], requests: [], puts: [], status, listeners, designers };
   const context = vm.createContext({
     URLSearchParams, JSON, Array, Uint8Array, Response, AbortSignal, Error, TypeError, String,
+    FormData: class { constructor(form) { this.form = form; } get(key) { return this.form.values?.[key] ?? null; } },
     crypto: { getRandomValues: (bytes) => bytes.fill(7) },
     queueMicrotask, SETTINGS_PAGES: [['studio', 'Studio'], ['a', 'A'], ['b', 'B']],
-    settingsPage: 'studio', pageContent: { querySelector: () => panel },
+    settingsPage: 'studio', pageContent: { querySelector: (selector) => (selector?.includes('designers') ? designersPanel : panel) },
     escapeHtml: (value) => String(value), renderSettings: () => '',
     showView: (view) => { page.views.push(view); },
     location: { origin, pathname: '/', search, hash: '', assign: (url) => { page.assigned = url; } },
@@ -259,18 +463,31 @@ test('Connect My Google Drive requests offline access with forced consent', asyn
 
 test('returning from Google opens Drive settings and exchanges the code once', async () => {
   const stored = { state: 'expected-state', redirectUri: `${origin}/` };
+  let connected = false;
   const page = browser({ search: '?code=google-code&state=expected-state&scope=x', stored,
-    fetchJson: (body) => body.action === 'config' ? { folderId: '', oauthClientId: 'oauth-client' } : { folderId: 'made', personal: true } });
+    fetchJson: (body) => {
+      if (body.action === 'config') return { folderId: '', oauthClientId: 'oauth-client' };
+      if (body.action === 'people') {
+        if (!connected) throw new Error('An Admin must connect Project Files under Settings.');
+        return { layout: { names: { 'designers-root': 'Designers', current: 'Current', completed: 'Completed', templates: 'Templates',
+          'auditors-root': 'Auditors' }, designer: [{ key: 'brief', name: 'Brief' }], auditor: [{ key: 'bank', name: 'Bank' }] },
+        folders: [], users: [] };
+      }
+      connected = true;
+      return { folderId: 'made', personal: true };
+    } });
   assert.equal(page.replaced, '/');
   assert.equal(page.storage.size, 0);
   page.context.showView('dashboard');
   assert.deepEqual(page.views, ['settings']);
   page.context.renderSettings();
   await page.settle();
-  assert.deepEqual(page.requests.map(({ body }) => body), [{ action: 'config' },
+  assert.deepEqual(page.requests.map(({ body }) => body).filter(({ action }) => action !== 'people'), [{ action: 'config' },
     { action: 'connect-personal', code: 'google-code', redirectUri: `${origin}/` }]);
-  assert.equal(page.requests[1].headers['X-Requested-With'], 'XmlHttpRequest');
+  assert.equal(page.requests.find(({ body }) => body.action === 'connect-personal').headers['X-Requested-With'], 'XmlHttpRequest');
   assert.equal(page.status.textContent, 'My Google Drive connected.');
+  assert.equal(page.requests.filter(({ body }) => body.action === 'people').length, 2);
+  assert.match(page.designers.content.innerHTML, /Add a Designer/);
   page.context.showView('dashboard');
   assert.deepEqual(page.views, ['settings', 'dashboard']);
 
@@ -311,4 +528,112 @@ test('dropping files and nested folders uploads them in one go, keeping the fold
   assert.deepEqual(page.puts.map(({ name }) => name).sort(), ['notes.txt', 'plan.pdf', 'view.mp4']);
   assert.equal(page.status.textContent, '3 files uploaded with 3 folders; 1 not uploaded (see the upload list).');
   assert.equal(sent.at(-1).action, 'list');
+});
+
+test('Settings lists Designer and Auditor folders and saves folder names with their subfolder keys', async () => {
+  const { defaultLayout } = await import('../supabase/functions/project-files/handler.mjs');
+  const people = { layout: defaultLayout, users: [{ userId: third, label: 'asha.audit', role: 'auditor' }],
+    folders: [{ id: 'area', name: 'Me', kind: 'designer', userId: actor }] };
+  const page = browser({ fetchJson: (body) => ({
+    config: { folderId: 'root' }, people, layout: { layout: body.layout, renamed: 2 }
+  })[body.action] });
+  page.context.settingsPage = 'project-files-drive';
+  page.context.renderSettings();
+  await page.settle();
+  const { content, status, listeners } = page.designers;
+  assert.match(content.innerHTML, /Create Auditor folder/);
+  assert.match(content.innerHTML, /Add a user with the Designer role under Settings &gt; Users first|Add a user with the Designer role under Settings > Users first/);
+  assert.match(content.innerHTML, /<strong>Me<\/strong><span>Designer · Not an active Designer login/);
+
+  const input = (kind, key, value) => ({ dataset: key ? { key } : {}, value });
+  const sections = { designer: [input('designer', 'd1', ' 01 Brief '), input('designer', '', '09 Extras'), input('designer', '', '  ')],
+    auditor: [input('auditor', 'a1', '01 Sales')] };
+  listeners.submit({ preventDefault() {}, target: {
+    dataset: { pfForm: 'layout' }, values: { ...defaultLayout.names, current: ' 01 Ongoing ' },
+    querySelectorAll: (selector) => sections[/"(\w+)"/.exec(selector)[1]]
+  } });
+  await page.settle();
+  assert.deepEqual(page.requests.find(({ body }) => body.action === 'layout').body.layout, {
+    names: { ...defaultLayout.names, current: '01 Ongoing' },
+    designer: [{ key: 'd1', name: '01 Brief' }, { name: '09 Extras' }], auditor: [{ key: 'a1', name: '01 Sales' }]
+  });
+  assert.equal(status.textContent, 'Folder names saved; 2 folders renamed in Google Drive.');
+  assert.match(content.innerHTML, /│       ├── 01 Ongoing\n│       │   └── YYYY-MM-DD – Client/);
+});
+
+test('Admins without Designer or Auditor folders are pointed to Folder setup in Settings', async () => {
+  const page = browser({ fetchJson: (body) => ({
+    list: { connected: true, admin: true, path: [], nextPageToken: null, items: [{ id: 'old', name: 'Old plans', folder: true }] }
+  })[body.action] });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  const html = page.context.pageContent.querySelector().querySelector('[data-project-files-content]').innerHTML;
+  assert.match(html, /No Designer or Auditor folders yet/);
+  assert.match(html, /data-project-files-action="open-setup"/);
+  page.listeners.click({ target: { closest: () => ({ dataset: { projectFilesAction: 'open-setup' } }) } });
+  assert.equal(page.context.settingsPage, 'project-files-drive');
+  assert.deepEqual(page.views, ['settings']);
+});
+
+test('in a bucket a Designer creates dated projects through the form and can drop only into standard subfolders', async () => {
+  const fileEntry = (name) => ({ isFile: true, name, file: (resolve) => resolve({ name, size: 10, type: '' }) });
+  let parentNow = 'current';
+  const listings = {
+    current: { connected: true, admin: false, canCreateFolder: false, canCreateUnit: true, unitKind: 'designer', canUpload: false,
+      nextPageToken: null, reason: 'Use New project.', path: [{ id: 'current', name: '01 Current Projects' }],
+      items: [{ id: 'project', name: '2024-03-15 – Mehta Villa', folder: true, unit: true, canRename: true, canAddInto: false, canComplete: true }] },
+    project: { connected: true, admin: false, canCreateFolder: false, canUpload: false, nextPageToken: null,
+      path: [{ id: 'current', name: '01 Current Projects' }, { id: 'project', name: '2024-03-15 – Mehta Villa' }],
+      items: [{ id: 'plans', name: '03 2D Plans & Layouts', folder: true, locked: true, canAddInto: true }] }
+  };
+  const page = browser({ fetchJson: (body) => {
+    if (body.action === 'list') parentNow = body.parent || 'current';
+    return ({
+      list: listings[parentNow] || listings.current,
+      unit: { saved: true, id: 'created', name: `${body.date} – ${body.client}` },
+      rename: { saved: true, name: `${body.date} – ${body.client}` },
+      upload: { uploadUrl: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${body.name}`, mimeType: 'application/octet-stream' }
+    })[body.action];
+  } });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  const html = () => page.context.pageContent.querySelector().querySelector('[data-project-files-content]').innerHTML;
+  assert.match(html(), /data-project-files-action="new-unit"\s+title="New project" >/);
+  assert.doesNotMatch(html(), /data-project-files-action="new-folder"/);
+  assert.match(html(), /data-project-files-action="pick-files"\s+title="Upload files" disabled>/);
+
+  let prevented = 0;
+  const drop = (tileId) => ({
+    preventDefault() { prevented++; },
+    target: { closest: () => (tileId ? { dataset: { pfItem: tileId } } : null) },
+    dataTransfer: { types: ['Files'], files: [], items: [{ kind: 'file', webkitGetAsEntry: () => fileEntry('plan.pdf') }] }
+  });
+  for (const tile of [null, 'project']) {
+    page.listeners.dragenter(drop(tile));
+    page.listeners.drop(drop(tile));
+  }
+  await page.settle();
+  assert.equal(prevented, 0);
+  assert.equal(page.requests.filter(({ body }) => body.action === 'upload').length, 0);
+
+  const click = (action) => page.listeners.click({ target: { closest: (selector) => selector === '[data-project-files-action]'
+    ? { dataset: { projectFilesAction: action } } : null } });
+  const submit = (date, client) => page.listeners.submit({ preventDefault() {}, target: { dataset: { fileForm: 'unit' },
+    querySelector: (selector) => ({ value: selector.includes('date') ? date : client }) } });
+  click('new-unit');
+  submit('2019-06-01', ' Old Bungalow ');
+  await page.settle();
+  assert.deepEqual(page.requests.filter(({ body }) => body.action === 'unit').map(({ body }) => body),
+    [{ action: 'unit', parent: null, date: '2019-06-01', client: 'Old Bungalow' }]);
+  assert.equal(page.status.textContent, '“2019-06-01 – Old Bungalow” created with its standard subfolders.');
+  submit('2020-01-01', 'Ignored');
+  await page.settle();
+  assert.equal(page.requests.filter(({ body }) => body.action === 'unit').length, 1);
+
+  page.listeners.click({ target: { closest: (selector) => selector === '[data-project-files-action]' ? { dataset: { projectFilesAction: 'open', id: 'project' } } : null } });
+  await page.settle();
+  page.listeners.drop(drop('plans'));
+  for (let tries = 0; tries < 50 && !/uploaded/.test(page.status.textContent); tries++) await page.settle();
+  assert.deepEqual(page.requests.filter(({ body }) => body.action === 'upload').map(({ body }) => [body.name, body.parent]),
+    [['plan.pdf', 'plans']]);
 });

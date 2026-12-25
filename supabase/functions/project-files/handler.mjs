@@ -6,7 +6,34 @@ const properties = "appProperties has { key='quoteStudioType' and value='project
 const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties,size,modifiedTime';
 const idPattern = /^[A-Za-z0-9_-]{1,200}$/;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const actions = ['config', 'connect', 'connect-personal', 'list', 'folder', 'upload', 'rename', 'trash', 'download'];
+const actions = ['config', 'connect', 'connect-personal', 'list', 'folder', 'unit', 'upload', 'rename', 'trash', 'download',
+  'complete', 'reopen', 'people', 'add-person', 'layout'];
+const adminActions = ['config', 'connect', 'connect-personal', 'trash', 'people', 'add-person', 'layout'];
+// Each team member gets an area folder (quoteStudioRole = the login role) under the team's top folder. Inside it they
+// create "date – client" unit folders that receive the Admin-defined section subfolders.
+const teams = {
+  designer: { root: 'designers-root', unit: 'project', label: 'Designer', create: 'New project' },
+  auditor: { root: 'auditors-root', unit: 'audit', label: 'Auditor', create: 'New period' }
+};
+// Structure folders carry a server-set quoteStudioRole; their names come from the Admin's folder layout in Settings.
+const structureRoles = ['designers-root', 'current', 'completed', 'templates', 'auditors-root'];
+const lockedRoles = new Set([...structureRoles, 'designer', 'auditor', 'section']);
+const unitRoles = new Set(['project', 'audit']);
+const sectionDefaults = {
+  designer: ['01 Brief & Site Measurements', '02 Concepts & Moodboards', '03 2D Plans & Layouts', '04 3D Views & Walkthrough Videos',
+    '05 Working Drawings', '06 BOQ & Quotations', '07 Site Photos & Progress', '08 Handover & Final Photos'],
+  auditor: ['01 Sales Invoices', '02 Purchase Bills & Expenses', '03 Bank Statements', '04 GST Returns', '05 TDS & Statutory',
+    '06 Payroll', '07 Agreements & Contracts', '08 Audit Reports & Working Papers']
+};
+export const defaultLayout = {
+  names: {
+    'designers-root': 'Designers', current: '01 Current Projects', completed: '02 Completed Projects',
+    templates: 'Company Templates & Standards', 'auditors-root': 'Auditors'
+  },
+  designer: sectionDefaults.designer.map((name, index) => ({ key: `d${index + 1}`, name })),
+  auditor: sectionDefaults.auditor.map((name, index) => ({ key: `a${index + 1}`, name }))
+};
+const sectionKey = /^[a-z][a-z0-9]{0,15}$/;
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -26,6 +53,54 @@ function checkedName(value) {
     throw new RequestError(400, 'Enter a name of 1–200 characters without slashes or control characters.');
   }
   return name;
+}
+
+const distinct = (names, message) => {
+  if (new Set(names.map((name) => name.toLocaleLowerCase())).size !== names.length) throw new RequestError(400, message);
+};
+
+// stored: trust saved section keys. Otherwise keep only keys of the previous layout, so a renamed subfolder
+// keeps its key (and its existing Drive folders are renamed) while a new subfolder gets a fresh key.
+function checkedLayout(value, previous, stored = false) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new RequestError(400, 'Enter the folder names.');
+  const names = Object.fromEntries(structureRoles.map((role) => [role, checkedName(value.names?.[role])]));
+  distinct([names['designers-root'], names.templates, names['auditors-root']], 'The top-level folder names must be different.');
+  distinct([names.current, names.completed], 'The current and completed project folder names must be different.');
+  const used = new Set();
+  const sections = (kind) => {
+    const list = value[kind];
+    if (!Array.isArray(list) || !list.length || list.length > 30) {
+      throw new RequestError(400, `Enter 1–30 ${teams[kind].label} subfolder names.`);
+    }
+    const known = new Set((previous?.[kind] || []).map((entry) => entry.key));
+    const result = list.map((entry) => {
+      const reuse = typeof entry?.key === 'string' && !used.has(entry.key) && (stored ? sectionKey.test(entry.key) : known.has(entry.key));
+      if (stored && !reuse) throw new RequestError(400, 'Invalid saved folder layout.');
+      const key = reuse ? entry.key : `s${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+      used.add(key);
+      return { key, name: checkedName(entry?.name) };
+    });
+    distinct(result.map((entry) => entry.name), `${teams[kind].label} subfolder names must be different from each other.`);
+    return result;
+  };
+  return { names, designer: sections('designer'), auditor: sections('auditor') };
+}
+
+const savedLayout = (value) => {
+  try { return value ? checkedLayout(value, null, true) : defaultLayout; } catch { return defaultLayout; }
+};
+
+// Dated client folders are always named "YYYY-MM-DD – Client"; Designers and Auditors change only the date and client.
+function unitName(date, client) {
+  const match = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(date) : null;
+  const year = Number(match?.[1]);
+  if (!match || new Date(Date.UTC(year, match[2] - 1, match[3])).toISOString().slice(0, 10) !== date
+    || year < 1990 || year > new Date().getUTCFullYear() + 1) {
+    throw new RequestError(400, 'Enter a valid date.');
+  }
+  const name = typeof client === 'string' ? client.trim().replace(/\s+/g, ' ') : '';
+  if (!name || name.length > 150) throw new RequestError(400, 'Enter the client name (up to 150 characters).');
+  return checkedName(`${date} – ${name}`);
 }
 
 export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, driveToken, oauthClientId, oauthClientSecret, fetch: fetchRequest = fetch }) {
@@ -67,17 +142,18 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
     try {
       const identities = await supabase('/rest/v1/rpc/quote_studio_project_files_identity', {});
       const actor = identities.length === 1 ? identities[0] : null;
-      if (!actor || !uuidPattern.test(actor.user_id) || !['admin', 'designer'].includes(actor.role)) {
-        throw new RequestError(403, 'Only real-workspace Admins and Designers can open Project Files.');
+      if (!actor || !uuidPattern.test(actor.user_id) || !['admin', ...Object.keys(teams)].includes(actor.role)) {
+        throw new RequestError(403, 'Only real-workspace Admins, Designers and Auditors can open Project Files.');
       }
       const admin = actor.role === 'admin';
-      if (['config', 'connect', 'connect-personal', 'trash'].includes(body.action) && !admin) {
+      if (adminActions.includes(body.action) && !admin) {
         throw new RequestError(403, 'Only an Admin can perform this action.');
       }
 
-      const configs = await supabase(`${configPath}?select=folder_id,google_refresh_token&id=eq.true`, undefined, true);
+      const configs = await supabase(`${configPath}?select=folder_id,google_refresh_token,folder_layout&id=eq.true`, undefined, true);
       const folderId = configs[0]?.folder_id || '';
       const refreshToken = configs[0]?.google_refresh_token;
+      const layout = savedLayout(configs[0]?.folder_layout);
       const personal = Boolean(refreshToken);
       const oauthReady = oauthClientId && oauthClientSecret;
       if (body.action === 'config') {
@@ -192,23 +268,152 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         }
         return chain;
       };
-      const itemView = (item) => ({
-        id: item.id, name: item.name, folder: item.mimeType === folderMime, mimeType: item.mimeType || '',
-        size: item.mimeType !== folderMime && Number.isSafeInteger(Number(item.size)) ? Number(item.size) : null,
-        modified: typeof item.modifiedTime === 'string' ? item.modifiedTime : null,
-        mine: item.appProperties?.quoteStudioOwner === actor.user_id,
-        canRename: admin || item.appProperties?.quoteStudioOwner === actor.user_id
-      });
-      const children = async (id, options = {}) => (await drive('/drive/v3/files', {
-        q: `'${checkedId(id)}' in parents and trashed = false and ${properties}`,
+      const roleOf = (item) => item?.appProperties?.quoteStudioRole || '';
+      const areaOf = (chain) => chain.find((entry) => Object.hasOwn(teams, roleOf(entry)));
+      const ownsArea = (area) => Boolean(area) && roleOf(area) === actor.role && area.appProperties?.quoteStudioUser === actor.user_id;
+      // chain is nearest-first from an item up to (not including) the connected root. Designers and Auditors see only
+      // their own area (reached through their team's top folder); everything else, including older files, is Admin-only.
+      const hidden = (chain) => {
+        if (admin || !chain.length) return false;
+        const area = areaOf(chain);
+        if (area) return !ownsArea(area);
+        return !(chain.length === 1 && roleOf(chain[0]) === teams[actor.role]?.root);
+      };
+      const itemView = (item, ancestors) => {
+        const role = roleOf(item);
+        const locked = lockedRoles.has(role);
+        const unit = unitRoles.has(role);
+        const mine = item.appProperties?.quoteStudioOwner === actor.user_id;
+        // Admins rename structure folders through the folder layout in Settings, so every copy stays consistent.
+        const canRename = unit ? admin || ownsArea(areaOf(ancestors)) : Object.hasOwn(teams, role) ? admin : !locked && (admin || mine);
+        return {
+          id: item.id, name: item.name, folder: item.mimeType === folderMime, mimeType: item.mimeType || '',
+          size: item.mimeType !== folderMime && Number.isSafeInteger(Number(item.size)) ? Number(item.size) : null,
+          modified: typeof item.modifiedTime === 'string' ? item.modifiedTime : null,
+          mine, role, locked, unit, canRename
+        };
+      };
+      const search = async (condition, options = {}) => (await drive('/drive/v3/files', {
+        q: `${condition} and trashed = false and ${properties}`,
         ...(personal ? { corpora: 'user' } : { corpora: 'drive', driveId: root.driveId, includeItemsFromAllDrives: 'true' }),
         fields: `nextPageToken,incompleteSearch,files(${fields})`, ...options
       })).json();
+      const children = (id, options) => search(`'${checkedId(id)}' in parents`, options);
+      const everything = async (condition) => {
+        const files = [];
+        let pageToken = null;
+        do {
+          const page = await search(condition, { pageSize: '1000', ...(pageToken ? { pageToken } : {}) });
+          if (page.incompleteSearch) throw new RequestError(502, 'Google Drive returned an incomplete folder listing. Try again.');
+          files.push(...page.files.filter(managed));
+          pageToken = page.nextPageToken;
+        } while (pageToken);
+        return files;
+      };
+      const allChildren = (id) => everything(`'${checkedId(id)}' in parents`);
+      const createFolder = async (name, parent, appProperties = {}) => {
+        const created = await (await drive('/drive/v3/files', { fields: 'id' }, { method: 'POST', metadata: {
+          name, parents: [parent], mimeType: folderMime,
+          appProperties: { quoteStudioOwner: actor.user_id, quoteStudioType: 'project-files', ...appProperties }
+        } })).json();
+        if (typeof created?.id !== 'string' || !idPattern.test(created.id)) throw new RequestError(502, 'Google Drive did not return the new folder.');
+        return created.id;
+      };
+      const access = (chain) => {
+        const here = roleOf(chain[0]);
+        const area = areaOf(chain);
+        const own = admin || ownsArea(area);
+        const unitKind = (here === 'current' || here === 'completed') && roleOf(chain[1]) === 'designer' ? 'designer'
+          : here === 'auditor' ? 'auditor' : '';
+        const result = (canCreateFolder, canUpload, reason = '') => ({
+          own, canCreateFolder, canUpload, canCreateUnit: Boolean(unitKind) && own, unitKind, reason
+        });
+        if (unitKind) {
+          return result(false, false, own ? `Use ${teams[unitKind].create} to add a folder named by date and client, then add files inside its standard subfolders.`
+            : 'You can add items only in your own folder.');
+        }
+        if (admin) return result(true, true);
+        if (!own) {
+          return result(false, false, area ? 'You can add items only in your own folder.'
+            : `${teams[actor.role].label}s add items only inside their own folder. Ask an Admin to create it in Settings.`);
+        }
+        if (here === 'designer') return result(false, false, `Open ${layout.names.current} or ${layout.names.completed} and use New project there.`);
+        if (unitRoles.has(here)) return result(false, false, 'Open one of the standard subfolders to add files.');
+        return result(true, true);
+      };
+      const createUnit = async (kind, parent, name) => {
+        if ((await allChildren(parent)).some((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+          throw new RequestError(409, `“${name}” already exists here. Change the date or client name.`);
+        }
+        const id = await createFolder(name, parent, { quoteStudioRole: teams[kind].unit });
+        for (const section of layout[kind]) {
+          await createFolder(section.name, id, { quoteStudioRole: 'section', quoteStudioSection: section.key });
+        }
+        return id;
+      };
 
-      if (['list', 'folder', 'upload'].includes(body.action)) {
+      if (body.action === 'layout') {
+        const next = checkedLayout(body.layout, layout);
+        await supabase(configPath, { id: true, folder_id: folderId, folder_layout: next }, true);
+        // Renames every existing copy whose name differs, so saving again also repairs an interrupted earlier save.
+        const sectionNames = new Map([...next.designer, ...next.auditor].map(({ key, name }) => [key, name]));
+        const pending = [];
+        for (const role of [...structureRoles, 'section']) {
+          for (const item of await everything(`appProperties has { key='quoteStudioRole' and value='${role}' }`)) {
+            const name = role === 'section' ? sectionNames.get(item.appProperties.quoteStudioSection) : next.names[role];
+            if (name && item.name !== name) pending.push([item.id, name]);
+          }
+        }
+        for (let start = 0; start < pending.length; start += 8) {
+          await Promise.all(pending.slice(start, start + 8).map(([id, name]) => drive(`/drive/v3/files/${checkedId(id)}`, { fields: 'id' },
+            { method: 'PATCH', metadata: { name } })));
+        }
+        return reply(200, { layout: next, renamed: pending.length });
+      }
+
+      if (body.action === 'people' || body.action === 'add-person') {
+        const topLevel = (await allChildren(rootId)).filter((item) => item.mimeType === folderMime);
+        const users = (await supabase('/rest/v1/rpc/quote_studio_project_files_members', {}, true))
+          .filter((user) => uuidPattern.test(user?.user_id) && Object.hasOwn(teams, user.role))
+          .map((user) => ({ userId: user.user_id, label: String(user.label || user.user_id), role: user.role }));
+        const tops = Object.fromEntries(Object.entries(teams).map(([kind, team]) => [kind, topLevel.find((item) => roleOf(item) === team.root)]));
+        const areas = [];
+        for (const [kind, top] of Object.entries(tops)) {
+          if (top) areas.push(...(await allChildren(top.id)).filter((item) => roleOf(item) === kind && item.mimeType === folderMime));
+        }
+        if (body.action === 'people') {
+          return reply(200, { layout, users, folders: areas.map((item) => ({
+            id: item.id, name: item.name, kind: roleOf(item), userId: item.appProperties.quoteStudioUser || null
+          })) });
+        }
+        const kind = Object.hasOwn(teams, body.kind) ? body.kind : '';
+        if (!kind) throw new RequestError(400, 'Choose Designer or Auditor.');
+        const name = checkedName(body.name);
+        if (!users.some((user) => user.userId === body.userId && user.role === kind)) {
+          throw new RequestError(400, `Choose an active ${teams[kind].label} login.`);
+        }
+        if (areas.some((item) => roleOf(item) === kind && item.appProperties.quoteStudioUser === body.userId)) {
+          throw new RequestError(409, `That ${teams[kind].label} already has a folder. Rename it in Project Files if needed.`);
+        }
+        const topRole = teams[kind].root;
+        const topId = tops[kind]?.id || await createFolder(layout.names[topRole], rootId, { quoteStudioRole: topRole });
+        if (kind === 'designer' && !topLevel.some((item) => roleOf(item) === 'templates')) {
+          await createFolder(layout.names.templates, rootId, { quoteStudioRole: 'templates' });
+        }
+        const id = await createFolder(name, topId, { quoteStudioRole: kind, quoteStudioUser: body.userId });
+        if (kind === 'designer') {
+          for (const role of ['current', 'completed']) await createFolder(layout.names[role], id, { quoteStudioRole: role });
+        }
+        return reply(201, { saved: true, id });
+      }
+
+      if (['list', 'folder', 'unit', 'upload'].includes(body.action)) {
         const parent = body.parent == null ? rootId : checkedId(body.parent);
         const chain = await chainToRoot(parent);
         if (chain.length && chain[0].mimeType !== folderMime) throw new RequestError(400, 'Choose a folder.');
+        if (hidden(chain)) throw new RequestError(403, 'This folder is outside your Project Files area.');
+        const allowed = access(chain);
+        const here = roleOf(chain[0]);
         if (body.action === 'list') {
           if (body.pageToken != null && (typeof body.pageToken !== 'string' || body.pageToken.length > 8192)) {
             throw new RequestError(400, 'Invalid page token. Reload the folder.');
@@ -216,25 +421,40 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
           const result = await children(parent, { pageSize: '100', orderBy: 'folder,name_natural',
             ...(body.pageToken ? { pageToken: body.pageToken } : {}) });
           if (result.incompleteSearch) throw new RequestError(502, 'Google Drive returned an incomplete folder listing. Try again.');
-          return reply(200, { connected: true, path: chain.reverse().map(itemView), items: result.files.filter(managed).map(itemView),
-            nextPageToken: result.nextPageToken || null, admin });
+          const movable = allowed.own && roleOf(chain[1]) === 'designer';
+          const inProject = (item) => movable && roleOf(item) === 'project';
+          return reply(200, {
+            connected: true, path: chain.map((item, index) => itemView(item, chain.slice(index + 1))).reverse(),
+            items: result.files.filter((item) => managed(item) && !hidden([item, ...chain])).map((item) => ({
+              ...itemView(item, chain),
+              canAddInto: item.mimeType === folderMime && access([item, ...chain]).canUpload,
+              canComplete: inProject(item) && here === 'current', canReopen: inProject(item) && here === 'completed'
+            })),
+            nextPageToken: result.nextPageToken || null, admin,
+            canCreateFolder: allowed.canCreateFolder, canCreateUnit: allowed.canCreateUnit, unitKind: allowed.unitKind,
+            canUpload: allowed.canUpload, reason: allowed.reason
+          });
         }
-        const metadata = {
-          name: checkedName(body.name), parents: [parent],
-          appProperties: { quoteStudioOwner: actor.user_id, quoteStudioType: 'project-files' }
-        };
-        if (body.action === 'folder') {
-          const created = await (await drive('/drive/v3/files', { fields: 'id' }, { method: 'POST', metadata: { ...metadata, mimeType: folderMime } })).json();
-          if (typeof created?.id !== 'string' || !idPattern.test(created.id)) throw new RequestError(502, 'Google Drive did not return the new folder.');
-          return reply(201, { saved: true, id: created.id });
+        if (body.action === 'unit') {
+          if (!allowed.canCreateUnit) {
+            throw new RequestError(403, allowed.reason || 'Dated client folders are created only in the standard project and audit folders.');
+          }
+          const name = unitName(body.date, body.client);
+          return reply(201, { saved: true, id: await createUnit(allowed.unitKind, parent, name), name });
         }
+        if (body.action === 'folder' ? !allowed.canCreateFolder : !allowed.canUpload) throw new RequestError(403, allowed.reason);
+        const name = checkedName(body.name);
+        if (body.action === 'folder') return reply(201, { saved: true, id: await createFolder(name, parent) });
         if (!Number.isSafeInteger(body.size) || body.size < 1 || body.size > 5 * 1024 ** 4) {
           throw new RequestError(400, 'Choose a nonempty file within Google Drive’s 5 TB limit.');
         }
         const mimeType = typeof body.mimeType === 'string' && /^[a-z0-9][a-z0-9.+_-]{0,80}\/[a-z0-9][a-z0-9.+_-]{0,80}$/i.test(body.mimeType)
           && !/^application\/vnd\.google-apps\./i.test(body.mimeType) ? body.mimeType : 'application/octet-stream';
         const upload = await drive('/upload/drive/v3/files', { uploadType: 'resumable', fields: 'id' }, {
-          method: 'POST', metadata: { ...metadata, mimeType },
+          method: 'POST', metadata: {
+            name, parents: [parent], mimeType,
+            appProperties: { quoteStudioOwner: actor.user_id, quoteStudioType: 'project-files' }
+          },
           extraHeaders: { Origin: origin, 'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(body.size) }
         });
         const uploadUrl = upload.headers.get('Location');
@@ -244,12 +464,31 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         return reply(201, { uploadUrl, mimeType });
       }
 
-      const [item] = await chainToRoot(checkedId(body.id));
+      const chain = await chainToRoot(checkedId(body.id));
+      const [item] = chain;
       if (!item) throw new RequestError(403, 'The connected Project Files folder cannot be changed here.');
+      if (hidden(chain)) throw new RequestError(403, 'This item is outside your Project Files area.');
       const path = `/drive/v3/files/${item.id}`;
       if (body.action === 'rename') {
-        if (!itemView(item).canRename) throw new RequestError(403, 'Designers can only rename their own files and folders.');
-        await drive(path, { fields: 'id' }, { method: 'PATCH', metadata: { name: checkedName(body.name) } });
+        const view = itemView(item, chain.slice(1));
+        if (!view.canRename) {
+          throw new RequestError(403, view.unit ? 'Only the folder’s Designer or Auditor, or an Admin, can change its date and client name.'
+            : view.locked ? 'Standard folder names are set by an Admin under Settings > Google Drive (Project Files).'
+              : 'You can only rename your own files and folders.');
+        }
+        const name = view.unit ? unitName(body.date, body.client) : checkedName(body.name);
+        await drive(path, { fields: 'id' }, { method: 'PATCH', metadata: { name } });
+        return reply(200, { saved: true, name });
+      }
+      if (body.action === 'complete' || body.action === 'reopen') {
+        const [from, to] = body.action === 'complete' ? ['current', 'completed'] : ['completed', 'current'];
+        if (roleOf(item) !== 'project' || roleOf(chain[1]) !== from || roleOf(chain[2]) !== 'designer') {
+          throw new RequestError(400, `Choose a project folder in ${layout.names[from]}.`);
+        }
+        if (!access(chain.slice(1)).own) throw new RequestError(403, 'Only the project’s Designer or an Admin can move it.');
+        const target = (await allChildren(chain[2].id)).find((entry) => roleOf(entry) === to);
+        if (!target) throw new RequestError(409, `The Designer’s ${layout.names[to]} folder is missing. Ask an Admin to recreate it.`);
+        await drive(path, { fields: 'id', addParents: target.id, removeParents: chain[1].id }, { method: 'PATCH', metadata: {} });
         return reply(200, { saved: true });
       }
       if (body.action === 'trash') {

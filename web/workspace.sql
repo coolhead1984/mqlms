@@ -42,6 +42,7 @@ cross join (values
   ('admin','Admin','{"dashboard":"view","quotes":"edit","invoices":"edit","customers":"edit","leads":"edit","projects":"edit","bookkeeping":"edit","reports":"view","catalog":"edit","settings":"edit"}'),
   ('designer','Design','{"quotes":"edit","invoices":"edit"}'),
   ('sales','Sales','{"leads":"edit"}'),
+  ('auditor','Auditor','{}'),
   ('viewer','Viewer','{"dashboard":"view","quotes":"view","invoices":"view","customers":"view","leads":"view","projects":"view","catalog":"view","reports":"view"}')
 ) defaults(id,name,modules) on conflict do nothing;
 revoke all on public.quote_studio_roles, public.quote_studio_users from public, anon, authenticated;
@@ -114,15 +115,36 @@ create table if not exists public.quote_studio_project_files_config (
 );
 alter table public.quote_studio_project_files_config
   add column if not exists google_refresh_token text;
+-- Admin-defined folder names (team folders and the subfolders of every new Designer project or
+-- Auditor period); null uses the built-in defaults.
+alter table public.quote_studio_project_files_config
+  add column if not exists folder_layout jsonb
+  check (folder_layout is null or jsonb_typeof(folder_layout) = 'object');
 alter table public.quote_studio_project_files_config enable row level security;
 revoke all on public.quote_studio_project_files_config from public, anon, authenticated;
 grant select, insert, update on public.quote_studio_project_files_config to service_role;
+
+-- Active real-workspace Designer and Auditor logins that an Admin can assign a Project Files folder to.
+create or replace function public.quote_studio_project_files_members()
+returns table(user_id uuid, label text, role text)
+language sql volatile security definer set search_path = ''
+as $$
+  select m.user_id, coalesce(u.username, m.user_id::text), m.role
+  from public.quote_studio_members m
+  left join public.quote_studio_users u on u.user_id = m.user_id
+  where m.workspace = 'real' and m.role in ('designer','auditor') and m.active
+    and exists (select 1 from public.quote_studio_identity_for_user(m.user_id) i
+      where i.workspace = 'real' and i.role = m.role)
+  order by 3, 2;
+$$;
+revoke all on function public.quote_studio_project_files_members() from public, anon, authenticated;
+grant execute on function public.quote_studio_project_files_members() to service_role;
 
 create or replace function public.quote_studio_project_files_identity()
 returns table(user_id uuid, role text)
 language sql volatile security definer set search_path = ''
 as $$ select auth.uid(), i.role from public.quote_studio_identity() i
-  where i.workspace = 'real' and i.role in ('admin','designer'); $$;
+  where i.workspace = 'real' and i.role in ('admin','designer','auditor'); $$;
 revoke all on function public.quote_studio_project_files_identity() from public, anon;
 grant execute on function public.quote_studio_project_files_identity() to authenticated;
 

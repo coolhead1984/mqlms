@@ -1,11 +1,13 @@
-const CACHE_NAME = 'la-casa-quote-studio-v72';
+const CACHE_NAME = 'la-casa-quote-studio-v75';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/app.js',
   '/manifest.json',
-  '/assets/icon.svg',
+  '/assets/favicon-32.png',
+  '/assets/icon-192.png',
+  '/assets/icon-512.png',
   '/assets/la-casa-logo.png',
   '/assets/html2pdf.bundle.min.js'
 ];
