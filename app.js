@@ -7152,8 +7152,10 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
 function renderCatalog() {
   const editable = hasPermission('catalog.edit');
   const packageHeaders = state.settings.packages.map((entry) => `<span>${escapeHtml(entry.name)} price / sft</span>`).join('');
+  const items = [...state.settings.items].sort((first, second) =>
+    first.name.localeCompare(second.name, undefined, { sensitivity: 'base', numeric: true }));
   const rows = state.settings.items.length
-    ? state.settings.items.map((item) => renderCatalogRow(item, editable)).join('')
+    ? items.map((item) => renderCatalogRow(item, editable)).join('')
     : '<div class="search-empty">Your line item library is empty. Add a detail of your own.</div>';
 
   return `

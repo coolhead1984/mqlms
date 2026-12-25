@@ -237,6 +237,27 @@ test('line item library supports adding and toggling a row into edit mode', () =
   assert.match(result.doneMarkup, new RegExp(`data-library-id="${result.item.id}"[^>]*readonly`));
 });
 
+test('line item library renders names in case-insensitive natural alphabetical order', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeDefaultState());
+    state.settings.items = [
+      { id: 'ten', name: 'Oak 10', description: '', rates: {} },
+      { id: 'bedside', name: 'Bedside', description: '', rates: {} },
+      { id: 'lowercase', name: 'wardrobe', description: '', rates: {} },
+      { id: 'two', name: 'Oak 2', description: '', rates: {} }
+    ];
+    const markup = renderCatalog();
+    return JSON.stringify({
+      rowIds: [...markup.matchAll(/data-catalog-row="([^"]+)"/g)].map((match) => match[1]),
+      storedIds: state.settings.items.map((item) => item.id)
+    });
+  })()`, context));
+
+  assert.deepEqual(result.rowIds, ['bedside', 'two', 'ten', 'lowercase']);
+  assert.deepEqual(result.storedIds, ['ten', 'bedside', 'lowercase', 'two']);
+});
+
 test('added lead stages survive reload and appear in the pipeline, filters and dashboard', () => {
   const context = appContext();
   context.FormData = class {
