@@ -7798,3 +7798,43 @@ td > span.field-help,
     line-height: 1.4;
   }
 }
+.quote-terms-image {
+  display: block;
+  max-width: 100%;
+  max-height: 220mm;
+  width: auto;
+  height: auto;
+  margin: 12px auto;
+  object-fit: contain;
+  break-inside: avoid;
+}
+
+.invoice-team-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.invoice-team-row .field-group { flex: 1 1 180px; }
+.invoice-assignment-fields { display: grid; gap: 12px; margin: 16px 0; }
+.invoice-escalation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 20px;
+}
+.invoice-escalation-contact {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 130px;
+  padding: 10px;
+  border: 1px solid #c8d4c7;
+  border-radius: 6px;
+  background: #f3f7f1;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+}
+.invoice-escalation-contact span { font-size: .85em; }
+.invoice-escalation-arrow { color: #52745b; font-weight: bold; }

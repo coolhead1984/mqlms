@@ -744,6 +744,7 @@ test('sample history has linked fictional records, versions and coherent balance
     base.nextSequence = 99;
     base.nextInvoiceSequence = 31;
     base.settings.companyName = 'Kept company';
+    base.settings.invoiceTeam = {revision:'team',ancestors:[],employees:[{id:'sample-person',name:'Sample Engineer',phone:'1234567890'}],roles:[{id:'sample-role',name:'Site Engineer'}]};
     base.settings.items.push({ id: 'custom-item', name: 'Kept item', rates: { silver: 37 } });
     base.hrEvents = normalizeHrEvents([{id:'legacy-employee',kind:'employee',key:'employee-1',previousId:'',
       at:'',actor:'',actorEmail:'',data:{name:'Legacy Employee',phone:'1234567890',code:'E01',
@@ -760,6 +761,8 @@ test('sample history has linked fictional records, versions and coherent balance
       linked: sample.invoices.every((invoice) => customerForDocument(invoice.snapshot) && sample.quotes.some((quote) => quote.id === invoice.quoteId)),
       projectsLinked: sample.projects.filter((project) => project.sourceLeadId).every((project) => sample.leads.some((lead) => lead.id === project.sourceLeadId)),
       versions: sample.invoices.filter((invoice) => invoice.versions.length > 1).length,
+      escalation: sample.invoices.every((invoice) => invoice.snapshot.escalation[0].employeeId === 'sample-person'
+        && invoice.versions.every((version) => version.snapshot.escalation[0].roleId === 'sample-role')),
       payments: sample.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0) && sample.invoices.some((invoice) => invoicePaymentTotals(invoice).due === 0),
       accountingEntries: sample.accountingEntries.length,
       legacyHrRecords: sample.hrEvents.length,
@@ -776,6 +779,7 @@ test('sample history has linked fictional records, versions and coherent balance
   assert.equal(result.accountingEntries, 0);
   assert.equal(result.legacyHrRecords, 1);
   assert.equal(result.versions, 3);
+  assert.equal(result.escalation, true);
   assert.equal(result.company, 'Kept company');
   assert.equal(result.library, true);
   assert.equal(result.sequence, 99);

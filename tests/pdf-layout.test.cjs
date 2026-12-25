@@ -89,6 +89,74 @@ test('payment statement PDF uses a wide proportional logo container', () => {
   assert.match(css, /\.pdf-render \.project-invoice-header img\s*\{[\s\S]*?width:\s*38mm;[\s\S]*?height:\s*22mm;/);
 });
 
+test('terms illustration is validated, shared and rendered after current terms only', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    hasPermission = () => true;
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.settings.terms = 'Example terms';
+  `, context);
+  await vm.runInContext("uploadTermsImage({type:'image/png',size:10})", context);
+  const result = JSON.parse(vm.runInContext(`JSON.stringify({
+    image:state.settings.termsImage,
+    current:renderQuotationPaper(state.invoices[0].snapshot,true),
+    historical:renderQuotationPaper(state.invoices[0].snapshot,true,false),
+    local:withoutSharedImages(state.settings).termsImage
+  })`, context));
+  assert.equal(result.image, 'data:image/png;base64,aGVsbG8=');
+  assert.match(result.current, /Example terms[\s\S]*quote-terms-image/);
+  assert.doesNotMatch(result.historical, /quote-terms-image/);
+  assert.equal(result.local, '');
+  await vm.runInContext("uploadTermsImage({type:'image/svg+xml',size:10})", context);
+  assert.equal(vm.runInContext('state.settings.termsImage', context), result.image);
+  assert.throws(() => vm.runInContext("hydrateState({...makeDefaultState(),settings:{...makeDefaultState().settings,termsImage:'javascript:bad'}})", context), /terms image/);
+});
+
+test('terms image updates reject stale uploads and prevent stale Drive saves', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    hasPermission = () => true;
+    let finishRead;
+    readDocumentImage = () => new Promise((resolve) => { finishRead = resolve; });
+    const pending = uploadTermsImage({type:'image/png',size:5});
+    saveTermsImage('data:image/png;base64,bmV3');
+    finishRead('data:image/png;base64,b2xk');
+  `, context);
+  await vm.runInContext('pending', context);
+  assert.equal(vm.runInContext('state.settings.termsImage', context), 'data:image/png;base64,bmV3');
+  assert.match(vm.runInContext('message', context), /changed while loading/);
+  vm.runInContext(`
+    const remote = hydrateState(makeDefaultState());
+    remote.settings.termsImage = 'data:image/png;base64,cmVtb3Rl';
+    remote.settings.termsImageUpdatedAt = '9999-01-01';
+    driveAccessToken = 'token';
+    driveAccessTokenExpiresAt = Date.now() + 60000;
+    findOrCreateDriveFolder = async () => ({id:'folder'});
+    findDriveFile = async () => ({id:'backup'});
+    loadDriveBackup = async () => remote;
+    let uploaded = false;
+    uploadDriveFile = async () => { uploaded = true; };
+  `, context);
+  await assert.rejects(vm.runInContext('persistDriveHistory()', context), /terms image changed on another computer/);
+  assert.equal(vm.runInContext('uploaded', context), false);
+});
+
+test('print actions use PDF export rather than the browser print dialog', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    let quotePrint, invoicePrint;
+    saveQuoteForOutput = () => true;
+    approvedQuoteSnapshot = () => null;
+    renderLivePreview = () => {};
+    exportQuotePdf = async (quote, forPrint) => { quotePrint = forPrint; };
+    exportSalesInvoicePdf = async (invoice, forPrint) => { invoicePrint = forPrint; };
+    window.print = () => { throw new Error('Direct printing is not allowed'); };
+  `, context);
+  await vm.runInContext("printQuote({clientName:'Client'})", context);
+  await vm.runInContext("printSalesInvoice({clientName:'Client'})", context);
+  assert.equal(vm.runInContext('quotePrint && invoicePrint', context), true);
+});
+
 test('invoice sharing prepares the watermarked PDF and requires a separate share action', async () => {
   const context = invoiceShareContext();
   const html = vm.runInContext('renderInvoiceDetail(state.invoices[0])', context);

@@ -111,6 +111,28 @@ test('invoice signature selection is read from the form and preserved per versio
   assert.equal(result.current, '1');
 });
 
+test('invoice escalation contacts can be reassigned without rewriting historical versions', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const first = {roleId:'r1',role:'Site Engineer',employeeId:'e1',name:'Alex',phone:'1234567890'};
+    state.invoices[0].snapshot.escalation = [first];
+    state.invoices[0].versions[0].snapshot.escalation = [first];
+    state.settings.invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Site Engineer'}],
+      employees:[{id:'e2',name:'Blair',phone:'0987654321'}]};
+    document.getElementById('invoiceEditorForm').querySelectorAll = (selector) => selector === '[data-escalation-role]'
+      ? [{dataset:{escalationRole:'r1'},value:'e2'}] : [];
+    globalThis.FormData = class { has() { return false; } get() { return ''; } };
+    const assignment = realReadInvoiceDraftSnapshot().escalation;
+    draft.escalation = assignment;
+    saveInvoiceEdits();
+    const restored = hydrateState(JSON.parse(JSON.stringify(state))).invoices[0];
+    return JSON.stringify(restored.versions.map((version) => version.snapshot.escalation[0]));
+  })()`, context));
+  assert.equal(result[0].name, 'Alex');
+  assert.equal(result[1].name, 'Blair');
+  assert.equal(result[1].phone, '0987654321');
+});
+
 test('legacy invoices retain their current snapshot and survive hydration', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

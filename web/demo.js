@@ -39,6 +39,19 @@ function makeDemoData() {
       id: `demo-${id}`, name, description, rates: { silver, gold, platinum }
     }));
     base.settings.salesExecutives = ['Sample Salesperson', 'Sample Designer'];
+    base.settings.invoiceTeam = {
+      revision: 'demo-invoice-team', ancestors: [],
+      employees: [
+        { id: 'demo-engineer', name: 'Sample Engineer', phone: '2025550101' },
+        { id: 'demo-designer', name: 'Sample Designer', phone: '2025550102' },
+        { id: 'demo-manager', name: 'Sample Manager', phone: '2025550103' }
+      ],
+      roles: [
+        { id: 'demo-site', name: 'Site Engineer' },
+        { id: 'demo-3d', name: '3D Designer' },
+        { id: 'demo-manager-role', name: 'Project Manager' }
+      ]
+    };
     base.settings.leadPipelineStages = [{ id: 'lead-stage-demo-visit', name: 'Sample site visit' }];
     base.settings.companyEmail = 'studio@example.com';
     base.settings.companyPhone = '2025550199';

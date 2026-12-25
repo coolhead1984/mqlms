@@ -26,7 +26,7 @@ const QuoteStudioAccess = (() => {
   const settingFields = ['companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency', 'defaultValidity',
     'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2', 'instagramQrImage', 'instagramQrUpdatedAt',
     'googleMapsQrImage', 'googleMapsQrUpdatedAt', 'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt',
-    'terms', 'termsHtml', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',
+    'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',
     'expenseCategories', 'packages', 'items'];
   const usernameDomain = 'users.quote-studio.invalid';
   function normalizeUsername(value) {

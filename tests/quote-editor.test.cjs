@@ -804,6 +804,70 @@ test('invoice conversion uses quotation customer and contact details without pro
   });
 });
 
+test('invoice team settings validate contacts and reject concurrent divergent updates', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const base = {revision:'base', ancestors:[], employees:[{id:'e1',name:'Alex',phone:'1234567890'}], roles:[{id:'r1',name:'Engineer'}]};
+    const removed = {revision:'a', ancestors:['base'], employees:[], roles:[]};
+    const updated = {revision:'b', ancestors:['base'], employees:[{id:'e1',name:'Alex',phone:'0987654321'}], roles:base.roles};
+  `, context);
+  assert.throws(() => vm.runInContext("normalizeInvoiceTeam({revision:'x',ancestors:[],roles:[],employees:[{id:'a',name:' ',phone:'123456789'}]})", context), /name and a 10-digit phone/);
+  assert.equal(vm.runInContext('mergeInvoiceTeam(base, removed).employees.length', context), 0);
+  assert.equal(vm.runInContext('mergeInvoiceTeam(removed, base).roles.length', context), 0);
+  assert.throws(() => vm.runInContext('mergeInvoiceTeam(removed, updated)', context), /changed concurrently/);
+  assert.equal(vm.runInContext('withoutSharedImages({invoiceTeam: base}).invoiceTeam.employees.length', context), 0);
+});
+
+test('invoice team settings save atomically and retain prior data when persistence fails', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    const form = {
+      reportValidity: () => true,
+      querySelectorAll: (selector) => selector === '[data-team-employee]'
+        ? [{dataset:{teamEmployee:''}, querySelector:(name) => ({value:name === '[name="name"]' ? 'Sample' : '1234567890'})}]
+        : [{dataset:{teamRole:''}, querySelector:() => ({value:'Site Engineer'})}]
+    };
+    const before = JSON.stringify(state.settings.invoiceTeam);
+    saveState = () => false;
+    saveInvoiceTeamSettings(form);
+    const afterFailure = JSON.stringify(state.settings.invoiceTeam);
+    saveState = () => true;
+    saveInvoiceTeamSettings(form);
+  `, context);
+  assert.equal(vm.runInContext('afterFailure === before', context), true);
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.employees[0].phone', context), '1234567890');
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.roles[0].name', context), 'Site Engineer');
+});
+
+test('invoice conversion requires all configured roles and snapshots ordered employee details', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.settings.invoiceTeam = {revision:'team1',ancestors:[],employees:[
+      {id:'e1',name:'Alex',phone:'1234567890'}, {id:'e2',name:'Blair',phone:'0987654321'}],
+      roles:[{id:'r1',name:'Site Engineer'}, {id:'r2',name:'Project Manager'}]};
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:'e1'}]);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /every configured escalation role/);
+  vm.runInContext(`
+    createInvoiceFromQuote(source.id, [{roleId:'r1',employeeId:'e1'}, {roleId:'r2',employeeId:'e2'}]);
+    state.settings.invoiceTeam.employees[0].name = 'Renamed';
+    const restored = hydrateState(JSON.parse(JSON.stringify(state)));
+  `, context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(restored.invoices[0].snapshot.escalation)', context)), [
+    { roleId: 'r1', role: 'Site Engineer', employeeId: 'e1', name: 'Alex', phone: '1234567890' },
+    { roleId: 'r2', role: 'Project Manager', employeeId: 'e2', name: 'Blair', phone: '0987654321' }
+  ]);
+  assert.match(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot, true)', context), /Escalation matrix[\s\S]*Site Engineer[\s\S]*Alex[\s\S]*Project Manager[\s\S]*Blair/);
+});
+
 test('invoice conversion retains an unlinked quotation customer without guessing a customer record', () => {
   const context = appContext();
   vm.runInContext(`

@@ -178,6 +178,37 @@ test('second signature is available to invoice readers and writable only through
   assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, next);
 });
 
+test('terms images and invoice teams follow document read and settings write permissions', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const designer = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1)', [designer]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
+  const settings = {
+    termsImage: 'data:image/png;base64,b25l', termsImageUpdatedAt: '2026-01-01',
+    invoiceTeam: { revision: 'team', ancestors: [], employees: [{ id: 'e', name: 'Sample', phone: '1234567890' }], roles: [] }
+  };
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({ version: 1, quotes: [], invoices: [], settings })]);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"quotes":"view"}')`);
+  await asUser(db, designer);
+  const quoteSettings = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings;
+  assert.equal(quoteSettings.termsImage, settings.termsImage);
+  assert.equal(quoteSettings.invoiceTeam, undefined);
+  await asUser(db, admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view"}')`);
+  await asUser(db, designer);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, settings);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({ settings })]), /read-only/);
+  await asUser(db, admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view","settings":"edit"}')`);
+  await asUser(db, designer);
+  const access = require('../web/access.js');
+  const patch = access.writeData({ settings }, { invoices: 'view', settings: 'edit' });
+  assert.deepEqual(patch.settings, settings);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify(patch)]);
+});
+
 test('unsupported roles and conflicting real/demo memberships fail closed', async (t) => {
   const db = await database();
   t.after(() => db.close());

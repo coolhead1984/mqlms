@@ -459,6 +459,10 @@ const ACTION_PERMISSIONS = {
   'remove-project-progress': 'projects.edit',
   'add-project-milestone': 'settings.edit',
   'remove-project-milestone': 'settings.edit',
+  'add-team-employee': 'settings.edit',
+  'add-team-role': 'settings.edit',
+  'remove-team-row': 'settings.edit',
+  'move-team-role': 'settings.edit',
   'add-project-task': 'projects.edit',
   'remove-project-task': 'projects.edit',
   'add-project-payment': 'projects.edit',
@@ -494,6 +498,7 @@ const ACTION_PERMISSIONS = {
   'ledger-add-line': 'accounting.edit',
   'ledger-remove-line': 'accounting.edit',
   'remove-authorized-signature': 'settings.edit',
+  'remove-terms-image': 'settings.edit',
   'remove-quotation-qr': 'settings.edit',
   'delete-invoice-payment': 'invoices.edit',
   'edit-invoice-payment': 'invoices.edit',
@@ -516,6 +521,7 @@ function permissionForInput(target) {
   if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
   if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
   if (target.closest('#projectMilestoneSettingsForm')) return 'settings.edit';
+  if (target.closest('#invoiceTeamSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
@@ -532,7 +538,7 @@ function permissionForInput(target) {
     || target.dataset.salesExecutiveTitle !== undefined
     || target.dataset.roleAssignmentEmail
     || target.dataset.signatureInput !== undefined
-    || target.dataset.quotationQrInput !== undefined) return 'settings.edit';
+    || target.dataset.quotationQrInput !== undefined || target.dataset.termsImageInput !== undefined) return 'settings.edit';
   if (target.dataset.libraryId || target.dataset.libraryRate) return 'catalog.edit';
   if (target.dataset.libraryImport !== undefined) return 'catalog.edit';
   if (target.dataset.quoteField || target.dataset.personTitle !== undefined || target.dataset.itemId || target.dataset.catalogSearch
@@ -1575,6 +1581,9 @@ function withoutSharedImages(settings) {
     result[code.imageField] = '';
     result[code.updatedField] = '';
   }
+  result.termsImage = '';
+  result.termsImageUpdatedAt = '';
+  result.invoiceTeam = emptyInvoiceTeam();
   return result;
 }
 
@@ -1627,12 +1636,14 @@ function mergeDriveData(local, remote) {
     local.settings.leadPipelineStages, remote.settings.leadPipelineStages, settings.deletedLeadPipelineStageIds
   );
   settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories);
+  settings.invoiceTeam = mergeInvoiceTeam(local.settings.invoiceTeam, remote.settings.invoiceTeam);
   for (const signature of SIGNATURE_IMAGES) {
     mergeSharedImage(settings, local.settings, remote.settings, signature.imageField, signature.updatedField, `signature ${signature.id}`);
   }
   for (const code of QUOTATION_QR_CODES) {
     mergeSharedImage(settings, local.settings, remote.settings, code.imageField, code.updatedField, `${code.label} QR code`);
   }
+  mergeSharedImage(settings, local.settings, remote.settings, 'termsImage', 'termsImageUpdatedAt', 'terms image');
   for (const field of ['quotationTemplate', 'invoiceTemplate']) {
     settings[field] = mergeDocumentTemplate(local.settings[field], remote.settings[field]);
   }
@@ -1915,6 +1926,9 @@ function makeDefaultState() {
       instagramQrUpdatedAt: '',
       googleMapsQrImage: '',
       googleMapsQrUpdatedAt: '',
+      termsImage: '',
+      termsImageUpdatedAt: '',
+      invoiceTeam: emptyInvoiceTeam(),
       quotationTemplate: defaultDocumentTemplate(),
       invoiceTemplate: defaultDocumentTemplate(),
       watermarks: normalizeWatermarks(),
@@ -1938,6 +1952,67 @@ function makeDefaultState() {
       }))
     }
   };
+}
+
+function emptyInvoiceTeam() {
+  return { revision: '', ancestors: [], employees: [], roles: [] };
+}
+
+function normalizeInvoiceTeam(value) {
+  if (value === undefined || value === null) return emptyInvoiceTeam();
+  if (!value || typeof value !== 'object' || typeof value.revision !== 'string'
+    || !Array.isArray(value.ancestors) || value.ancestors.some((id) => typeof id !== 'string' || !id || id === value.revision)
+    || new Set(value.ancestors).size !== value.ancestors.length
+    || !Array.isArray(value.employees) || !Array.isArray(value.roles)
+    || (!value.revision && (value.ancestors.length || value.employees.length || value.roles.length))) {
+    throw new Error('The invoice employee and role settings are invalid.');
+  }
+  const employees = value.employees.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string'
+      || !entry.name.trim() || entry.name.length > 120 || typeof entry.phone !== 'string' || !/^\d{10}$/.test(entry.phone)) {
+      throw new Error('Every invoice employee needs a name and a 10-digit phone number.');
+    }
+    return { id: entry.id, name: entry.name.trim(), phone: entry.phone };
+  });
+  const roles = value.roles.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string'
+      || !entry.name.trim() || entry.name.length > 120) throw new Error('Every invoice escalation role needs a name.');
+    return { id: entry.id, name: entry.name.trim() };
+  });
+  if (new Set(employees.map((entry) => entry.id)).size !== employees.length
+    || new Set(roles.map((entry) => entry.id)).size !== roles.length) {
+    throw new Error('Invoice employees and roles must have unique identifiers.');
+  }
+  return { revision: value.revision, ancestors: [...value.ancestors], employees, roles };
+}
+
+function mergeInvoiceTeam(first, second) {
+  const local = normalizeInvoiceTeam(first);
+  const remote = normalizeInvoiceTeam(second);
+  if (local.revision === remote.revision) {
+    if (!sameJsonData(local, remote)) throw new Error('Invoice employee settings have conflicting changes. Preserve both copies and reconnect.');
+    return local;
+  }
+  if (!local.revision || remote.ancestors.includes(local.revision)) return remote;
+  if (!remote.revision || local.ancestors.includes(remote.revision)) return local;
+  throw new Error('Invoice employee settings changed concurrently. Preserve both copies and resolve the conflict before syncing.');
+}
+
+function normalizeInvoiceEscalation(value, invoiceNumber) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`Invoice ${invoiceNumber} has an invalid escalation matrix.`);
+  const entries = value.map((entry) => {
+    if (!entry || typeof entry.roleId !== 'string' || !entry.roleId || typeof entry.role !== 'string' || !entry.role.trim()
+      || typeof entry.employeeId !== 'string' || !entry.employeeId || typeof entry.name !== 'string' || !entry.name.trim()
+      || typeof entry.phone !== 'string' || !/^\d{10}$/.test(entry.phone)) {
+      throw new Error(`Invoice ${invoiceNumber} has an invalid escalation assignment.`);
+    }
+    return { roleId: entry.roleId, role: entry.role, employeeId: entry.employeeId, name: entry.name, phone: entry.phone };
+  });
+  if (new Set(entries.map((entry) => entry.roleId)).size !== entries.length) {
+    throw new Error(`Invoice ${invoiceNumber} has duplicate escalation roles.`);
+  }
+  return entries;
 }
 
 function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerms, defaultSettings = {}) {
@@ -1990,6 +2065,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
   const currency = CURRENCY_OPTIONS.some(([code]) => code === rawCompany.currency)
     ? rawCompany.currency
     : defaultSettings.currency || 'INR';
+  const escalation = normalizeInvoiceEscalation(raw.escalation, invoiceNumber);
   return {
     id: String(raw.id || ''),
     number: invoiceNumber,
@@ -2002,6 +2078,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     clientAddress: String(raw.clientAddress || ''),
     projectName: String(raw.projectName || ''),
     ...(raw.signatureImage === '2' ? { signatureImage: '2' } : {}),
+    ...(escalation.length ? { escalation } : {}),
     packageId,
     presentationPackageId,
     packageFinishes,
@@ -2170,6 +2247,10 @@ function hydrateState(value) {
     if (value.settings[code.updatedField] !== undefined && typeof value.settings[code.updatedField] !== 'string') {
       throw new Error(`The saved ${code.label} QR revision is invalid. Restore a valid workspace backup.`);
     }
+  }
+  if (!validImage(value.settings.termsImage ?? '')
+    || (value.settings.termsImageUpdatedAt !== undefined && typeof value.settings.termsImageUpdatedAt !== 'string')) {
+    throw new Error('The saved terms image or its revision is invalid. Restore a valid workspace backup.');
   }
   if (value.settings.termsHtml != null
     && (typeof value.settings.termsHtml !== 'string' || value.settings.termsHtml.length > TERMS_HTML_LIMIT)) {
@@ -2551,6 +2632,9 @@ function hydrateState(value) {
       instagramQrUpdatedAt: value.settings.instagramQrUpdatedAt ?? '',
       googleMapsQrImage: value.settings.googleMapsQrImage ?? '',
       googleMapsQrUpdatedAt: value.settings.googleMapsQrUpdatedAt ?? '',
+      termsImage: value.settings.termsImage ?? '',
+      termsImageUpdatedAt: value.settings.termsImageUpdatedAt ?? '',
+      invoiceTeam: normalizeInvoiceTeam(value.settings.invoiceTeam),
       quotationTemplate: normalizeDocumentTemplate(value.settings.quotationTemplate),
       invoiceTemplate: normalizeDocumentTemplate(value.settings.invoiceTemplate),
       watermarks: normalizeWatermarks(value.settings.watermarks),
@@ -2816,6 +2900,12 @@ async function persistDriveHistory() {
     if (merged.settings[code.imageField] !== snapshot.settings[code.imageField]) {
       throw new Error(`The shared ${code.label} QR code changed on another computer. Reconnect and review it before saving.`);
     }
+  }
+  if (merged.settings.termsImage !== snapshot.settings.termsImage) {
+    throw new Error('The shared terms image changed on another computer. Reconnect and review it before saving.');
+  }
+  if (!sameJsonData(merged.settings.invoiceTeam, snapshot.settings.invoiceTeam)) {
+    throw new Error('Invoice employee settings changed on another computer. Reconnect and review them before saving.');
   }
   for (const field of ['quotationTemplate', 'invoiceTemplate']) {
     if (JSON.stringify(merged.settings[field]) !== JSON.stringify(snapshot.settings[field])) {
@@ -4704,6 +4794,11 @@ function makeSampleHistory(base) {
   const packages = base.settings.packages;
   const packageId = packages[0].id;
   const finishes = Object.fromEntries(packages.map((entry) => [entry.id, packageFinishOptions(entry)[0]?.id || '']));
+  const team = normalizeInvoiceTeam(base.settings.invoiceTeam);
+  const escalation = team.employees.length ? team.roles.map((role, index) => {
+    const employee = team.employees[index % team.employees.length];
+    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone };
+  }) : [];
   for (let index = 1; index <= 10; index += 1) {
     const suffix = String(index).padStart(2, '0');
     const quoteDate = dateDaysAgo(60 - index * 3);
@@ -4729,7 +4824,7 @@ function makeSampleHistory(base) {
     const invoiceId = makeId('sample-invoice');
     const number = `DEMO-INV-${suffix}`;
     const snapshot = normalizeInvoiceSnapshot({
-      ...quote, id: invoiceId, issueDate: invoiceDate,
+      ...quote, id: invoiceId, issueDate: invoiceDate, escalation,
       packageDefinitions: packages, companyDetails: base.settings
     }, number, packages, base.settings.terms, base.settings);
     const original = JSON.parse(JSON.stringify(snapshot));
@@ -5302,6 +5397,19 @@ function renderInvoiceDetail(invoice) {
   `;
 }
 
+function renderInvoiceEscalationEditor(snapshot) {
+  const entries = snapshot.escalation || [];
+  if (!entries.length) return '';
+  return `<section class="invoice-edit-items"><div class="section-card-heading"><div><h3>Escalation contacts</h3>
+    <p>Assignments are saved with this invoice. Changing Settings does not change saved contacts.</p></div></div>
+    <div class="form-grid">${entries.map((entry) => `<label class="field-group"><span class="field-label">${escapeHtml(entry.role)}</span>
+      <select class="form-control" data-escalation-role="${escapeHtml(entry.roleId)}" required>
+        <option value="${escapeHtml(entry.employeeId)}" selected>${escapeHtml(entry.name)} · ${escapeHtml(entry.phone)} (saved)</option>
+        ${state.settings.invoiceTeam.employees.filter((employee) => employee.id !== entry.employeeId).map((employee) =>
+          `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.name)} · ${escapeHtml(employee.phone)}</option>`).join('')}
+      </select></label>`).join('')}</div></section>`;
+}
+
 function renderInvoiceEditor(invoice) {
   const snapshot = invoiceDraftSnapshot || invoice.snapshot;
   const packageEntry = snapshot.packageDefinitions.find((entry) => entry.id === snapshot.presentationPackageId);
@@ -5332,6 +5440,7 @@ function renderInvoiceEditor(invoice) {
             `<option value="${escapeHtml(option.id)}" ${snapshot.packageFinishes[packageEntry.id] === option.id ? 'selected' : ''}>${escapeHtml(option.name)}</option>`
           ).join('')}</select></label>` : ''}
         </div>
+        ${renderInvoiceEscalationEditor(snapshot)}
         <section class="invoice-edit-items">
           <div class="section-card-heading"><div><h3>Invoice items</h3><p>Search the library or enter a custom item. Drag the handle to reorder, or use the arrows.</p></div></div>
           <div class="line-items-list">${lineMarkup}</div>
@@ -6323,6 +6432,78 @@ function renderProjectMilestoneSettings() {
     </form></section>`;
 }
 
+function renderInvoiceTeamEmployee(entry = { id: '', name: '', phone: '' }) {
+  return `<div class="invoice-team-row" data-team-employee="${escapeHtml(entry.id)}">
+    <label class="field-group"><span class="field-label">Employee name</span><input class="form-control" name="name" maxlength="120" required value="${escapeHtml(entry.name)}"></label>
+    <label class="field-group"><span class="field-label">Phone number</span><input class="form-control" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" title="Enter exactly 10 digits" required value="${escapeHtml(entry.phone)}"></label>
+    <button class="button button-secondary" type="button" data-action="remove-team-row">Remove</button>
+  </div>`;
+}
+
+function renderInvoiceTeamRole(entry = { id: '', name: '' }) {
+  return `<div class="invoice-team-row" data-team-role="${escapeHtml(entry.id)}">
+    <label class="field-group"><span class="field-label">Role</span><input class="form-control" name="name" maxlength="120" required value="${escapeHtml(entry.name)}" placeholder="e.g. Site Engineer"></label>
+    <div class="table-actions"><button class="button button-secondary" type="button" data-action="move-team-role" data-direction="-1" aria-label="Move role up">↑</button>
+    <button class="button button-secondary" type="button" data-action="move-team-role" data-direction="1" aria-label="Move role down">↓</button>
+    <button class="button button-secondary" type="button" data-action="remove-team-row">Remove</button></div>
+  </div>`;
+}
+
+function renderInvoiceTeamSettings() {
+  const team = state.settings.invoiceTeam;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice employees and escalation</h2>
+    <p>Configure employees and the ordered escalation roles used when creating invoices.</p></div></div>
+    <form id="invoiceTeamSettingsForm" class="section-card-body">
+      <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required.</p>
+      <div id="invoiceTeamEmployees">${team.employees.map(renderInvoiceTeamEmployee).join('')}</div>
+      <button class="button button-secondary" type="button" data-action="add-team-employee">+ Add employee</button>
+      <h3>Escalation roles, in order</h3><p class="field-help">For example: Site Engineer, 3D Designer, Project Manager. Each role requires an employee when an invoice is created. Leave this list empty to create invoices without a matrix.</p>
+      <div id="invoiceTeamRoles">${team.roles.map(renderInvoiceTeamRole).join('')}</div>
+      <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="add-team-role">+ Add role</button>
+      <button class="button button-primary" type="submit">Save employees and roles</button></div>
+      <p class="field-help">Changes do not alter assignments already saved in invoice versions.</p>
+    </form></section>`;
+}
+
+function saveInvoiceTeamSettings(form) {
+  if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    return showToast('Connect as an Admin and wait for sync before saving invoice employees and roles.', true);
+  }
+  if (!form.reportValidity()) return;
+  const previous = state.settings.invoiceTeam;
+  let next;
+  try {
+    next = normalizeInvoiceTeam({
+      revision: makeId('invoice-team'),
+      ancestors: [...previous.ancestors, ...(previous.revision ? [previous.revision] : [])],
+      employees: [...form.querySelectorAll('[data-team-employee]')].map((row) => ({
+        id: row.dataset.teamEmployee || makeId('employee'),
+        name: row.querySelector('[name="name"]').value.trim(),
+        phone: row.querySelector('[name="phone"]').value.trim()
+      })),
+      roles: [...form.querySelectorAll('[data-team-role]')].map((row) => ({
+        id: row.dataset.teamRole || makeId('role'),
+        name: row.querySelector('[name="name"]').value.trim()
+      }))
+    });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Invoice employee settings are invalid.', true);
+  }
+  if (sameJsonData(next.employees, previous.employees) && sameJsonData(next.roles, previous.roles)) {
+    return showToast('Invoice employees and roles are unchanged.');
+  }
+  const updatedAt = state.settings.updatedAt;
+  state.settings.invoiceTeam = next;
+  state.settings.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    state.settings.invoiceTeam = previous;
+    state.settings.updatedAt = updatedAt;
+    return;
+  }
+  showView('settings', { syncDrive: false });
+  showToast('Invoice employees and roles updated. Wait for the workspace save to finish.');
+}
+
 function saveProjectMilestoneSettings(form) {
   if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure project milestones.', true);
   if (!form.reportValidity()) return;
@@ -7144,6 +7325,11 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
       ${invoice ? renderInvoicePaperPayments(invoice) : ''}
       <div class="quote-section-label">${isInvoice ? 'Payment terms and conditions' : 'Terms and conditions'}</div>
       ${terms ? `<div class="quote-terms">${terms}</div>` : '<p class="quote-terms-empty">Payment and project terms will be agreed together.</p>'}
+      ${useCurrentTerms && state.settings.termsImage ? `<img class="quote-terms-image" src="${escapeHtml(state.settings.termsImage)}" alt="Terms and conditions illustration">` : ''}
+      ${isInvoice && quote.escalation?.length ? `<div class="quote-section-label">Escalation matrix</div>
+        <section class="invoice-escalation" aria-label="Escalation path">${quote.escalation.map((entry, index) => `
+          ${index ? '<span class="invoice-escalation-arrow" aria-hidden="true">→</span>' : ''}
+          <div class="invoice-escalation-contact"><span>${escapeHtml(entry.role)}</span><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.phone)}</span></div>`).join('')}</section>` : ''}
 
       <div class="document-bottom">
         <section class="quote-signatures" aria-label="${isInvoice ? 'Invoice acknowledgement' : 'Quotation acceptance'}">
@@ -7485,6 +7671,50 @@ async function uploadQuotationQrCode(code, file) {
   }
 }
 
+function saveTermsImage(image) {
+  if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    showToast('Connect as an Admin and wait for sync before changing the terms image.', true);
+    return false;
+  }
+  const previous = state.settings.termsImage;
+  const revision = state.settings.termsImageUpdatedAt;
+  const updatedAt = state.settings.updatedAt;
+  state.settings.termsImage = image;
+  state.settings.termsImageUpdatedAt = new Date(Math.max(Date.now(), (Date.parse(revision) || 0) + 1)).toISOString();
+  state.settings.updatedAt = state.settings.termsImageUpdatedAt;
+  if (!saveState()) {
+    state.settings.termsImage = previous;
+    state.settings.termsImageUpdatedAt = revision;
+    state.settings.updatedAt = updatedAt;
+    return false;
+  }
+  showView('settings', { syncDrive: false });
+  showToast(`Terms image ${image ? 'updated' : 'removed'}. Wait for the workspace save to finish.`);
+  return true;
+}
+
+async function uploadTermsImage(file) {
+  if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    return showToast('Connect as an Admin and wait for sync before changing the terms image.', true);
+  }
+  if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > SIGNATURE_IMAGE_LIMIT) {
+    return showToast('Choose a PNG, JPEG or WebP image no larger than 512 KB.', true);
+  }
+  const workspace = state;
+  const account = driveAccountEmail;
+  const revision = state.settings.termsImageUpdatedAt;
+  try {
+    const image = await readDocumentImage(file);
+    if (state !== workspace || driveAccountEmail !== account || !driveHistoryReady || !navigator.onLine
+      || replacingHistory || driveSyncInProgress || state.settings.termsImageUpdatedAt !== revision) {
+      throw new Error('The workspace or image changed while loading. Reconnect and try again.');
+    }
+    saveTermsImage(image);
+  } catch (error) {
+    showToast(`Could not update the terms image. ${error instanceof Error ? error.message : 'The image could not be loaded.'}`, true);
+  }
+}
+
 function renderCatalogRow(item, editable) {
   const editing = editable && editingCatalogItemId === item.id;
   const packagePrices = state.settings.packages.map((entry) => {
@@ -7529,7 +7759,7 @@ function renderPackageFinishOptionSettings(entry) {
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
   ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
-  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
+  ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['invoice-team', 'Invoice team'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
 
@@ -7558,6 +7788,7 @@ function renderSettings() {
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
     ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
+    ${settingsPage === 'invoice-team' ? renderInvoiceTeamSettings() : ''}
     ${settingsPage === 'bookkeeping' ? renderBookkeepingOpeningBalances() : ''}
     ${settingsPage === 'vendors' ? renderVendorSettings() : ''}
     ${settingsPage === 'expense-categories' ? renderExpenseCategorySettings() : ''}
@@ -7629,6 +7860,13 @@ function renderSettings() {
               </div>
               <div id="termsEditor" class="form-control terms-editor" contenteditable="${hasPermission('settings.edit') ? 'true' : 'false'}" role="textbox" aria-multiline="true" aria-labelledby="termsEditorLabel">${currentTermsHtml()}</div>
               <span class="field-help">Select text to format it. Up to 8,000 characters; pasted text is unformatted. Future quotation and invoice exports use these current terms, including for approved or older documents. Existing PDFs and saved historical terms do not change.</span>
+            </div>
+            <div class="field-group field-grid-gap">
+              <span class="field-label">Image after terms</span>
+              ${settings.termsImage ? `<img class="signature-settings-preview" src="${escapeHtml(settings.termsImage)}" alt="Current terms illustration">` : '<span class="field-help">No image uploaded.</span>'}
+              <label class="field-group"><span class="field-label">Upload image</span><input class="form-control" type="file" data-terms-image-input accept="image/png,image/jpeg,image/webp" ${driveUnavailable ? 'disabled' : ''}></label>
+              ${settings.termsImage ? `<button class="button button-secondary button-small" type="button" data-action="remove-terms-image" ${driveUnavailable ? 'disabled' : ''}>Remove image</button>` : ''}
+              <span class="field-help">PNG, JPEG or WebP up to 512 KB. Future quotation and invoice exports use the current image; historical snapshot previews do not include it.</span>
             </div>
           </div>
         </section>
@@ -8085,20 +8323,7 @@ async function printQuote(quote) {
   quote = approvedQuoteSnapshot(quote) || quote;
   if (!saveQuoteForOutput(quote)) return;
   renderLivePreview(quote);
-  try {
-    await preparePdfImages(document.getElementById('quotationPaper'));
-  } catch (error) {
-    return showToast(`Could not print quotation. ${error instanceof Error ? error.message : 'A document image could not be loaded.'}`, true);
-  }
-  const previousTitle = document.title;
-  const clientSlug = quote.clientName.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 42);
-  document.title = `Quote-${quote.number}${clientSlug ? `-${clientSlug}` : ''}`;
-  showToast('Your A4 quotation is ready. Choose “Save as PDF” or print it.');
-  window.setTimeout(() => {
-    window.print();
-    window.setTimeout(() => { document.title = previousTitle; }, 1000);
-  }, 120);
+  return exportQuotePdf(quote, true);
 }
 
 async function preparePdfImages(paper) {
@@ -8187,7 +8412,7 @@ async function exportDesktopPdf(paper, details, watermark) {
   return window.quoteStudio.exportPdf(details, pdf);
 }
 
-async function exportQuotePdf(quote) {
+async function exportQuotePdf(quote, forPrint = false) {
   if (quote.approvals?.length && !approvedQuoteSnapshot(quote)) {
     return showToast('Select the approval snapshot to review before exporting.', true);
   }
@@ -8205,7 +8430,9 @@ async function exportQuotePdf(quote) {
       if (result.canceled) return;
       fileName = result.fileName;
       if (!saveQuoteForOutput(quote)) return;
-      showToast(result.opened
+      showToast(forPrint
+        ? `PDF saved${result.opened ? ' and opened' : ` to ${fileName}`}. Print it from the PDF viewer.`
+        : result.opened
         ? `PDF exported and opened for viewing: ${fileName}`
         : `PDF exported to ${fileName}, but could not open the preview. Open the saved file to view it.`);
       return;
@@ -8222,7 +8449,7 @@ async function exportQuotePdf(quote) {
     fileName = `Quote - ${[safePart(quote.number), safePart(quote.clientName)].filter(Boolean).join(' - ') || 'Quote'}.pdf`;
     await createBrowserPdf(paper, fileName, state.settings.watermarks.quotation).save();
     if (!saveQuoteForOutput(quote)) return;
-    showToast(`PDF downloaded: ${fileName}. Check your browser downloads.`);
+    showToast(forPrint ? `PDF downloaded: ${fileName}. Open it from downloads and print it.` : `PDF downloaded: ${fileName}. Check your browser downloads.`);
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'An unexpected error prevented PDF export.';
     showToast(`Could not export PDF. ${detail}`, true);
@@ -8244,7 +8471,47 @@ function startInvoiceConversion(quoteId) {
   showView('invoice-conversion');
 }
 
-function createInvoiceFromQuote(quoteId) {
+function openInvoiceAssignmentDialog(quoteId) {
+  if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    return showToast('Reconnect and wait for the workspace to finish saving before creating an invoice.', true);
+  }
+  const team = state.settings.invoiceTeam;
+  if (!team.roles.length) return createInvoiceFromQuote(quoteId, []);
+  if (!team.employees.length) return showToast('Add employees in Settings > Invoice team before creating this invoice.', true);
+  const workspace = state;
+  const account = driveAccountEmail;
+  const revision = team.revision;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'quote-leave-dialog';
+  dialog.innerHTML = `<form><h2>Assign invoice responsibilities</h2><p>Select an employee for every escalation role.</p>
+    <div class="invoice-assignment-fields">${team.roles.map((role) => `<label class="field-group"><span class="field-label">${escapeHtml(role.name)}</span>
+      <select class="form-control" data-assignment-role="${escapeHtml(role.id)}" required><option value="">Select employee</option>
+        ${team.employees.map((employee) => `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.name)} · ${escapeHtml(employee.phone)}</option>`).join('')}
+      </select></label>`).join('')}</div>
+    <div class="print-actions"><button class="button" type="button" data-choice="cancel">Cancel</button><button class="button button-primary" type="submit">Create invoice</button></div></form>`;
+  document.body.append(dialog);
+  dialog.querySelector('[data-choice="cancel"]').addEventListener('click', () => dialog.close());
+  dialog.querySelector('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress
+      || state !== workspace || driveAccountEmail !== account || state.settings.invoiceTeam.revision !== revision
+      || currentView !== 'invoice-conversion' || state.currentQuoteId !== quoteId) {
+      showToast('The workspace or invoice team changed. Reopen invoice creation and try again.', true);
+      dialog.close();
+      return;
+    }
+    if (!event.currentTarget.reportValidity()) return;
+    const assignments = [...dialog.querySelectorAll('[data-assignment-role]')].map((select) => ({
+      roleId: select.dataset.assignmentRole, employeeId: select.value
+    }));
+    dialog.close();
+    createInvoiceFromQuote(quoteId, assignments);
+  });
+  dialog.addEventListener('close', () => dialog.remove());
+  dialog.showModal();
+}
+
+function createInvoiceFromQuote(quoteId, assignments = []) {
   const quote = state.quotes.find((entry) => entry.id === quoteId);
   if (!quote) {
     showToast('The source quotation could not be found.', true);
@@ -8281,6 +8548,16 @@ function createInvoiceFromQuote(quoteId) {
   }
 
   const snapshot = JSON.parse(JSON.stringify(source));
+  delete snapshot.escalation;
+  const team = state.settings.invoiceTeam;
+  if (assignments.length !== team.roles.length || team.roles.some((role, index) =>
+    assignments[index]?.roleId !== role.id || !team.employees.some((employee) => employee.id === assignments[index].employeeId))) {
+    return showToast('Select an employee for every configured escalation role before creating the invoice.', true);
+  }
+  if (team.roles.length) snapshot.escalation = team.roles.map((role, index) => {
+    const employee = team.employees.find((entry) => entry.id === assignments[index].employeeId);
+    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone };
+  });
   snapshot.packageId = selectedPackage.id;
   snapshot.presentationPackageId = selectedPackage.id;
   snapshot.taxRate = taxRate;
@@ -8404,8 +8681,16 @@ function readInvoiceDraftSnapshot() {
   if (values.has('packageFinish')) {
     packageFinishes[snapshot.presentationPackageId] = String(values.get('packageFinish') || '');
   }
+  const escalation = (snapshot.escalation || []).map((entry) => {
+    const selected = [...form.querySelectorAll('[data-escalation-role]')].find((input) => input.dataset.escalationRole === entry.roleId);
+    if (!selected || selected.value === entry.employeeId) return entry;
+    const employee = state.settings.invoiceTeam.employees.find((item) => item.id === selected.value);
+    return employee ? { ...entry, employeeId: employee.id, name: employee.name, phone: employee.phone }
+      : { ...entry, employeeId: '', name: '', phone: '' };
+  });
   return {
     ...snapshot,
+    ...(escalation.length ? { escalation } : {}),
     customerId: String(values.get('customerId') || ''),
     clientName: joinPersonName(selectedPersonTitle(form.elements?.namedItem('personTitle'), String(values.get('personTitle') || '')), String(values.get('clientName') || '')),
     clientPhone: String(values.get('clientPhone') || ''),
@@ -8628,6 +8913,11 @@ function saveInvoiceEdits() {
 
   const draft = readInvoiceDraftSnapshot();
   if (!draft) return;
+  try {
+    normalizeInvoiceEscalation(draft.escalation, invoice.number);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Select valid escalation contacts.', true);
+  }
   if (!validatePersonDetails(draft.clientName, draft.clientPhone,
     form.elements?.namedItem('clientName'), form.elements?.namedItem('clientPhone'))) return;
   if (invoiceEditBaseline && (invoice.currentVersionId !== invoiceEditBaseVersionId
@@ -8877,20 +9167,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
 }
 
 async function printSalesInvoice(invoice) {
-  try {
-    await preparePdfImages(document.getElementById('salesInvoicePaper'));
-  } catch (error) {
-    return showToast(`Could not print invoice. ${error instanceof Error ? error.message : 'A document image could not be loaded.'}`, true);
-  }
-  const previousTitle = document.title;
-  const clientSlug = invoice.clientName.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 42);
-  document.title = `Invoice-${invoice.number}${clientSlug ? `-${clientSlug}` : ''}`;
-  showToast('Your A4 invoice is ready. Choose “Save as PDF” or print it.');
-  window.setTimeout(() => {
-    window.print();
-    window.setTimeout(() => { document.title = previousTitle; }, 1000);
-  }, 120);
+  return exportSalesInvoicePdf(invoice, true);
 }
 
 function invoicePdfFileName(invoice) {
@@ -8902,7 +9179,7 @@ function invoicePdfFileName(invoice) {
   return `Invoice - ${[safePart(invoice.number), safePart(invoice.clientName)].filter(Boolean).join(' - ') || 'Invoice'}.pdf`;
 }
 
-async function exportSalesInvoicePdf(invoice) {
+async function exportSalesInvoicePdf(invoice, forPrint = false) {
   try {
     let fileName;
     const paper = document.getElementById('salesInvoicePaper');
@@ -8915,7 +9192,9 @@ async function exportSalesInvoicePdf(invoice) {
       }, state.settings.watermarks.invoice);
       if (result.canceled) return;
       fileName = result.fileName;
-      showToast(result.opened
+      showToast(forPrint
+        ? `Invoice PDF saved${result.opened ? ' and opened' : ` to ${fileName}`}. Print it from the PDF viewer.`
+        : result.opened
         ? `Invoice PDF exported and opened: ${fileName}`
         : `Invoice PDF exported to ${fileName}, but could not open the preview.`);
       return;
@@ -8926,7 +9205,7 @@ async function exportSalesInvoicePdf(invoice) {
     }
     fileName = invoicePdfFileName(invoice);
     await createBrowserPdf(paper, fileName, state.settings.watermarks.invoice).save();
-    showToast(`Invoice PDF downloaded: ${fileName}. Check your browser downloads.`);
+    showToast(forPrint ? `Invoice PDF downloaded: ${fileName}. Open it from downloads and print it.` : `Invoice PDF downloaded: ${fileName}. Check your browser downloads.`);
   } catch (error) {
     const detail = error instanceof Error ? error.message : 'An unexpected error prevented PDF export.';
     showToast(`Could not export invoice PDF. ${detail}`, true);
@@ -10726,6 +11005,10 @@ function handleAction(button) {
     if (signature && window.confirm(`Remove signature image ${signature.id} from future PDF exports?`)) saveAuthorizedSignature('', signature.id);
     return;
   }
+  if (action === 'remove-terms-image') {
+    if (window.confirm('Remove the image from future quotations and invoices?')) saveTermsImage('');
+    return;
+  }
   if (action === 'remove-quotation-qr') {
     const code = QUOTATION_QR_CODES.find((entry) => entry.id === button.dataset.qrId);
     if (code && window.confirm(`Remove the ${code.label} QR code from future quotations?`)) saveQuotationQrCode(code, '');
@@ -10913,7 +11196,7 @@ function handleAction(button) {
   }
   if (action === 'create-package-quote' && quote) return createPackageQuoteFromProposal(quote);
   if (action === 'create-invoice-from-quote') return startInvoiceConversion(quoteId || quote?.id);
-  if (action === 'confirm-create-invoice') return createInvoiceFromQuote(quoteId || quote?.id);
+  if (action === 'confirm-create-invoice') return openInvoiceAssignmentDialog(quoteId || quote?.id);
   if (action === 'open-invoice') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);
@@ -11113,6 +11396,26 @@ function handleAction(button) {
     const row = button.closest('[data-milestone-setting]');
     if (!row) return showToast('This milestone could not be found.', true);
     row.remove();
+    return;
+  }
+  if (action === 'add-team-employee' || action === 'add-team-role') {
+    const list = document.getElementById(action === 'add-team-employee' ? 'invoiceTeamEmployees' : 'invoiceTeamRoles');
+    if (!list) return showToast('Open Settings > Invoice team first.', true);
+    list.insertAdjacentHTML('beforeend', action === 'add-team-employee' ? renderInvoiceTeamEmployee() : renderInvoiceTeamRole());
+    list.lastElementChild?.querySelector('input')?.focus();
+    return;
+  }
+  if (action === 'remove-team-row') {
+    const row = button.closest('[data-team-employee], [data-team-role]');
+    if (!row) return showToast('The employee or role could not be found.', true);
+    row.remove();
+    return;
+  }
+  if (action === 'move-team-role') {
+    const row = button.closest('[data-team-role]');
+    if (!row) return showToast('The role could not be found.', true);
+    if (button.dataset.direction === '-1' && row.previousElementSibling) row.previousElementSibling.before(row);
+    else if (button.dataset.direction === '1' && row.nextElementSibling) row.nextElementSibling.after(row);
     return;
   }
   if (action === 'new-lead') {
@@ -11411,6 +11714,10 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
+  if (event.target instanceof HTMLFormElement && event.target.id === 'invoiceTeamSettingsForm') {
+    event.preventDefault();
+    return saveInvoiceTeamSettings(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'projectMilestoneSettingsForm') {
     event.preventDefault();
     return saveProjectMilestoneSettings(event.target);
@@ -11915,6 +12222,12 @@ document.addEventListener('change', (event) => {
     const signatureId = target.dataset.signatureInput;
     target.value = '';
     if (file) void uploadAuthorizedSignature(file, signatureId);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.termsImageInput !== undefined) {
+    const file = target.files?.[0];
+    target.value = '';
+    if (file) void uploadTermsImage(file);
     return;
   }
 
