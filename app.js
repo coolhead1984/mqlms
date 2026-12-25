@@ -3367,7 +3367,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
 }
 
 function updateHorizontalScrollRegions() {
-  pageContent.querySelectorAll('.quote-table-wrap, .report-table-wrap, .table-shell, .catalog-package-card, .preview-column').forEach((region) => {
+  pageContent.querySelectorAll('.quote-table-wrap, .report-table-wrap, .table-shell, .catalog-package-card, .preview-column, .quotation-paper:not(.pdf-render) .quote-items-table, .quotation-paper:not(.pdf-render) .quote-payments-table').forEach((region) => {
     if (region.scrollWidth > region.clientWidth) {
       region.setAttribute('tabindex', '0');
       if (region.tagName === 'DIV' && !region.hasAttribute('role')) region.setAttribute('role', 'region');
@@ -6937,6 +6937,7 @@ function renderBuilder(quote) {
           <div class="section-card-heading"><div><h2>05 · Terms and conditions</h2><p>Quotations use the current terms from Settings.</p></div></div>
           <div class="section-card-body">
             <p class="field-help">An Admin can edit and format terms in Settings. Changes apply to future exports of all quotations and invoices, including existing records.</p>
+            <details class="mobile-terms-preview" open><summary>Current terms and conditions</summary><div class="mobile-terms-content">${currentTermsHtml() || '<p>No terms are configured.</p>'}</div></details>
             <details><summary>Previously saved quotation terms</summary><p class="saved-terms">${escapeHtml(quote.terms)}</p></details>
           </div>
         </section>
@@ -7072,7 +7073,7 @@ function renderInvoicePaperPayments(invoice) {
   const payments = [...invoice.payments].sort((first, second) => String(first.date || '').localeCompare(String(second.date || '')));
   return `<div class="quote-section-label">Payments received to ${formatDate(localDateString())}</div>
     <section class="quote-payments" aria-label="Payments received and balance due">
-      <table class="quote-payments-table">
+      <table class="quote-payments-table" aria-label="Payments received">
         <thead><tr><th>Date</th><th>Mode</th><th>Amount received</th><th>Note</th></tr></thead>
         <tbody>${payments.map((payment) => `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode || 'Not recorded')}</td><td>${money(payment.amount, currency)}</td><td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td></tr>`).join('')
           || '<tr><td colspan="4">No payments received yet.</td></tr>'}</tbody>

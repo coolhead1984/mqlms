@@ -99,6 +99,48 @@ test('quotation editor distinguishes and numbers item and heading cards in their
   assert.match(result.after[1], /quote-line-heading[\s\S]*Line 2 · Floor heading/);
 });
 
+test('quotation editor includes current formatted terms separately from historical terms', () => {
+  const context = editContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state.settings.termsHtml = '<ol><li><strong>Current condition</strong></li></ol>';
+    quoteEdit.quote.terms = 'Older condition';
+    const formatted = renderBuilder(quoteEdit.quote);
+    state.settings.termsHtml = '';
+    return JSON.stringify({formatted, empty: renderBuilder(quoteEdit.quote)});
+  })()`, context));
+  assert.match(result.formatted, /class="mobile-terms-preview" open><summary>Current terms and conditions<\/summary><div class="mobile-terms-content"><ol><li><strong>Current condition<\/strong>/);
+  assert.match(result.formatted, /Previously saved quotation terms<\/summary><p class="saved-terms">Older condition/);
+  assert.match(result.empty, /class="mobile-terms-content"><p>No terms are configured\.<\/p>/);
+});
+
+test('overflowing document preview tables become keyboard-scrollable', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    let selector = '';
+    const table = {
+      tagName: 'TABLE', scrollWidth: 450, clientWidth: 250,
+      attrs: {'aria-label': 'Invoice items'},
+      setAttribute(key, value) { this.attrs[key] = value; },
+      getAttribute(key) { return this.attrs[key] ?? null; },
+      hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+      removeAttribute(key) { delete this.attrs[key]; }
+    };
+    pageContent.querySelectorAll = (query) => {
+      selector = query;
+      return query.includes('.quotation-paper:not(.pdf-render) .quote-items-table') ? [table] : [];
+    };
+    updateHorizontalScrollRegions();
+    const overflow = { ...table.attrs };
+    table.clientWidth = 500;
+    updateHorizontalScrollRegions();
+    return JSON.stringify({selector, overflow, fits: table.attrs});
+  })()`, context));
+  assert.match(result.selector, /quote-payments-table/);
+  assert.equal(result.overflow.tabindex, '0');
+  assert.equal(result.overflow['aria-label'], 'Invoice items');
+  assert.equal(result.fits.tabindex, undefined);
+});
+
 test('quotation preview fits A4 uniformly and uses PDF typography without enlarging the page', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
