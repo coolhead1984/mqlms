@@ -42,14 +42,23 @@ function makeDemoData() {
     base.settings.invoiceTeam = {
       revision: 'demo-invoice-team', ancestors: [],
       employees: [
-        { id: 'demo-engineer', name: 'Sample Engineer', phone: '2025550101' },
-        { id: 'demo-designer', name: 'Sample Designer', phone: '2025550102' },
-        { id: 'demo-manager', name: 'Sample Manager', phone: '2025550103' }
+        { id: 'demo-engineer', name: 'Sample Engineer', phone: '2025550101', roleId: 'demo-site' },
+        { id: 'demo-designer', name: 'Sample Designer', phone: '2025550102', roleId: 'demo-3d' },
+        { id: 'demo-manager', name: 'Sample Manager', phone: '2025550103', roleId: 'demo-manager-role' }
       ],
       roles: [
         { id: 'demo-site', name: 'Site Engineer' },
         { id: 'demo-3d', name: '3D Designer' },
         { id: 'demo-manager-role', name: 'Project Manager' }
+      ]
+    };
+    base.settings.invoiceProcess = {
+      revision: 'demo-invoice-process', ancestors: [], title: 'Sample Project Crew Process',
+      milestones: [
+        { id: 'demo-process-1', code: 'P1', description: 'Sample design commencement', basisPoints: 2500 },
+        { id: 'demo-process-2', code: 'P2', description: 'Sample design approval', basisPoints: 2500 },
+        { id: 'demo-process-3', code: 'P3', description: 'Sample production', basisPoints: 2500 },
+        { id: 'demo-process-4', code: 'P4', description: 'Sample completion', basisPoints: 2500 }
       ]
     };
     base.settings.leadPipelineStages = [{ id: 'lead-stage-demo-visit', name: 'Sample site visit' }];

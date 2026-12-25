@@ -133,6 +133,32 @@ test('invoice escalation contacts can be reassigned without rewriting historical
   assert.equal(result[1].phone, '0987654321');
 });
 
+test('invoice payment process allocates exact rounded totals and remains versioned after edits', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const process = {title:'Project Crew Process',milestones:[
+      {id:'p1',code:'P1',description:'Start',basisPoints:2500},
+      {id:'p2',code:'P2',description:'Finish',basisPoints:7500}]};
+    state.invoices[0].snapshot.invoiceProcess = process;
+    state.invoices[0].versions[0].snapshot.invoiceProcess = process;
+    draft.invoiceProcess = process;
+    draft.taxRate = 18;
+    saveInvoiceEdits();
+    const restored = hydrateState(JSON.parse(JSON.stringify(state))).invoices[0];
+    const amounts = restored.versions.map((version) => invoiceProcessAmounts(version.snapshot).map((row) => row.cents));
+    const fractional = JSON.parse(JSON.stringify(restored.versions[0].snapshot));
+    fractional.items[0].rate = 1.005;
+    fractional.items[0].rates.silver = 1.005;
+    fractional.invoiceProcess.milestones = [
+      {id:'a',code:'P1',description:'A',basisPoints:3333},
+      {id:'b',code:'P2',description:'B',basisPoints:3333},
+      {id:'c',code:'P3',description:'C',basisPoints:3334}];
+    return JSON.stringify({amounts, fractional:invoiceProcessAmounts(fractional).map((row) => row.cents)});
+  })()`, context));
+  assert.deepEqual(result.amounts, [[2500, 7500], [2950, 8850]]);
+  assert.deepEqual(result.fractional, [34, 33, 34]);
+});
+
 test('legacy invoices retain their current snapshot and survive hydration', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

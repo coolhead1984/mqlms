@@ -192,7 +192,7 @@ as $$ select
           'authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
           'quotationTemplate','invoiceTemplate','watermarks','terms','termsHtml','termsImage','termsImageUpdatedAt','packages','items']))
         or (access ? 'catalog' and key = any(array['packages','items']))
-        or (access ? 'invoices' and key = 'invoiceTeam')
+        or (access ? 'invoices' and key = any(array['invoiceTeam','invoiceProcess']))
         or (access ? 'projects' and key = 'projectMilestones')
         or (access ? 'bookkeeping' and key = 'expenseCategories')
         or (access ? 'leads' and key = any(array['salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds']))
@@ -247,7 +247,7 @@ begin
                'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency',
                'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2',
                'instagramQrImage', 'instagramQrUpdatedAt', 'googleMapsQrImage', 'googleMapsQrUpdatedAt',
-               'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam',
+               'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess',
                'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'packages', 'items'
              ])))
         end
@@ -283,7 +283,7 @@ begin
       'companyName','companyEmail','companyPhone','companyAddress','currency','defaultValidity','defaultTax',
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
-      'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
+      'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
       'expenseCategories','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then

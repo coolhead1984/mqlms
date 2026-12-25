@@ -10,6 +10,14 @@ The dashboard also shows each recorded bank/cash balance and their combined tota
 
 Modules share full-width page spacing, headings, card styling, form controls and navigation tabs. Specialised charts, project cards and document editors retain their purpose-specific layouts.
 
+## Invoice team and payment process
+
+In **Settings > Invoice**, add escalation roles in the order they should appear and add employees with their name and 10-digit phone number. Optionally upload a PNG, JPEG or WebP photo (up to 512 KB) and assign one default employee to each role. Save the employees and roles. When creating an invoice, the defaults are preselected and can be changed; the invoice displays the selected team, photos and escalation path.
+
+In the same settings section, configure the invoice section name and payment process milestones, descriptions and percentages. Use unique P codes (such as P1 and P2) and percentages totaling 100%; leave the list empty to omit the schedule. These milestones are separate from project progress. Amounts are calculated from the invoice total including tax and rounded to add up to that total.
+
+Each invoice version retains its team and payment configuration, including photos, even if settings change later. An invoice's payment amounts are recalculated if its total is edited. For cloud workspaces, apply the updated [workspace migration](web/workspace.sql) before deploying the app so invoice users can read the configuration and settings editors can save it.
+
 The previous accounting interface has been removed. Existing cashbook and ledger records are retained, and any protections associated with an active ledger still apply; those records do not automatically populate the new bookkeeping module.
 
 ## Bookkeeping

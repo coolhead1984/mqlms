@@ -186,7 +186,9 @@ test('terms images and invoice teams follow document read and settings write per
   await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
   const settings = {
     termsImage: 'data:image/png;base64,b25l', termsImageUpdatedAt: '2026-01-01',
-    invoiceTeam: { revision: 'team', ancestors: [], employees: [{ id: 'e', name: 'Sample', phone: '1234567890' }], roles: [] }
+    invoiceTeam: { revision: 'team', ancestors: [], employees: [{ id: 'e', name: 'Sample', phone: '1234567890' }], roles: [] },
+    invoiceProcess: { revision: 'process', ancestors: [], title: 'Project Crew Process',
+      milestones: [{ id: 'p1', code: 'P1', description: 'Finish', basisPoints: 10000 }] }
   };
   await asUser(db, admin);
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({ version: 1, quotes: [], invoices: [], settings })]);
@@ -195,6 +197,7 @@ test('terms images and invoice teams follow document read and settings write per
   const quoteSettings = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings;
   assert.equal(quoteSettings.termsImage, settings.termsImage);
   assert.equal(quoteSettings.invoiceTeam, undefined);
+  assert.equal(quoteSettings.invoiceProcess, undefined);
   await asUser(db, admin);
   await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view"}')`);
   await asUser(db, designer);

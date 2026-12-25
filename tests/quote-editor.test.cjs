@@ -818,6 +818,36 @@ test('invoice team settings validate contacts and reject concurrent divergent up
   assert.equal(vm.runInContext('withoutSharedImages({invoiceTeam: base}).invoiceTeam.employees.length', context), 0);
 });
 
+test('invoice employees support one default per role and validated photos', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const team = {revision:'team', ancestors:[], roles:[{id:'r1',name:'Engineer'}],
+      employees:[{id:'e1',name:'Alex',phone:'1234567890',roleId:'r1',photo:'data:image/png;base64,aGVsbG8='}]};
+  `, context);
+  assert.equal(vm.runInContext('normalizeInvoiceTeam(team).employees[0].roleId', context), 'r1');
+  assert.equal(vm.runInContext('normalizeInvoiceTeam(team).employees[0].photo', context), 'data:image/png;base64,aGVsbG8=');
+  assert.throws(() => vm.runInContext("normalizeInvoiceTeam({...team,employees:[...team.employees,{id:'e2',name:'Blair',phone:'1234567890',roleId:'r1'}]})", context), /at most one default/);
+  assert.throws(() => vm.runInContext("normalizeInvoiceTeam({...team,employees:[{...team.employees[0],photo:'javascript:bad'}]})", context), /photo is invalid/);
+});
+
+test('invoice process configuration requires exact percentages and rejects concurrent changes', () => {
+  const context = appContext();
+  vm.runInContext(`
+    const base = {revision:'base',ancestors:[],title:'Project Crew Process',milestones:[
+      {id:'p1',code:'P1',description:'Start',basisPoints:2500},
+      {id:'p2',code:'P2',description:'Finish',basisPoints:7500}]};
+    const local = {...base, revision:'local',ancestors:['base'],title:'Local'};
+    const remote = {...base, revision:'remote',ancestors:['base'],title:'Remote'};
+  `, context);
+  assert.equal(vm.runInContext("invoiceProcessBasisPoints('.1')", context), 10);
+  assert.throws(() => vm.runInContext("invoiceProcessBasisPoints('33.333')", context), /two decimal/);
+  assert.throws(() => vm.runInContext('normalizeInvoiceProcess({...base,milestones:[base.milestones[0]]})', context), /add up to 100%/);
+  assert.throws(() => vm.runInContext("normalizeInvoiceProcess({...base,milestones:[base.milestones[0],{...base.milestones[1],code:'p1'}]})", context), /unique codes/);
+  assert.throws(() => vm.runInContext('mergeInvoiceProcess(local, remote)', context), /changed concurrently/);
+  assert.equal(vm.runInContext('mergeInvoiceProcess(base, local).title', context), 'Local');
+  assert.equal(vm.runInContext('withoutSharedImages({invoiceProcess:base}).invoiceProcess.milestones.length', context), 0);
+});
+
 test('invoice team settings save atomically and retain prior data when persistence fails', () => {
   const context = appContext();
   vm.runInContext(`
@@ -825,8 +855,10 @@ test('invoice team settings save atomically and retain prior data when persisten
     driveHistoryReady = true;
     const form = {
       reportValidity: () => true,
+      querySelector: () => null,
       querySelectorAll: (selector) => selector === '[data-team-employee]'
-        ? [{dataset:{teamEmployee:''}, querySelector:(name) => ({value:name === '[name="name"]' ? 'Sample' : '1234567890'})}]
+        ? [{dataset:{teamEmployee:''}, querySelector:(name) => ({value:
+            name === '[name="name"]' ? 'Sample' : name === '[name="phone"]' ? '1234567890' : ''})}]
         : [{dataset:{teamRole:''}, querySelector:() => ({value:'Site Engineer'})}]
     };
     const before = JSON.stringify(state.settings.invoiceTeam);
@@ -839,6 +871,80 @@ test('invoice team settings save atomically and retain prior data when persisten
   assert.equal(vm.runInContext('afterFailure === before', context), true);
   assert.equal(vm.runInContext('state.settings.invoiceTeam.employees[0].phone', context), '1234567890');
   assert.equal(vm.runInContext('state.settings.invoiceTeam.roles[0].name', context), 'Site Engineer');
+});
+
+test('invoice settings save independently without clearing the other form or replacing row IDs', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    let rerenders = 0;
+    showView = () => { rerenders += 1; };
+    const employee = {dataset:{teamEmployee:'e1'},querySelector:(name) => ({value:
+      name === '[name="name"]' ? 'Sample' : name === '[name="phone"]' ? '1234567890' :
+      name === '[name="roleId"]' ? 'r1' : ''})};
+    const role = {dataset:{teamRole:'r1'},querySelector:() => ({value:'Engineer'})};
+    const teamForm = {reportValidity:() => true, querySelector:() => null,
+      querySelectorAll:(selector) => selector === '[data-team-employee]' ? [employee] : [role]};
+    const processForm = {reportValidity:() => true, querySelector:() => ({value:'Custom process'}),
+      querySelectorAll:() => [{dataset:{invoiceProcessRow:'p1'},querySelector:(name) => ({value:
+        name === '[name="code"]' ? 'P1' : name === '[name="description"]' ? 'Work' : '100'})}]};
+    const originalProcess = JSON.stringify(state.settings.invoiceProcess);
+    saveState = () => false;
+    saveInvoiceProcessSettings(processForm);
+    const failedProcess = JSON.stringify(state.settings.invoiceProcess);
+    saveState = () => true;
+    saveInvoiceTeamSettings(teamForm);
+    saveInvoiceProcessSettings(processForm);
+    const teamRevision = state.settings.invoiceTeam.revision;
+    const processRevision = state.settings.invoiceProcess.revision;
+    saveInvoiceTeamSettings(teamForm);
+    saveInvoiceProcessSettings(processForm);
+  `, context);
+  assert.equal(vm.runInContext('originalProcess === failedProcess', context), true);
+  assert.equal(vm.runInContext('rerenders', context), 0);
+  assert.equal(vm.runInContext('state.settings.invoiceTeam.employees[0].id', context), 'e1');
+  assert.equal(vm.runInContext('state.settings.invoiceProcess.milestones[0].id', context), 'p1');
+  assert.equal(vm.runInContext('teamRevision === state.settings.invoiceTeam.revision', context), true);
+  assert.equal(vm.runInContext('processRevision === state.settings.invoiceProcess.revision', context), true);
+});
+
+test('employee photo reads ignore older results and removals, and block saving while loading', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    const pending = [];
+    readDocumentImage = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+    const photo = {value:''};
+    const preview = {innerHTML:''};
+    const form = {querySelector:() => input.dataset.photoLoading ? input : null, reportValidity:() => true};
+    const row = {querySelector:(selector) => selector === '[name="photo"]' ? photo :
+      selector === '[data-team-photo-preview]' ? preview : input};
+    const input = {dataset:{},isConnected:true,closest:(selector) => selector === '#invoiceTeamSettingsForm' ? form : row};
+    const file = {type:'image/png',size:10};
+    const first = uploadInvoiceTeamPhoto(input,file);
+    const second = uploadInvoiceTeamPhoto(input,file);
+    saveInvoiceTeamSettings(form);
+    const saveWarning = lastMessage;
+    pending[1].resolve('new-photo');
+  `, context);
+  await vm.runInContext('second', context);
+  vm.runInContext("pending[0].resolve('old-photo')", context);
+  await vm.runInContext('first', context);
+  assert.match(vm.runInContext('saveWarning', context), /finish loading/);
+  assert.equal(vm.runInContext('photo.value', context), 'new-photo');
+  vm.runInContext(`
+    const third = uploadInvoiceTeamPhoto(input,file);
+    handleAction({dataset:{action:'remove-team-photo'},closest:() => row});
+    pending[2].resolve('removed-photo');
+  `, context);
+  await vm.runInContext('third', context);
+  assert.equal(vm.runInContext('photo.value', context), '');
+  vm.runInContext("const fourth = uploadInvoiceTeamPhoto(input,file); pending[3].reject(new Error('Bad image'));", context);
+  await vm.runInContext('fourth', context);
+  assert.match(vm.runInContext('lastMessage', context), /Bad image/);
+  assert.equal(vm.runInContext('input.dataset.photoLoading', context), undefined);
 });
 
 test('invoice conversion requires all configured roles and snapshots ordered employee details', () => {
@@ -866,6 +972,64 @@ test('invoice conversion requires all configured roles and snapshots ordered emp
     { roleId: 'r2', role: 'Project Manager', employeeId: 'e2', name: 'Blair', phone: '0987654321' }
   ]);
   assert.match(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot, true)', context), /Escalation matrix[\s\S]*Site Engineer[\s\S]*Alex[\s\S]*Project Manager[\s\S]*Blair/);
+});
+
+test('invoice creation snapshots team photos and the configured payment process', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.settings.invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Engineer'}],
+      employees:[{id:'e1',name:'Alex',phone:'1234567890',roleId:'r1',photo:'data:image/png;base64,aGVsbG8='}]};
+    state.settings.invoiceProcess = {revision:'process',ancestors:[],title:'Custom process',milestones:[
+      {id:'p1',code:'P1',description:'Start',basisPoints:2500},
+      {id:'p2',code:'P2',description:'Finish',basisPoints:7500}]};
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id,[{roleId:'r1',employeeId:'e1'}]);
+    state.settings.invoiceTeam.employees[0].photo = '';
+    state.settings.invoiceProcess.title = 'Changed';
+    const restored = hydrateState(JSON.parse(JSON.stringify(state)));
+  `, context);
+  assert.equal(vm.runInContext('restored.invoices[0].snapshot.escalation[0].photo', context), 'data:image/png;base64,aGVsbG8=');
+  assert.equal(vm.runInContext('restored.invoices[0].snapshot.invoiceProcess.title', context), 'Custom process');
+  const html = vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot,true)', context);
+  assert.match(html, /invoice-escalation-photo/);
+  assert.match(html, /Custom process[\s\S]*P1[\s\S]*Start[\s\S]*25%[\s\S]*P2/);
+});
+
+test('invoice assignment defaults can be changed and stale configurations cannot create invoices', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    currentView = 'invoice-conversion';
+    state.currentQuoteId = 'q1';
+    state.settings.invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Engineer'}],employees:[
+      {id:'e1',name:'Alex',phone:'1234567890',roleId:'r1'},{id:'e2',name:'Blair',phone:'0987654321'}]};
+    state.settings.invoiceProcess.revision = 'process';
+    let created = 0;
+    let lastAssignments;
+    createInvoiceFromQuote = (id, assignments) => { created += 1; lastAssignments = assignments; };
+    const form = {listeners:{}, addEventListener(name, callback) { this.listeners[name] = callback; }, reportValidity:() => true};
+    const cancel = {addEventListener() {}};
+    const select = {dataset:{assignmentRole:'r1'},value:'e2'};
+    document.createElement = () => ({
+      innerHTML:'', addEventListener() {}, showModal() {}, close() {},
+      querySelector:(selector) => selector === 'form' ? form : cancel,
+      querySelectorAll:() => [select]
+    });
+    openInvoiceAssignmentDialog('q1');
+    state.settings.invoiceProcess.revision = 'new-process';
+    form.listeners.submit({preventDefault() {},currentTarget:form});
+    const afterStale = created;
+    openInvoiceAssignmentDialog('q1');
+    form.listeners.submit({preventDefault() {},currentTarget:form});
+  `, context);
+  assert.equal(vm.runInContext('afterStale', context), 0);
+  assert.equal(vm.runInContext('created', context), 1);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(lastAssignments)', context)), [{roleId:'r1',employeeId:'e2'}]);
 });
 
 test('invoice conversion retains an unlinked quotation customer without guessing a customer record', () => {
