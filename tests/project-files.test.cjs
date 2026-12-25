@@ -463,8 +463,19 @@ test('Connect My Google Drive requests offline access with forced consent', asyn
 
 test('returning from Google opens Drive settings and exchanges the code once', async () => {
   const stored = { state: 'expected-state', redirectUri: `${origin}/` };
+  let connected = false;
   const page = browser({ search: '?code=google-code&state=expected-state&scope=x', stored,
-    fetchJson: (body) => body.action === 'config' ? { folderId: '', oauthClientId: 'oauth-client' } : { folderId: 'made', personal: true } });
+    fetchJson: (body) => {
+      if (body.action === 'config') return { folderId: '', oauthClientId: 'oauth-client' };
+      if (body.action === 'people') {
+        if (!connected) throw new Error('An Admin must connect Project Files under Settings.');
+        return { layout: { names: { 'designers-root': 'Designers', current: 'Current', completed: 'Completed', templates: 'Templates',
+          'auditors-root': 'Auditors' }, designer: [{ key: 'brief', name: 'Brief' }], auditor: [{ key: 'bank', name: 'Bank' }] },
+        folders: [], users: [] };
+      }
+      connected = true;
+      return { folderId: 'made', personal: true };
+    } });
   assert.equal(page.replaced, '/');
   assert.equal(page.storage.size, 0);
   page.context.showView('dashboard');
@@ -475,6 +486,8 @@ test('returning from Google opens Drive settings and exchanges the code once', a
     { action: 'connect-personal', code: 'google-code', redirectUri: `${origin}/` }]);
   assert.equal(page.requests.find(({ body }) => body.action === 'connect-personal').headers['X-Requested-With'], 'XmlHttpRequest');
   assert.equal(page.status.textContent, 'My Google Drive connected.');
+  assert.equal(page.requests.filter(({ body }) => body.action === 'people').length, 2);
+  assert.match(page.designers.content.innerHTML, /Add a Designer/);
   page.context.showView('dashboard');
   assert.deepEqual(page.views, ['settings', 'dashboard']);
 

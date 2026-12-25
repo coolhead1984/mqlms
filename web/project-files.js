@@ -122,6 +122,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     </div></section>`;
 
   const originalSettings = renderSettings;
+  let reloadPeople = null;
   renderSettings = () => {
     if (settingsPage === section && !isAdmin()) settingsPage = 'studio';
     const base = originalSettings();
@@ -160,6 +161,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         run('Verifying Google Drive folder…', async () => {
           ({ folderId } = await request('connect', { id }));
           render();
+          reloadPeople?.();
           return 'Google Drive folder connected.';
         });
       });
@@ -175,6 +177,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         status.textContent = 'Connecting My Google Drive…';
         ({ folderId, personal } = await request('connect-personal', returned));
         render();
+        reloadPeople?.();
         return 'My Google Drive connected.';
       });
     });
@@ -288,7 +291,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           return `Folder for ${name} created in Google Drive.`;
         });
       });
-      run('Loading Designer and Auditor folders…', async () => {
+      const load = () => run('Loading Designer and Auditor folders…', async () => {
         try {
           data = await request('people');
         } catch (error) {
@@ -299,6 +302,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         render();
         return '';
       });
+      let loading = load();
+      reloadPeople = () => { loading = loading.then(load); };
     });
     return base + panel('data-project-files-config', 'Project Files storage', 'Connect Google Drive for the real workspace.')
       + panel('data-project-files-designers', 'Designer & Auditor folders', 'Admin tool: give each Designer and Auditor a standard, locked folder structure and set the folder names.');
