@@ -110,6 +110,20 @@ test('refuses unauthorized access and stale writes without reporting success', a
   await assert.rejects(client.saveWorkspace(1, {}), /changed elsewhere/);
 });
 
+test('site category requests use authenticated RPCs and report duplicate and stale changes', async () => {
+  const {client, calls} = createClient([
+    {status:200, body:[]},
+    {status:400, body:{code:'23505', message:'A site photo category with that name already exists.'}},
+    {status:409, body:{code:'40001'}}
+  ]);
+  client.setSession(session());
+  assert.deepEqual(await client.listSitePhotoCategories(), []);
+  await assert.rejects(client.saveSitePhotoCategory(null, 'Kitchen', true, null), /already exists/);
+  await assert.rejects(client.saveSitePhotoCategory('id', 'Kitchen', false, 1), /category changed elsewhere/);
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer access');
+  assert.deepEqual(JSON.parse(calls[2].options.body), {p_id:'id', p_name:'Kitchen', p_active:false, p_revision:1});
+});
+
 test('sign-out removes the local session even if revocation fails', async () => {
   const { client, values } = createClient([
     { status: 200, body: session() },

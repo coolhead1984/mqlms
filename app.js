@@ -8111,6 +8111,7 @@ function renderSettings() {
     <nav class="settings-nav" aria-label="Settings sections">
       ${SETTINGS_PAGES.filter(([id]) => (id !== 'bookkeeping' || hasPermission('view.accounting'))
         && (id !== 'project-files-drive' || window.quoteStudioCanConfigureProjectFiles?.())
+        && (id !== 'site-photo-categories' || window.quoteStudioCanConfigureSitePhotos?.())
         && (!window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin'))))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}

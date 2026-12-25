@@ -91,7 +91,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/access.js','web/client.js','web/users.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -125,6 +125,7 @@ test('only real Admin and Designer see Project Files; only real Admin sees its D
     assert.equal(vm.runInContext(`pageContent.innerHTML.includes('data-project-files-browser')`, context), canOpen);
     assert.equal(vm.runInContext(`renderSettings().includes('Google Drive (Project Files)')`, context), canConfigure);
     assert.equal(vm.runInContext(`settingsPage = 'project-files-drive'; renderSettings().includes('data-project-files-config')`, context), canConfigure);
+    assert.equal(vm.runInContext(`renderSettings().includes('data-settings-page="site-photo-categories"')`, context), canConfigure);
   }
 });
 

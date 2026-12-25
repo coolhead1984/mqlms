@@ -20,6 +20,10 @@ Each invoice version retains its team and payment configuration, including photo
 
 The previous accounting interface has been removed. Existing cashbook and ledger records are retained, and any protections associated with an active ledger still apply; those records do not automatically populate the new bookkeeping module.
 
+## Site photo categories
+
+Cloud Admins can configure site-photo labels in **Settings > Site photo categories** after applying the latest [workspace migration](web/workspace.sql). Rename or deactivate labels as needed; their identities are retained. The categories are stored separately from workspace history and should be included in database backups. Site photo uploads and the customer portal are not available yet.
+
 ## Bookkeeping
 
 A connected bookkeeping editor can set up two bank accounts and a cash account under **Settings > Bookkeeping**, or from the Bookkeeping page, with opening balances at the start of a chosen date. After setup, an Admin can add more banks, rename accounts and correct opening balances in Settings or **Bookkeeping > Accounts**. A new bank has its own opening date and balance; choose a balance at the start of that date and do not duplicate later transactions. Transactions and allocated invoice payments cannot precede the selected account's opening date. Opening dates and currency cannot be changed after setup. Changing an opening balance recalculates past and current balance reports, without changing transactions; account changes are recorded in the activity log. Back up the workspace before making corrections, and update all open installations before adding banks: older versions cannot read the expanded account list. Enter vendor bills and partial payments, direct vendor expenses, office expenses, salaries, transfers and owner contributions or withdrawals. For bills dated before the bookkeeping opening date, enter only the amount still owed at opening. Reverse incorrect entries before adding replacements; reverse a bill's payments before reversing the bill.

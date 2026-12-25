@@ -91,11 +91,15 @@ class QuoteStudioWebClient {
         throw new Error('The workspace database needs the latest web/workspace.sql migration before sign-in.');
       }
       if (detail?.code === '40001') {
-        const error = new Error('The workspace changed elsewhere. Reconnect and review your changes before saving.');
+        const error = new Error(path === '/rest/v1/rpc/quote_studio_site_photo_category_save'
+          ? 'The category changed elsewhere. Reload and review it before saving.'
+          : 'The workspace changed elsewhere. Reconnect and review your changes before saving.');
         error.code = '40001';
         throw error;
       }
       if (detail?.code === '42501' || response.status === 403) throw new Error('This account is not authorized to access the workspace.');
+      if (path === '/rest/v1/rpc/quote_studio_site_photo_category_save'
+        && ['22023', '23505'].includes(detail?.code) && typeof detail.message === 'string') throw new Error(detail.message);
       if (path === manageUsersPath) {
         if (response.status === 404) throw new Error('User management is not deployed. Deploy the manage-users Edge Function in the Supabase project used by this site.');
         if (typeof detail?.error === 'string') throw new Error(detail.error);
@@ -218,6 +222,16 @@ class QuoteStudioWebClient {
 
   async listRoles() {
     return this.request('/rest/v1/rpc/quote_studio_list_roles', { method:'POST', body:{}, token:await this.accessToken() });
+  }
+
+  async listSitePhotoCategories() {
+    return this.request('/rest/v1/rpc/quote_studio_site_photo_categories_list', { method:'POST', body:{}, token:await this.accessToken() });
+  }
+
+  async saveSitePhotoCategory(id, name, active, revision) {
+    return this.request('/rest/v1/rpc/quote_studio_site_photo_category_save', {
+      method:'POST', token:await this.accessToken(), body:{p_id:id,p_name:name,p_active:active,p_revision:revision}
+    });
   }
 
   async saveRole(id, name, modules) {

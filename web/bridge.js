@@ -452,5 +452,6 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
   };
   window.installQuoteStudioUsers({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
+  window.installQuoteStudioSitePhotos({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
   window.installQuoteStudioProjectFiles({client, isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
 };

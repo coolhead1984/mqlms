@@ -107,6 +107,68 @@ revoke all on function public.quote_studio_current_role(), public.quote_studio_c
 grant execute on function public.quote_studio_current_role(), public.quote_studio_context(),
   public.quote_studio_is_admin() to authenticated;
 
+-- Site photo categories are separate from workspace history so renaming or disabling a
+-- category does not remove its identity from future project uploads.
+create table if not exists public.quote_studio_site_photo_categories (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(btrim(name)) between 1 and 80),
+  active boolean not null default true,
+  revision bigint not null default 1 check (revision > 0)
+);
+create unique index if not exists quote_studio_site_photo_categories_name
+  on public.quote_studio_site_photo_categories (lower(name));
+alter table public.quote_studio_site_photo_categories enable row level security;
+revoke all on public.quote_studio_site_photo_categories from public, anon, authenticated;
+grant select on public.quote_studio_site_photo_categories to service_role;
+
+create or replace function public.quote_studio_site_photo_categories_list()
+returns table(id uuid, name text, active boolean, revision bigint)
+language plpgsql volatile security definer set search_path = ''
+as $$
+begin
+  if public.quote_studio_context() is distinct from 'real'
+    or public.quote_studio_current_role() is distinct from 'admin' then
+    raise exception 'Only real-workspace Admins can manage site photo categories.' using errcode = '42501';
+  end if;
+  return query select c.id, c.name, c.active, c.revision
+    from public.quote_studio_site_photo_categories c order by lower(c.name), c.id;
+end;
+$$;
+create or replace function public.quote_studio_site_photo_category_save(
+  p_id uuid, p_name text, p_active boolean, p_revision bigint
+) returns void language plpgsql volatile security definer set search_path = ''
+as $$
+declare clean_name text := btrim(p_name);
+begin
+  if public.quote_studio_context() is distinct from 'real'
+    or public.quote_studio_current_role() is distinct from 'admin' then
+    raise exception 'Only real-workspace Admins can manage site photo categories.' using errcode = '42501';
+  end if;
+  if clean_name is null or char_length(clean_name) not between 1 and 80
+    or clean_name ~ '[[:cntrl:]]' or p_active is null then
+    raise exception 'Enter a category name of 1-80 characters without control characters.' using errcode = '22023';
+  end if;
+  if p_id is null then
+    if p_revision is not null then raise exception 'Invalid category revision.' using errcode = '22023'; end if;
+    insert into public.quote_studio_site_photo_categories(name, active) values (clean_name, p_active);
+  else
+    if p_revision is null or p_revision < 1 then raise exception 'Invalid category revision.' using errcode = '22023'; end if;
+    update public.quote_studio_site_photo_categories
+      set name = clean_name, active = p_active, revision = revision + 1
+      where id = p_id and revision = p_revision;
+    if not found then
+      raise exception 'The category changed or no longer exists. Reload before saving.' using errcode = '40001';
+    end if;
+  end if;
+exception when unique_violation then
+  raise exception 'A site photo category with that name already exists.' using errcode = '23505';
+end;
+$$;
+revoke all on function public.quote_studio_site_photo_categories_list(),
+  public.quote_studio_site_photo_category_save(uuid,text,boolean,bigint) from public, anon;
+grant execute on function public.quote_studio_site_photo_categories_list(),
+  public.quote_studio_site_photo_category_save(uuid,text,boolean,bigint) to authenticated;
+
 -- Project Files is a real-workspace integration, independent of history saves
 -- and configurable role modules. Only the Edge Function reads/writes its settings.
 create table if not exists public.quote_studio_project_files_config (

@@ -39,6 +39,49 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('site photo categories are real-admin-only, retain identities and reject stale edits', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const list = () => db.query('select * from public.quote_studio_site_photo_categories_list()');
+  const save = (id, name, active, revision) => db.query(
+    'select public.quote_studio_site_photo_category_save($1, $2, $3, $4)', [id, name, active, revision]
+  );
+  await asUser(db, admin);
+  assert.deepEqual((await list()).rows, []);
+  await save(null, '  Master bedroom  ', true, null);
+  const original = (await list()).rows[0];
+  assert.equal(original.name, 'Master bedroom');
+  assert.equal(original.active, true);
+  await assert.rejects(save(null, 'master bedroom', true, null), /already exists/);
+  await assert.rejects(save(null, '  ', true, null), /category name/);
+  await assert.rejects(save(null, 'bad\nname', true, null), /category name/);
+  await save(original.id, 'Main bedroom', false, original.revision);
+  const changed = (await list()).rows[0];
+  assert.equal(changed.id, original.id);
+  assert.equal(changed.name, 'Main bedroom');
+  assert.equal(changed.active, false);
+  await assert.rejects(save(original.id, 'Stale edit', true, original.revision), /changed or no longer exists/);
+  await assert.rejects(db.query('select * from public.quote_studio_site_photo_categories'), /permission denied/);
+  await asUser(db, viewer);
+  await assert.rejects(list(), /Only real-workspace Admins/);
+  await assert.rejects(save(null, 'Unauthorized', true, null), /Only real-workspace Admins/);
+  await asUser(db, demoAdmin);
+  await assert.rejects(list(), /Only real-workspace Admins/);
+  await assert.rejects(save(null, 'Demo', true, null), /Only real-workspace Admins/);
+  const inactive = '77777777-7777-4777-8777-777777777777';
+  await db.exec('reset role');
+  await db.query('insert into auth.users values ($1)', [inactive]);
+  await db.query("insert into public.quote_studio_members(user_id, workspace, role, active) values ($1, 'real', 'admin', false)", [inactive]);
+  await asUser(db, inactive);
+  await assert.rejects(list(), /Only real-workspace Admins/);
+  await db.exec('reset role; set role anon');
+  await assert.rejects(list(), /permission denied/);
+  await db.exec('reset role');
+  await db.exec(await readFile(sqlFile, 'utf8'));
+  await asUser(db, admin);
+  assert.equal((await list()).rows[0].name, 'Main bedroom');
+});
+
 test('Project Files identity excludes demo, inactive and other roles and keeps configuration private', async (t) => {
   const db = await database();
   t.after(() => db.close());
