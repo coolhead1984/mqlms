@@ -6659,6 +6659,37 @@ td > span.field-help,
 .financial-summary-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 12px 0; }
 .financial-summary-values dt { color: var(--ink-soft); font-size: 11px; }
 .financial-summary-values dd { margin: 5px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+@media (min-width: 900px) {
+  .dashboard-financial-grid:has(> .dashboard-balances-card + .dashboard-chart-card) {
+    grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+  }
+}
+.dashboard-balances-card .dashboard-chart-heading { align-items: center; margin-bottom: 10px; }
+.financial-heading-total {
+  display: grid;
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.financial-heading-total strong { color: var(--ink); font-size: 22px; line-height: 1.15; overflow-wrap: anywhere; }
+.financial-heading-total span { color: var(--ink-soft); font-size: 11px; }
+.financial-account-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 0 20px;
+  margin: 0;
+}
+.financial-account-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.financial-account-list dt { min-width: 0; overflow: hidden; color: var(--ink-soft); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.financial-account-list dd { margin: 0; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .dashboard-help { position: relative; flex: 0 0 auto; }
 .dashboard-help[open] { z-index: 5; }
@@ -8548,6 +8579,25 @@ td > span.field-help,
 
   html body .application .dashboard-compact .financial-summary-values dd {
     font-size: 13px;
+  }
+
+  html body .application .dashboard-compact .financial-heading-total strong {
+    font-size: 17px;
+  }
+
+  html body .application .dashboard-compact .financial-heading-total span {
+    font-size: 10px;
+  }
+
+  html body .application .dashboard-compact .financial-account-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 12px;
+  }
+
+  html body .application .dashboard-compact .financial-account-list > div {
+    display: grid;
+    gap: 1px;
+    padding: 4px 0;
   }
 
   html body .application .dashboard-compact :is(.dashboard-financial-grid, .dashboard-chart-grid) {
