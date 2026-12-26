@@ -339,6 +339,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       driveConnectionError = '';
       currentView = 'dashboard';
       salesLeadPage = -1;
+      if (typeof window.matchMedia === 'function' && !window.matchMedia('(max-width: 820px)').matches) setSidebarCollapsed(false, false);
       showView(currentView, { syncDrive: false });
       setDriveStatus(webReadOnly ? 'Connected · read only' : 'Connected to cloud workspace');
       return;

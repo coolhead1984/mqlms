@@ -182,6 +182,21 @@ test('web sign-in opens an empty workspace and saves changes without Google requ
   assert.ok(remote.calls.every((url) => url.startsWith('https://project.example/')));
 });
 
+test('web sign-in expands the sidebar on desktop but keeps it closed on mobile', async () => {
+  for (const [mobile, collapsed] of [[false, false], [true, true]]) {
+    const { context, handlers, remote } = harness();
+    remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+    remote.revision = 1;
+    context.matchMedia = () => ({ matches: mobile });
+    handlers.submit.find((entry) => entry.capture).handler({
+      target: { id: 'webSignInForm', values: { email: 'admin@example.test', password: 'password' }, querySelector: () => ({ disabled: false }) },
+      preventDefault() {}
+    });
+    await waitFor(() => vm.runInContext('driveHistoryReady', context));
+    assert.equal(vm.runInContext('sidebarCollapsed', context), collapsed);
+  }
+});
+
 test('demo login seeds and reloads a persistent sample workspace without affecting real workspace', async () => {
   const demo = harness(storage(), true, 'https://project.example', 'demo');
   const real = harness();
