@@ -8887,6 +8887,22 @@ td > span.field-help,
   overflow-wrap: anywhere;
 }
 
+.wa-status[data-state="connected"] { color: var(--green); font-weight: 700; }
+.wa-status[data-state="error"] { color: var(--red); font-weight: 700; }
+.wa-status[data-state="warning"] { color: #a86a12; font-weight: 700; }
+.wa-status[data-state="connected"]::before,
+.wa-status[data-state="error"]::before,
+.wa-status[data-state="warning"]::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+
 .wa-meta {
   display: block;
   color: var(--muted);

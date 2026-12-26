@@ -317,9 +317,10 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
       : !info.configured ? 'Not connected. Add the WhatsApp secrets to Supabase (see the setup steps below).'
         : phone ? `Connected: ${escapeHtml(phone.name || 'WhatsApp Business')} ${escapeHtml(phone.number)}${phone.quality ? ` · Quality ${escapeHtml(phone.quality)}` : ''}`
           : escapeHtml(info.phoneError || 'Configured, but the number could not be checked.');
+    const state = !info ? (infoError ? 'error' : 'pending') : !info.configured ? 'error' : phone ? 'connected' : 'warning';
     const kinds = info?.kinds || Object.entries(KINDS).map(([id, kind]) => ({id, ...kind, name:id, language:'en', enabled:true}));
     return `<div class="settings-stack">
-      <p class="wa-status" role="status" aria-live="polite" data-wa-config-status>${connection}</p>
+      <p class="wa-status" role="status" aria-live="polite" data-wa-config-status data-state="${state}">${connection}</p>
       <div class="print-actions"><button class="button button-secondary button-small" type="button" data-wa-check>Check connection</button></div>
       <label class="field-group"><span class="field-label">Webhook callback URL (paste in Meta > WhatsApp > Configuration)</span>
         <input class="form-control" readonly value="${escapeHtml(webhook)}" data-wa-webhook></label>
@@ -375,7 +376,10 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
     if (target.closest('[data-wa-refresh-inbox]') && currentView === 'whatsapp') return void refresh();
     if (target.closest('[data-wa-check]') && isAdmin()) {
       const statusLine = pageContent.querySelector('[data-wa-config-status]');
-      if (statusLine) statusLine.textContent = 'Checking the connection...';
+      if (statusLine) {
+        statusLine.textContent = 'Checking the connection...';
+        statusLine.dataset.state = 'pending';
+      }
       return void loadInfo(true).then(paintSettings);
     }
     if (target.closest('[data-wa-webhook]')) target.closest('[data-wa-webhook]').select();
@@ -409,7 +413,10 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
       await loadInfo(true);
       if (current(requestOwner, requestSession)) paintSettings();
     }).catch((error) => {
-      if (current(requestOwner, requestSession) && statusLine) statusLine.textContent = errorText(error, 'The templates could not be saved.');
+      if (current(requestOwner, requestSession) && statusLine) {
+        statusLine.textContent = errorText(error, 'The templates could not be saved.');
+        statusLine.dataset.state = 'error';
+      }
     }).finally(() => {
       savingConfig = false;
       const button = form.isConnected ? form.querySelector('button[type="submit"]') : null;
