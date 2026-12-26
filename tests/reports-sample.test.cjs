@@ -1056,7 +1056,8 @@ test('invoice project creation prefills customer details and keeps payments on t
   assert.match(html, /value="Sample address 08"/);
   assert.match(html, /Taken automatically from the linked invoice/);
   assert.match(html, /name="progressMilestone"[\s\S]*data-work-percent="40"[\s\S]*data-action="add-project-progress"/);
-  assert.doesNotMatch(html.match(/<form id="projectForm"[\s\S]*<\/form>/)[0], /data-action="add-project-payment"|Estimated project cost/);
+  assert.doesNotMatch(html.match(/<form id="projectForm"[\s\S]*<\/form>/)[0], /data-action="add-project-payment"/);
+  assert.match(html, /Estimated project cost \(INR\) \*[\s\S]*name="estimatedCost"[^>]*required/);
 
   context.HTMLFormElement = class {
     constructor() {
@@ -1067,25 +1068,38 @@ test('invoice project creation prefills customer details and keeps payments on t
     querySelectorAll() { return []; }
   };
   context.FormData = class {
-    constructor() { this.values = { name: 'New linked project', clientName: 'Customer', phone: '1234567890', budget: '999999' }; }
+    constructor() { this.values = { name: 'New linked project', clientName: 'Customer', phone: '1234567890', budget: '999999', estimatedCost: context.estimateInput }; }
     get(name) { return this.values[name] || ''; }
     has(name) { return Object.hasOwn(this.values, name); }
   };
+  context.estimateInput = '';
   vm.runInContext(`
     const form = new HTMLFormElement();
     document.getElementById = (id) => id === 'projectForm' ? form : null;
     validateDateFields = () => true;
     saveProjectFromForm();
+  `, context);
+  assert.match(vm.runInContext('lastMessage', context), /estimated project cost/);
+  assert.equal(vm.runInContext('state.projects.some((item) => item.sourceInvoiceId === invoice.id)', context), false);
+  context.estimateInput = '-1';
+  vm.runInContext('saveProjectFromForm()', context);
+  assert.equal(vm.runInContext('state.projects.some((item) => item.sourceInvoiceId === invoice.id)', context), false);
+  context.estimateInput = '12345.67';
+  vm.runInContext(`
+    saveProjectFromForm();
     const project = state.projects.find((item) => item.sourceInvoiceId === invoice.id && !item.payments.length);
   `, context);
   assert.equal(vm.runInContext('project.name === invoice.snapshot.projectName && project.clientName === invoice.snapshot.clientName', context), true);
   assert.equal(vm.runInContext('project.budget', context), 0);
+  assert.equal(vm.runInContext('project.internalCostEstimate', context), 12345.67);
   assert.equal(vm.runInContext('projectFinancials(project).received', context), vm.runInContext('invoicePaymentTotals(invoice).received', context));
+  assert.equal(vm.runInContext('projectFinancials(project).budget', context), vm.runInContext('invoicePaymentTotals(invoice).invoiceTotal', context));
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(project.progress.history.map((entry) => [entry.milestoneLabel, entry.workPercent, entry.note]))', context)),
     [['P2 - Material procurement', 45, 'Materials on site']]);
   assert.equal(vm.runInContext('project.status', context), 'active');
   assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).projects.find((item) => item.id === project.id).sourceInvoiceId', context),
     vm.runInContext('invoice.id', context));
+  assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).projects.find((item) => item.id === project.id).internalCostEstimate', context), 12345.67);
 
   vm.runInContext(`handleAction({ dataset: { action: 'view-invoice-project', projectId: project.id } });`, context);
   assert.equal(vm.runInContext('projectSearch', context), 'DEMO-INV-08');
@@ -1093,6 +1107,12 @@ test('invoice project creation prefills customer details and keeps payments on t
   assert.equal(vm.runInContext('filterProjects()[0].id === project.id', context), true);
   vm.runInContext(`handleAction({ dataset: { action: 'create-project-from-invoice', invoiceId: invoice.id } });`, context);
   assert.match(vm.runInContext('lastMessage', context), /already has a linked project/);
+  vm.runInContext("handleAction({ dataset: { action: 'new-project' } })", context);
+  assert.match(vm.runInContext('renderProjects()', context), /name="estimatedCost"[^>]*required/);
+  context.estimateInput = '0';
+  vm.runInContext('saveProjectFromForm()', context);
+  assert.equal(vm.runInContext("state.projects.find((item) => item.name === 'New linked project').internalCostEstimate", context), 0);
+  assert.equal(vm.runInContext("state.projects.find((item) => item.name === 'New linked project').budget", context), 999999);
 });
 
 test('creating an invoice does not create a project; the invoice offers Create project beside the source quotation', () => {

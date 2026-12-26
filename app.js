@@ -2524,6 +2524,10 @@ function hydrateState(value) {
       const payments = normalizeProjectPayments(project);
       const progress = project.progress == null
         ? legacyProjectProgress(project, projectMilestones) : normalizeProjectProgress(project.progress);
+      if (project.internalCostEstimate != null && (typeof project.internalCostEstimate !== 'number'
+        || projectCostEstimate(project.internalCostEstimate) === null)) {
+        throw new Error(`Project ${project.name || project.id} has an invalid estimated cost.`);
+      }
       return {
         id: project.id,
         sourceLeadId: String(project.sourceLeadId || ''),
@@ -2539,6 +2543,7 @@ function hydrateState(value) {
         startDate: /^\d{4}-\d{2}-\d{2}$/.test(String(project.startDate || '')) ? project.startDate : '',
         targetDate: /^\d{4}-\d{2}-\d{2}$/.test(String(project.targetDate || '')) ? project.targetDate : '',
         budget: Math.max(0, Number(project.budget) || 0),
+        internalCostEstimate: project.internalCostEstimate ?? null,
         progress,
         amountPaid: projectPaymentTotals({ payments }).received,
         payments,
@@ -2569,6 +2574,10 @@ function hydrateState(value) {
     if (entry.portalProjectId !== undefined && (typeof entry.portalProjectId !== 'string'
       || !/^project-[a-z0-9-]{1,190}$/.test(entry.portalProjectId))) {
       throw new Error(`Invoice ${entry.number} has an invalid project link.`);
+    }
+    if (entry.projectCostEstimate !== undefined && (typeof entry.projectCostEstimate !== 'number'
+      || projectCostEstimate(entry.projectCostEstimate) === null)) {
+      throw new Error(`Invoice ${entry.number} has an invalid project cost estimate.`);
     }
     if (entry.deletedPayments !== undefined && (!Array.isArray(entry.deletedPayments)
       || entry.deletedPayments.some((payment) => !payment || typeof payment.id !== 'string' || !payment.id
@@ -2625,6 +2634,7 @@ function hydrateState(value) {
       quoteId: entry.quoteId,
       quoteNumber: String(entry.quoteNumber || ''),
       ...(entry.portalProjectId ? { portalProjectId: entry.portalProjectId } : {}),
+      ...(entry.projectCostEstimate !== undefined ? { projectCostEstimate: entry.projectCostEstimate } : {}),
       issueDate: snapshot.issueDate,
       clientName: snapshot.clientName,
       projectName: snapshot.projectName,
@@ -5118,6 +5128,7 @@ function makeSampleHistory(base) {
       phone: customer.phone, email: customer.email, googleLocation: customer.googleLocation, salesperson: '',
       status: 'planning', progress, startDate: quote.issueDate,
       targetDate: workCompleted ? localDateString() : dateDaysAgo(index === 3 ? 3 : -14 - index), budget: linked ? 0 : total,
+      internalCostEstimate: Math.round(total * 0.7 * 100) / 100,
       amountPaid: linked ? 0 : payments.reduce((sum, payment) => sum + payment.amount, 0),
       payments: linked ? [] : payments.map((payment) => ({ ...payment, id: makeId('sample-project-payment') })), notes: 'Fictional sample project.',
       tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: workCompleted || index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
@@ -5590,6 +5601,7 @@ function renderInvoiceConversion(quote) {
     taxRate: withTax ? Number(quote.taxRate) || Number(state.settings.defaultTax) || 0 : 0
   };
   const total = packageEntry ? packageQuoteTotals(invoicePreview, packageEntry.id).grandTotal : 0;
+  const projectEstimate = pageContent.querySelector('[data-project-cost-estimate]')?.value || '';
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales · Quotation ${escapeHtml(quote.number)}</p><h1>Create invoice</h1><p>Choose the package to bill. The invoice keeps a snapshot of the quotation details at conversion.</p></div>
@@ -5606,6 +5618,7 @@ function renderInvoiceConversion(quote) {
           <label class="package-share-tax"><input type="checkbox" data-invoice-tax ${withTax ? 'checked' : ''}><span>Include tax (${escapeHtml(invoicePreview.taxRate)}%)</span></label>
           <div class="invoice-preview-total"><span>Invoice total</span><strong>${money(total)}</strong></div>
         </div>
+        ${window.quoteStudioInvoiceProjectEnabled?.() ? `<label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(state.settings.currency)}) *</span><input class="form-control" type="number" min="0" step="0.01" required data-project-cost-estimate value="${escapeHtml(projectEstimate)}" inputmode="decimal"><span class="field-help">Internal expense estimate; it does not change the invoice total.</span></label>` : ''}
         <p class="field-help">A client phone number, at least one valid line item, and a rate for the chosen package are required. ${withTax ? 'Tax is included.' : 'Tax is excluded.'}</p>
         <div class="editor-add-actions field-grid-gap">
           <button class="button button-primary" type="button" data-action="confirm-create-invoice" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>
@@ -7095,7 +7108,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
       .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
     : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
   return `<tr>
-    <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div></td>
+    <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
     <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div>`}</td>
@@ -7179,6 +7192,7 @@ function renderProjects() {
             <label class="field-group"><span class="field-label">Target completion (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"></label>
             ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project value (amount to bill)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
             ` : ''}
+            <label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(linkedFinance?.currency || state.settings.currency)})${editingProject ? '' : ' *'}</span><input class="form-control" type="number" name="estimatedCost" min="0" step="0.01" value="${escapeHtml(editingProject?.internalCostEstimate ?? '')}" inputmode="decimal" ${editingProject ? '' : 'required'}><span class="field-help">Internal expense estimate; not used for billing.</span></label>
             <label class="field-group project-form-span-3"><span class="field-label">Project notes</span><textarea class="form-control" name="notes" rows="3" maxlength="3000" placeholder="Design decisions, site constraints, next steps">${escapeHtml(projectField('notes'))}</textarea></label>
           </div>
           ${invoiceId ? (linkedFinance ? `<div class="project-payment-section">
@@ -8986,10 +9000,28 @@ function startInvoiceConversion(quoteId) {
   showView('invoice-conversion');
 }
 
+function projectCostEstimate(value) {
+  const text = String(value ?? '').trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+  const amount = Number(text);
+  return Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER / 100 ? amount : null;
+}
+
+function readInvoiceProjectCostEstimate() {
+  const input = pageContent.querySelector('[data-project-cost-estimate]');
+  const estimate = projectCostEstimate(input?.value);
+  if (estimate === null) {
+    showToast('Enter a valid estimated project cost before creating the invoice.', true);
+    input?.focus();
+  }
+  return estimate;
+}
+
 function openInvoiceAssignmentDialog(quoteId) {
   if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
     return showToast('Reconnect and wait for the workspace to finish saving before creating an invoice.', true);
   }
+  if (window.quoteStudioInvoiceProjectEnabled?.() && readInvoiceProjectCostEstimate() === null) return;
   const team = state.settings.invoiceTeam;
   if (!team.roles.length) return createInvoiceFromQuote(quoteId, []);
   const workspace = state;
@@ -9053,6 +9085,9 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     showToast(`Quotation ${quote.number} already has invoice ${existingInvoice.number}.`);
     return;
   }
+  const autoProject = Boolean(window.quoteStudioInvoiceProjectEnabled?.());
+  const estimatedCost = autoProject ? readInvoiceProjectCostEstimate() : null;
+  if (autoProject && estimatedCost === null) return;
 
   const approvedSnapshot = approvedQuoteSnapshot(quote);
   if (quote.approvals?.length && !approvedSnapshot) {
@@ -9140,13 +9175,13 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     state.settings
   );
   const initialVersionId = makeId('invoice-version');
-  const portalProjectId = window.quoteStudioInvoiceProjectEnabled?.() ? makeId('project') : '';
+  const portalProjectId = autoProject ? makeId('project') : '';
   const invoice = {
     id: invoiceId,
     number: invoiceNumber,
     quoteId: quote.id,
     quoteNumber: quote.number,
-    ...(portalProjectId ? { portalProjectId } : {}),
+    ...(portalProjectId ? { portalProjectId, projectCostEstimate: estimatedCost } : {}),
     issueDate: normalizedSnapshot.issueDate,
     clientName: normalizedSnapshot.clientName,
     projectName: normalizedSnapshot.projectName,
@@ -9175,7 +9210,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
       clientName: normalizedSnapshot.clientName.trim(), phone: normalizedSnapshot.clientPhone,
       email: normalizedSnapshot.clientEmail, address: normalizedSnapshot.clientAddress,
       googleLocation: '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
-      budget: 0, progress: { history: [], deletedIds: [] }, amountPaid: 0, payments: [], notes: '', tasks: [],
+      budget: 0, internalCostEstimate: estimatedCost, progress: { history: [], deletedIds: [] }, amountPaid: 0, payments: [], notes: '', tasks: [],
       createdAt: now, updatedAt: now
     }];
   }
@@ -11602,6 +11637,13 @@ function saveProjectFromForm() {
 
   const values = new FormData(form);
   const existing = editingProjectId === 'new' ? null : state.projects.find((project) => project.id === editingProjectId);
+  const estimateText = String(values.get('estimatedCost') ?? '').trim();
+  const estimatedCost = estimateText ? projectCostEstimate(estimateText) : null;
+  if ((!existing || estimateText) && estimatedCost === null) {
+    showToast('Enter a valid estimated project cost before saving.', true);
+    form.elements?.namedItem('estimatedCost')?.focus();
+    return;
+  }
   const sourceInvoiceId = existing?.sourceInvoiceId || projectDraftInvoiceId;
   const sourceInvoice = sourceInvoiceId ? state.invoices.find((invoice) => invoice.id === sourceInvoiceId) : null;
   const name = sourceInvoiceId
@@ -11690,6 +11732,7 @@ function saveProjectFromForm() {
     startDate,
     targetDate,
     budget: sourceInvoiceId ? existing?.budget || 0 : Math.round(Math.max(0, Number(values.get('budget')) || 0) * 100) / 100,
+    internalCostEstimate: estimatedCost,
     progress,
     amountPaid: sourceInvoiceId ? existing?.amountPaid || 0 : projectPaymentTotals({ payments: projectDraftPayments }).received,
     payments: sourceInvoiceId ? existing?.payments || [] : projectDraftPayments.map((payment) => ({ ...payment })),

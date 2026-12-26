@@ -225,10 +225,14 @@ test('new cloud invoices atomically create one project, customer link and Design
   await asUser(db, admin);
   const workspace = {settings:{companyName:'Studio',currency:'INR'},quotes:[],invoices:[],projects:[],deletedProjectIds:[]};
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify(workspace)]);
-  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-abc-123',
+  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-abc-123',projectCostEstimate:12345.67,
     createdAt:'2026-01-01T10:00:00Z',snapshot:{projectName:'House',clientName:'Customer',clientPhone:'9876543210',
       clientEmail:'customer@example.test',clientAddress:'Address'}};
   await asUser(db, designer);
+  for (const projectCostEstimate of [-1, 1.234, 'bad']) {
+    await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',
+      [JSON.stringify({invoices:[{...invoice,projectCostEstimate}]})]), /project cost estimate is invalid/);
+  }
   await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({invoices:[invoice]})]);
   const assigned = (await db.query('select public.quote_studio_portal_projects_list() as value')).rows[0].value;
   assert.deepEqual(assigned, [{id:'project-abc-123',name:'Customer_Address_9876543210'}]);
@@ -237,8 +241,12 @@ test('new cloud invoices atomically create one project, customer link and Design
   const saved = (await db.query('select data from public.quote_studio_workspace')).rows[0].data;
   assert.equal(saved.projects.length, 1);
   assert.equal(saved.projects[0].sourceInvoiceId, invoice.id);
+  assert.equal(saved.projects[0].internalCostEstimate, 12345.67);
   const portal = (await db.query("select customer_token from public.quote_studio_portal_projects where project_id='project-abc-123'")).rows[0];
   assert.match(portal.customer_token, /^[0-9a-f]{64}$/);
+  const customerView = (await db.query('select public.quote_studio_portal_customer($1) as value', [portal.customer_token])).rows[0].value;
+  assert.equal('internalCostEstimate' in customerView, false);
+  assert.equal('projectCostEstimate' in customerView, false);
   await asUser(db, designer);
   const invoiceLink = async () => (await db.query("select public.quote_studio_invoice_portal_link('invoice-1') as value")).rows[0].value;
   assert.deepEqual(await invoiceLink(), {status:'active',token:portal.customer_token});
@@ -282,7 +290,7 @@ test('cloud saves name submitted new projects from invoice snapshots without cha
   const workspace = {settings:{companyName:'Studio'},quotes:[],invoices:[],projects:[oldProject],deletedProjectIds:[]};
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify(workspace)]);
   const area = 'A'.repeat(200);
-  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-new',
+  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-new',projectCostEstimate:1500,
     createdAt:'2026-01-01T10:00:00Z',snapshot:{projectName:'House',clientName:'\t Customer \u00a0',
       clientPhone:'9876543210',clientAddress:`\u00a0${area}\t`}};
   const legacy = {...invoice,id:'invoice-2',quoteId:'quote-2',portalProjectId:'project-legacy',
@@ -295,6 +303,8 @@ test('cloud saves name submitted new projects from invoice snapshots without cha
   const saved = (await db.query("select data->'projects' as projects from public.quote_studio_workspace")).rows[0].projects;
   assert.equal(saved[0].name, 'Existing name');
   assert.equal(saved[1].name, `Customer_${area}_9876543210`);
+  assert.equal(saved[1].internalCostEstimate, 1500);
+  assert.equal(saved[2].internalCostEstimate, 1500);
   assert.equal(saved[2].name, 'Legacy submitted name');
 });
 

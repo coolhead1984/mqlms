@@ -909,6 +909,16 @@ begin
         where item->>'id' = project_id or item->>'sourceInvoiceId' = invoice_id) then
       raise exception 'The new invoice project could not be created safely.' using errcode = '22023';
     end if;
+    if invoice ? 'projectCostEstimate' then
+      if jsonb_typeof(invoice->'projectCostEstimate') is distinct from 'number' then
+        raise exception 'The project cost estimate is invalid.' using errcode = '22023';
+      end if;
+      if (invoice->>'projectCostEstimate')::numeric < 0
+        or (invoice->>'projectCostEstimate')::numeric > 90071992547409.91
+        or trunc((invoice->>'projectCostEstimate')::numeric, 2) <> (invoice->>'projectCostEstimate')::numeric then
+        raise exception 'The project cost estimate is invalid.' using errcode = '22023';
+      end if;
+    end if;
     select count(*) into linked_count from jsonb_array_elements(new_projects) item where item->>'sourceInvoiceId' = invoice_id;
     select count(*) into id_count from jsonb_array_elements(new_projects) item where item->>'id' = project_id;
     if linked_count > 1 or id_count > 1 or linked_count <> id_count or
@@ -925,16 +935,22 @@ begin
         'clientName', client_name, 'phone', snapshot->>'clientPhone',
         'email', coalesce(snapshot->>'clientEmail', ''), 'address', coalesce(snapshot->>'clientAddress', ''),
         'googleLocation', '', 'salesperson', '', 'status', 'planning', 'startDate', '', 'targetDate', '',
-        'budget', 0, 'progress', jsonb_build_object('history', '[]'::jsonb, 'deletedIds', '[]'::jsonb),
+        'budget', 0, 'internalCostEstimate', invoice->'projectCostEstimate',
+        'progress', jsonb_build_object('history', '[]'::jsonb, 'deletedIds', '[]'::jsonb),
         'amountPaid', 0, 'payments', '[]'::jsonb, 'notes', '', 'tasks', '[]'::jsonb,
         'createdAt', created_at, 'updatedAt', created_at);
       new_projects := new_projects || jsonb_build_array(project);
       changed := true;
-    elsif client_area <> '' then
+    elsif client_area <> '' or invoice ? 'projectCostEstimate' then
       select item.ordinality - 1 into project_index
         from jsonb_array_elements(new_projects) with ordinality as item(value, ordinality)
         where item.value->>'id' = project_id;
-      new_projects := jsonb_set(new_projects, array[project_index::text, 'name'], to_jsonb(project_name));
+      if client_area <> '' then
+        new_projects := jsonb_set(new_projects, array[project_index::text, 'name'], to_jsonb(project_name));
+      end if;
+      if invoice ? 'projectCostEstimate' then
+        new_projects := jsonb_set(new_projects, array[project_index::text, 'internalCostEstimate'], invoice->'projectCostEstimate');
+      end if;
       changed := true;
     end if;
   end loop;

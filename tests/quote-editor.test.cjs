@@ -893,7 +893,8 @@ test('cloud invoice conversion preserves its project link and rolls back a faile
     source.clientPhone = '1234567890';
     source.projectName = 'Different project name';
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-project-cost-estimate]' ? {value:'45000.50'} : null;
     window.quoteStudioInvoiceProjectEnabled = () => true;
     const originalSaveState = saveState;
     saveState = () => false;
@@ -905,8 +906,35 @@ test('cloud invoice conversion preserves its project link and rolls back a faile
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
   assert.equal(vm.runInContext('state.projects.length', context), 1);
   assert.equal(vm.runInContext('state.projects[0].name', context), 'Quotation customer_Quotation area_1234567890');
+  assert.equal(vm.runInContext('state.projects[0].internalCostEstimate', context), 45000.5);
+  assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].projectCostEstimate', context), 45000.5);
   assert.equal(vm.runInContext('state.projects[0].id === state.invoices[0].portalProjectId', context), true);
   assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].portalProjectId === state.projects[0].id', context), true);
+});
+
+test('automatic project creation requires a valid internal estimate and preserves it when conversion rerenders', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    window.quoteStudioInvoiceProjectEnabled = () => true;
+    const estimateInput = {value:'', focus() {}};
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:source.packageId}
+      : selector === '[data-project-cost-estimate]' ? estimateInput : null;
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /estimated project cost/);
+  vm.runInContext("estimateInput.value = '12.345'; createInvoiceFromQuote(source.id);", context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  vm.runInContext("estimateInput.value = '0';", context);
+  assert.match(vm.runInContext('renderInvoiceConversion(source)', context), /data-project-cost-estimate value="0"/);
+  vm.runInContext('createInvoiceFromQuote(source.id)', context);
+  assert.equal(vm.runInContext('state.projects[0].internalCostEstimate', context), 0);
+  assert.equal(vm.runInContext('state.invoices[0].projectCostEstimate', context), 0);
 });
 
 test('automatic projects from legacy invoices without an area retain the previous naming fallback', () => {
@@ -919,7 +947,8 @@ test('automatic projects from legacy invoices without an area retain the previou
     source.clientAddress = '';
     source.projectName = 'Legacy project';
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-project-cost-estimate]' ? {value:'2000'} : null;
     window.quoteStudioInvoiceProjectEnabled = () => true;
     createInvoiceFromQuote(source.id);
   `, context);
