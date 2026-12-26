@@ -6792,9 +6792,97 @@ td > span.field-help,
 
 .quote-builder-actions { display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px; }
 
-.mobile-form-details > summary,
-.mobile-overview > summary {
+.quote-builder-more-actions > summary,
+.mobile-export-details > summary {
   display: none;
+}
+
+/* Collapsible sections share one accordion row (chevron + short label) at every width. */
+.application .page-content :is(.mobile-form-details, .mobile-overview):not(.quote-builder-more-actions, .mobile-export-details) {
+  min-width: 0;
+  margin: 0 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.application .page-content :is(.mobile-form-details, .mobile-overview, .dashboard-extra, .project-overview-details, .project-task-diagnostics):not(.quote-builder-more-actions) > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  min-height: 38px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.application .page-content :is(.dashboard-extra, .project-overview-details, .project-task-diagnostics) > summary {
+  padding-left: 2px;
+}
+
+/* Every text disclosure in the page uses the same chevron marker (menus, info tips and button summaries excluded). */
+.application .page-content :where(details:not(.info-tip, .dashboard-help, .package-quote-menu, .quote-builder-more-actions)) > summary:where(:not(.button)) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.application .page-content :where(details) > summary::-webkit-details-marker {
+  display: none;
+}
+
+.application .page-content :where(details:not(.info-tip, .dashboard-help, .package-quote-menu, .quote-builder-more-actions)) > summary:where(:not(.button))::before {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border-right: 1.5px solid var(--ink-soft);
+  border-bottom: 1.5px solid var(--ink-soft);
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+
+.application .page-content :where(details[open]:not(.info-tip, .dashboard-help, .package-quote-menu, .quote-builder-more-actions)) > summary:where(:not(.button))::before {
+  transform: rotate(45deg);
+}
+
+.application .page-content .mobile-form-details:not(.quote-builder-more-actions, .mobile-export-details) > :not(summary) {
+  margin: 0;
+  padding: 0 12px 12px;
+}
+
+.application .page-content .mobile-overview > :not(summary) {
+  margin: 0 12px 12px;
+  border: 0;
+  box-shadow: none;
+}
+
+.application .page-content .mobile-overview > .lead-pipeline-chart {
+  margin: 0;
+  padding-top: 0;
+}
+
+.application .page-content .lead-insights {
+  align-items: start;
+}
+
+@media (min-width: 821px) {
+  .application .page-content .mobile-form-details.mobile-export-details > summary {
+    display: none;
+  }
+}
+
+.application .page-content .lead-insights > .mobile-overview {
+  margin: 0;
 }
 
 .mobile-export-actions {
@@ -8184,7 +8272,76 @@ td > span.field-help,
 .invoice-process-table tr { break-inside: avoid; }
 .invoice-process-note { font-size: .85em; margin: 8px 0 20px; }
 
-/* Mobile compact UI (< 768px). Desktop and tablet (>= 768px) are intentionally untouched.
+/* Lightweight page controls at every width: hairline ghost buttons, a low-contrast primary tint and quiet tab pills. */
+@media screen {
+  /* Buttons */
+  html body .application .page-content .button {
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    box-shadow: none;
+    font-size: 12px;
+    line-height: 1.2;
+  }
+
+  html body .application .page-content .button:hover {
+    transform: none;
+  }
+
+  html body .application .page-content .button-primary:hover:not(:disabled) {
+    background: #ffeccb;
+  }
+
+  html body .application .page-content .button:not(.button-primary):not(.button-danger):hover:not(:disabled) {
+    background: #fbf5eb;
+  }
+
+  html body .application .page-content .button-primary {
+    border-color: #f1cf95;
+    background: #fff6e6;
+    color: #70400c;
+  }
+
+  html body .application .page-content .button:not(.button-primary):not(.button-danger) {
+    border-color: var(--line);
+    background: transparent;
+    color: #6b4a1f;
+  }
+
+  html body .application .page-content .button-danger {
+    border-color: #f1dcd7;
+    background: transparent;
+  }
+
+  html body .application .page-content .icon-button {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  /* Tabs: quiet pills. */
+  html body .application .page-content :is(.settings-nav, .accounting-tabs) {
+    gap: 2px;
+    margin-bottom: 10px;
+    padding-bottom: 2px;
+  }
+
+  html body .application .page-content :is(.settings-nav, .accounting-tabs) > .button {
+    min-height: 36px;
+    padding: 0 11px;
+    border-color: transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ink-soft);
+  }
+
+  html body .application .page-content :is(.settings-nav, .accounting-tabs) > .button-primary {
+    border-color: #f1cf95;
+    background: #fff3df;
+    color: #70400c;
+  }
+}
+
+/* Mobile compact UI (< 768px).
    "html body" raises specificity over the existing <= 820px rules without !important. */
 @media screen and (max-width: 767.98px) {
   html body .demo-banner {
@@ -8337,67 +8494,9 @@ td > span.field-help,
     padding: 6px 0 0;
   }
 
-  /* Lightweight controls: hairline ghost buttons; primary is a low-contrast tint. */
-  html body .application .page-content .button {
-    min-height: 36px;
-    padding: 0 10px;
-    border-radius: 8px;
-    box-shadow: none;
-    font-size: 12px;
-    line-height: 1.2;
-  }
-
-  html body .application .page-content .button:hover {
-    transform: none;
-  }
-
-  html body .application .page-content .button-primary {
-    border-color: #f1cf95;
-    background: #fff6e6;
-    color: #70400c;
-  }
-
-  html body .application .page-content .button:not(.button-primary):not(.button-danger) {
-    border-color: var(--line);
-    background: transparent;
-    color: #6b4a1f;
-  }
-
-  html body .application .page-content .button-danger {
-    border-color: #f1dcd7;
-    background: transparent;
-  }
-
   html body .application .page-content :is(.toolbar, .bulk-toolbar, .mobile-export-actions, .catalog-toolbar-actions, .lead-filter-actions) .button {
     width: auto;
     flex: 0 0 auto;
-  }
-
-  html body .application .page-content .icon-button {
-    min-width: 36px;
-    min-height: 36px;
-  }
-
-  /* Tabs: one horizontally scrolling row of quiet pills. */
-  html body .application .page-content :is(.settings-nav, .accounting-tabs) {
-    gap: 2px;
-    margin-bottom: 10px;
-    padding-bottom: 2px;
-  }
-
-  html body .application .page-content :is(.settings-nav, .accounting-tabs) > .button {
-    min-height: 36px;
-    padding: 0 11px;
-    border-color: transparent;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--ink-soft);
-  }
-
-  html body .application .page-content :is(.settings-nav, .accounting-tabs) > .button-primary {
-    border-color: #f1cf95;
-    background: #fff3df;
-    color: #70400c;
   }
 
   /* Fields */
@@ -8669,6 +8768,16 @@ td > span.field-help,
     content: none;
   }
 
+  /* The disabled reason stays on the checkbox title/aria-label; the 36px corner cell has no room for it. */
+  html body .application .mobile-record-table td:has(> [data-bulk-select]) > .field-help {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   html body .application .mobile-record-table td:has(> [data-bulk-select]) + td {
     padding-right: 34px;
   }
@@ -8690,12 +8799,12 @@ td > span.field-help,
   }
 
   html body .application .mobile-record-table .quote-group-row th {
-    overflow: hidden;
     font-size: 11px;
     letter-spacing: 0;
-    text-overflow: ellipsis;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
     text-transform: none;
-    white-space: nowrap;
+    white-space: normal;
   }
 
   /* Bottom navigation */
