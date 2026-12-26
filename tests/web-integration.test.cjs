@@ -899,6 +899,54 @@ test('simultaneous first logins initialize an empty workspace once and both conn
   assert.equal(first.remote.calls.filter((url)=>url.endsWith('/quote_studio_save_workspace')).length,2);
 });
 
+test('clearing real workspace history preserves settings after a PostgreSQL JSONB round trip', async (t) => {
+  const {PGlite} = require('@electric-sql/pglite');
+  const db = new PGlite();
+  t.after(() => db.close());
+  const {context, handlers, remote} = harness();
+  const sample = JSON.parse(vm.runInContext('JSON.stringify(makeSampleHistory(makeDefaultState()))', context));
+  sample.settings.companyName = 'Kept company';
+  sample.invoices[0].editDraft = {id:'draft', ancestors:[], baseVersionId:'', deleted:false,
+    snapshot:structuredClone(sample.invoices[0].snapshot)};
+  remote.data = (await db.query('select $1::jsonb as data', [JSON.stringify(sample)])).rows[0].data;
+  remote.transformData = async (data) => (await db.query('select $1::jsonb as data', [JSON.stringify(data)])).rows[0].data;
+  remote.revision = 1;
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: {id:'webSignInForm', values:{username:'test.admin',password:'password'}, querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  vm.runInContext(`state.invoices[0].editDraft.snapshot = Object.fromEntries(
+    Object.entries(state.invoices[0].editDraft.snapshot).reverse())`, context);
+  await vm.runInContext('clearWorkspaceHistory()', context);
+  assert.equal(remote.data.customers.length, 0, vm.runInContext('toast.textContent', context));
+  assert.equal(remote.data.quotes.length, 0);
+  assert.equal(remote.data.invoices.length, 0);
+  assert.equal(remote.data.leads.length, 0);
+  assert.equal(remote.data.projects.length, 0);
+  assert.equal(remote.data.settings.companyName, 'Kept company');
+  assert.deepEqual(remote.data.settings.items, sample.settings.items);
+  assert.match(vm.runInContext('toast.textContent', context), /cleared and verified/);
+});
+
+test('a failed workspace reset keeps its error visible and does not clear cloud history', async () => {
+  const {context, handlers, remote} = harness();
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeSampleHistory(makeDefaultState()))', context));
+  remote.revision = 1;
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target: {id:'webSignInForm', values:{username:'test.admin',password:'password'}, querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  remote.revision++;
+  await vm.runInContext('clearWorkspaceHistory()', context);
+  assert.ok(remote.data.customers.length);
+  assert.match(vm.runInContext('driveConnectionError', context), /No reset was uploaded.*workspace changed elsewhere/i);
+  assert.match(vm.runInContext('pageContent.innerHTML', context), /No reset was uploaded/);
+});
+
 test('DEMO-10 approval and subsequent saves survive PostgreSQL JSONB round trips',async (t) => {
   const {PGlite} = require('@electric-sql/pglite');
   const db = new PGlite();

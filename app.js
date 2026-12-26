@@ -838,7 +838,7 @@ function mergeInvoiceDraft(first, second, number) {
   if (!first) return second || null;
   if (!second) return first;
   if (first.id === second.id) {
-    if (JSON.stringify(first) !== JSON.stringify(second)) throw new Error(`Invoice ${number} has conflicting draft data.`);
+    if (!sameJsonData(first, second)) throw new Error(`Invoice ${number} has conflicting draft data.`);
     return first;
   }
   if (first.ancestors.includes(second.id)) return first;
@@ -11080,9 +11080,11 @@ async function clearWorkspaceHistory() {
     driveSyncInProgress = false;
   }
   if (failure) {
+    const message = `${uploaded ? storageCopy('Reset was not confirmed; Drive may have changed.', 'Reset was not confirmed; the cloud workspace may have changed.', 'Reset was not confirmed; demo data may have changed.') : 'No reset was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`;
+    driveConnectionError = message;
     setDriveStatus('Reconnect and inspect Drive', true);
     showView(currentView, { syncDrive: false });
-    showToast(`${uploaded ? storageCopy('Reset was not confirmed; Drive may have changed.', 'Reset was not confirmed; the cloud workspace may have changed.', 'Reset was not confirmed; demo data may have changed.') : 'No reset was uploaded.'} Reconnect and inspect the workspace before retrying. ${failure}`, true);
+    showToast(message, true);
     return;
   }
   setDriveStatus('Saved in Google Drive');

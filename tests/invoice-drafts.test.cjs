@@ -135,6 +135,7 @@ test('draft merging keeps the current invoice and detects divergent drafts', () 
   assert.equal(vm.runInContext('combined.editDraft.snapshot.clientName', context), 'Draft edit');
   assert.equal(vm.runInContext('mergeInvoiceDraft(firstDraft, removed, invoice.number).deleted', context), true);
   assert.throws(() => vm.runInContext('mergeInvoiceDraft(firstDraft, other, invoice.number)', context), /conflicting drafts/);
+  assert.throws(() => vm.runInContext("mergeInvoiceDraft(firstDraft, {...firstDraft, snapshot:{...firstDraft.snapshot, clientName:'Different'}}, invoice.number)", context), /conflicting draft data/);
 });
 
 test('a stale draft cannot replace a newer issued invoice', () => {
