@@ -73,9 +73,41 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
     }).catch((error) => {
       if (current(requestOwner, requestSession)) infoError = errorText(error, 'The WhatsApp status could not be loaded.');
       return null;
-    }).finally(() => { if (infoLoading === request) infoLoading = null; });
+    }).finally(() => {
+      if (infoLoading === request) infoLoading = null;
+      paintBadge();
+    });
     infoLoading = request;
+    paintBadge();
     return request;
+  };
+
+  const badge = document.getElementById('whatsAppStatus');
+  function paintBadge() {
+    if (!badge) return;
+    if (!available()) {
+      badge.hidden = true;
+      return;
+    }
+    reset();
+    const phone = info?.phone;
+    const [state, text, detail] = !info ? (infoError ? ['error', 'WhatsApp Business check failed', infoError] : ['pending', 'Checking WhatsApp Business…', ''])
+      : !info.configured ? ['error', 'WhatsApp Business not connected', 'The WhatsApp secrets are missing in Supabase.']
+        : phone ? ['connected', 'Connected to WhatsApp Business account', `${phone.name || 'WhatsApp Business'} ${phone.number}${phone.quality ? ` · Quality ${phone.quality}` : ''}`]
+          : info.phoneError ? ['warning', 'WhatsApp Business needs attention', info.phoneError]
+            : ['connected', 'Connected to WhatsApp Business account', ''];
+    badge.setAttribute('data-state', state);
+    badge.lastChild.textContent = text;
+    badge.title = detail;
+    badge.hidden = false;
+  }
+  const originalDriveStatus = setDriveStatus;
+  setDriveStatus = (...args) => {
+    originalDriveStatus(...args);
+    if (!available()) return paintBadge();
+    reset();
+    if (!info && !infoLoading && !infoError) void loadInfo();
+    else paintBadge();
   };
 
   const conversations = () => {

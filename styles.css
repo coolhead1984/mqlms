@@ -372,6 +372,44 @@ select:focus-visible {
   height: 7px;
 }
 
+.topbar-status {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.wa-badge[hidden] {
+  display: none;
+}
+
+.wa-badge[data-state="pending"] .local-dot {
+  background: #a3acb8;
+  box-shadow: none;
+}
+
+.wa-badge[data-state="connected"] {
+  color: var(--green);
+}
+
+.wa-badge[data-state="error"] {
+  color: var(--red);
+}
+
+.wa-badge[data-state="error"] .local-dot {
+  background: var(--red);
+  box-shadow: none;
+}
+
+.wa-badge[data-state="warning"] {
+  color: #a86a12;
+}
+
+.wa-badge[data-state="warning"] .local-dot {
+  background: #d39a3a;
+  box-shadow: none;
+}
+
 .button {
   display: inline-flex;
   min-height: 37px;
