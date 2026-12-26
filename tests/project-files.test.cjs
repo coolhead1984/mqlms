@@ -31,7 +31,8 @@ const structure = (admin) => ({
   otherAuditArea: managed('otherAuditArea', 'Ravi', admin, 'audits', folderMime, { quoteStudioRole: 'auditor', quoteStudioUser: colleague })
 });
 
-async function fixture({ role = 'designer', folderId = 'root', oauth = false, refreshToken, grant = {}, withStructure = false, layout, extra = {} } = {}) {
+async function fixture({ role = 'designer', folderId = 'root', oauth = false, refreshToken, grant = {}, withStructure = false,
+  layout, extra = {}, driveResponder, previewResponder, waitForDelay } = {}) {
   const { createProjectFilesHandler } = await import('../supabase/functions/project-files/handler.mjs');
   const items = {
     root: { id: 'root', mimeType: folderMime, driveId: 'company-drive', capabilities: { canAddChildren: true } },
@@ -49,11 +50,13 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
   };
   const changes = [];
   const grants = [];
+  const driveRequests = [], delays = [], audits = new Map();
   let googleTokens = 0, created = 0;
   const handle = createProjectFilesHandler({
     url: workspace, publicKey: 'public', serviceKey: 'service', origin,
     ...(oauth ? { oauthClientId: 'oauth-client', oauthClientSecret: 'oauth-secret' } : {}),
     driveToken: async () => { googleTokens++; return 'drive-token'; },
+    sleep: async (ms) => { delays.push(ms); if (waitForDelay) await waitForDelay(); },
     fetch: async (target, options) => {
       const { origin: host, pathname, searchParams } = new URL(target);
       if (host === 'https://oauth2.googleapis.com') {
@@ -62,6 +65,19 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
           scope: 'https://www.googleapis.com/auth/drive.file', ...grant });
       }
       if (host === workspace) {
+        if (pathname.endsWith('/quote_studio_project_files_audits')) {
+          assert.equal(options.headers.Authorization, 'Bearer service');
+          const value = audits.get(searchParams.get('file_id').slice(3));
+          return Response.json(value ? [value] : []);
+        }
+        if (pathname.endsWith('/quote_studio_project_files_audit_save')) {
+          assert.equal(options.headers.Authorization, 'Bearer service');
+          const body = JSON.parse(options.body), existing = audits.get(body.p_file);
+          if ((existing?.revision || 0) !== body.p_revision) return Response.json([]);
+          const value = { status: body.p_status, notes: body.p_notes, revision: body.p_revision + 1 };
+          audits.set(body.p_file, value);
+          return Response.json([value]);
+        }
         if (pathname.endsWith('/quote_studio_project_files_identity')) {
           assert.equal(options.headers.Authorization, 'Bearer signed-in-user');
           return Response.json(role ? [{ user_id: actor, role }] : []);
@@ -84,9 +100,13 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
         }
         return Response.json(folderId ? [{ folder_id: folderId, google_refresh_token: refreshToken, folder_layout: layout ?? null }] : []);
       }
+      if (host === 'https://lh3.googleusercontent.com') return previewResponder(target, options);
       assert.equal(host, 'https://www.googleapis.com');
       assert.equal(options.headers.Authorization, oauth ? 'Bearer oauth-access' : 'Bearer drive-token');
       assert.equal(searchParams.get('supportsAllDrives'), 'true');
+      driveRequests.push({ pathname, searchParams, method: options.method });
+      const overridden = await driveResponder?.({ pathname, searchParams, options, items, driveRequests });
+      if (overridden) return overridden;
       if (options.method !== 'GET') {
         changes.push({ path: pathname, body: JSON.parse(options.body), headers: options.headers });
         if (oauth && options.method === 'POST' && pathname === '/drive/v3/files') return Response.json({ id: 'myDrive' });
@@ -109,10 +129,10 @@ async function fixture({ role = 'designer', folderId = 'root', oauth = false, re
     }
   });
   return {
-    changes, grants, tokenCount: () => googleTokens, layout: () => layout,
-    request: (data, token = 'signed-in-user', extraHeaders = {}) => handle(new Request(`${workspace}/functions/v1/project-files`, {
+    changes, grants, driveRequests, delays, audits, tokenCount: () => googleTokens, layout: () => layout,
+    request: (data, token = 'signed-in-user', extraHeaders = {}, signal) => handle(new Request(`${workspace}/functions/v1/project-files`, {
       method: 'POST', headers: { Origin: origin, ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json', ...extraHeaders },
-      body: JSON.stringify(data)
+      body: JSON.stringify(data), signal
     }))
   };
 }
@@ -203,6 +223,126 @@ test('Designers see and download only files in their own folder and rename only 
   assert.deepEqual((await (await admin.request({ action: 'list', parent: 'designs' })).json()).items.map(({ id, canRename }) => [id, canRename]),
     [['myFile', true]]);
   assert.equal(await (await admin.request({ action: 'download', id: 'otherFile' })).text(), 'video bytes');
+});
+
+test('folder deltas return authorized children and fall back safely for other changes', async () => {
+  const changed = managed('changed', 'New plan.pdf', actor, 'mySection', 'application/pdf');
+  const elsewhere = managed('other', 'Private.pdf', colleague, 'theirProject', 'application/pdf');
+  let outside = false;
+  const page = await fixture({ withStructure: true, driveResponder: ({ pathname }) => {
+    if (pathname.endsWith('/changes/startPageToken')) return Response.json({ startPageToken: 'cursor-1' });
+    if (pathname.endsWith('/changes')) return Response.json({ newStartPageToken: 'cursor-2', changes: outside
+      ? [{ fileId:'other', file:elsewhere }, { fileId:'old', removed:true }]
+      : [{ fileId:'changed', file:changed }] });
+  } });
+  const list = await (await page.request({ action:'list', parent:'mySection', includeCursor:true })).json();
+  assert.equal(list.cursor, 'cursor-1');
+  const delta = await (await page.request({ action:'delta', parent:'mySection', rootId:list.rootId, cursor:list.cursor, knownIds:['old'] })).json();
+  assert.deepEqual(delta.items.map((item) => item.id), ['changed']);
+  assert.deepEqual(delta.removed, []);
+  assert.equal(delta.cursor, 'cursor-2');
+  outside = true;
+  assert.equal((await page.request({ action:'delta', parent:'mySection', rootId:list.rootId, cursor:list.cursor, knownIds:['other'] })).status, 410);
+  assert.equal((await page.request({ action:'delta', parent:'mySection', rootId:'previous-root', cursor:list.cursor, knownIds:[] })).status, 410);
+  assert.equal((await page.request({ action:'delta', parent:'theirProject', cursor:'cursor-1', knownIds:[] })).status, 403);
+});
+
+test('personal Drive listings and change cursors keep the refresh-token flow', async () => {
+  const page = await fixture({ role: 'admin', folderId: 'myDrive', oauth: true, refreshToken: 'offline-access',
+    driveResponder: ({ pathname }) => {
+      if (pathname.endsWith('/changes/startPageToken')) return Response.json({ startPageToken: 'personal-one' });
+      if (pathname.endsWith('/changes')) return Response.json({ newStartPageToken: 'personal-two', changes: [] });
+    } });
+  const listing = await (await page.request({ action: 'list', includeCursor: true })).json();
+  assert.equal(listing.rootId, 'myDrive');
+  const delta = await (await page.request({ action: 'delta', rootId: listing.rootId, cursor: listing.cursor })).json();
+  assert.equal(delta.cursor, 'personal-two');
+  assert.equal(page.grants[0].grant_type, 'refresh_token');
+  assert.equal(page.driveRequests.find(({ pathname }) => pathname.endsWith('/changes')).searchParams.get('driveId'), null);
+});
+
+test('Drive read rate limits retry with backoff but denied and mutating requests do not', async () => {
+  let attempts = 0;
+  const page = await fixture({ withStructure:true, driveResponder: ({ pathname, options }) => {
+    if (pathname.endsWith('/mySection') && options.method === 'GET') {
+      attempts++;
+      if (attempts === 1) return Response.json({error:{errors:[{reason:'userRateLimitExceeded'}]}}, {status:403});
+      if (attempts === 2) return new Response(null, {status:429});
+    }
+  } });
+  assert.equal((await page.request({action:'list',parent:'mySection'})).status, 200);
+  assert.deepEqual(page.delays, [250, 500]);
+  const denied = await fixture({ withStructure:true, driveResponder: ({ pathname }) =>
+    pathname.endsWith('/mySection') ? Response.json({error:{errors:[{reason:'insufficientPermissions'}]}}, {status:403}) : null });
+  assert.equal((await denied.request({action:'list',parent:'mySection'})).status, 403);
+  assert.deepEqual(denied.delays, []);
+  const mutation = await fixture({ role:'auditor', withStructure:true, driveResponder: ({ pathname, options }) =>
+    pathname.endsWith('/auditPeriod') && options.method === 'PATCH' ? new Response(null, {status:429}) : null });
+  assert.equal((await mutation.request({action:'rename',id:'auditPeriod',date:'2025-03-31',client:'Updated'})).status, 429);
+  assert.deepEqual(mutation.delays, []);
+  const exhausted = await fixture({ withStructure:true, driveResponder: ({ pathname }) =>
+    pathname.endsWith('/mySection') ? new Response(null, {status:429}) : null });
+  assert.equal((await exhausted.request({action:'list',parent:'mySection'})).status, 429);
+  assert.deepEqual(exhausted.delays, [250, 500, 1000]);
+  let release, started;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  const delayed = await fixture({ withStructure:true, waitForDelay: () => { started(); return new Promise((resolve) => { release = resolve; }); },
+    driveResponder: ({ pathname }) => pathname.endsWith('/mySection') ? new Response(null, {status:429}) : null });
+  const controller = new AbortController();
+  const interrupted = delayed.request({action:'list',parent:'mySection'}, undefined, {}, controller.signal);
+  await waiting;
+  controller.abort();
+  assert.equal((await interrupted).status, 499);
+  release();
+  assert.deepEqual(delayed.delays, [250]);
+});
+
+test('audit records are shared only within the assigned audit area and reject conflicting saves', async () => {
+  const auditFile = managed('auditFile', 'Statement.pdf', actor, 'auditSection', 'application/pdf');
+  const page = await fixture({role:'auditor',withStructure:true,extra:{auditFile}});
+  const get = () => page.request({action:'audit-get',id:'auditFile',rootId:'root'});
+  const listing = await (await page.request({action:'list',parent:'auditSection'})).json();
+  assert.equal(listing.items.find((item) => item.id === 'auditFile').canAudit, true);
+  assert.deepEqual(await (await get()).json(), {status:'Not reviewed',notes:'',revision:0});
+  const data = {action:'audit-save',id:'auditFile',rootId:'root',status:'Reviewed',notes:'Checked',revision:0};
+  assert.deepEqual(await (await page.request(data)).json(), {status:'Reviewed',notes:'Checked',revision:1});
+  assert.equal((await page.request(data)).status, 409);
+  assert.deepEqual(await (await get()).json(), {status:'Reviewed',notes:'Checked',revision:1});
+  assert.equal((await page.request({...data,status:'Unknown'})).status, 400);
+  const other = await fixture({role:'designer',withStructure:true,extra:{auditFile}});
+  assert.equal((await other.request({action:'audit-get',id:'auditFile',rootId:'root'})).status, 403);
+  assert.equal((await page.request({...data,rootId:'old-root'})).status, 409);
+  const admin = await fixture({role:'admin',withStructure:true,extra:{auditFile}});
+  assert.equal((await admin.request(data)).status, 200);
+});
+
+test('thumbnails are proxied only for authorized files and trusted image responses', async () => {
+  const file = { ...managed('previewFile', 'Plan.pdf', actor, 'mySection', 'application/pdf'),
+    hasThumbnail: true, thumbnailLink: 'https://lh3.googleusercontent.com/preview' };
+  let fetched = 0;
+  const page = await fixture({ withStructure: true, extra: { previewFile: file },
+    previewResponder: (_url, options) => {
+      fetched++;
+      assert.equal(options.headers.Authorization, 'Bearer drive-token');
+      assert.equal(options.redirect, 'error');
+      if (fetched === 1) return new Response(null, { status: 429 });
+      return new Response('preview', { headers: { 'Content-Type': 'image/png' } });
+    } });
+  const response = await page.request({ action: 'thumbnail', id: 'previewFile' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Content-Type'), 'image/png');
+  assert.equal(await response.text(), 'preview');
+  assert.equal(fetched, 2);
+  assert.deepEqual(page.delays, [250]);
+  const other = await fixture({ role: 'auditor', withStructure: true, extra: { previewFile: file },
+    previewResponder: () => { throw new Error('Unauthorized thumbnail fetched'); } });
+  assert.equal((await other.request({ action: 'thumbnail', id: 'previewFile' })).status, 403);
+  const unsafe = await fixture({ withStructure: true,
+    extra: { previewFile: { ...file, thumbnailLink: 'https://evil.example/preview' } } });
+  assert.equal((await unsafe.request({ action: 'thumbnail', id: 'previewFile' })).status, 502);
+  const nonImage = await fixture({ withStructure: true, extra: { previewFile: file },
+    previewResponder: () => new Response('<script>', { headers: { 'Content-Type': 'text/html' } }) });
+  assert.equal((await nonImage.request({ action: 'thumbnail', id: 'previewFile' })).status, 502);
 });
 
 test('folder and upload creation bind ownership to the login and keep Drive credentials server-side', async () => {
@@ -396,7 +536,7 @@ test('only Admin can configure the Shared Drive, rename others’ files, and tra
     [['otherFile', { name: 'Updated walkthrough.mp4' }], ['otherFile', { trashed: true }], ['designs', { trashed: true }]]);
 });
 
-function browser({ search = '', stored = null, fetchJson }) {
+function browser({ search = '', stored = null, fetchJson, dom = false }) {
   const fs = require('node:fs');
   const vm = require('node:vm');
   const storage = new Map(stored ? [['quoteStudioProjectFilesOAuth', JSON.stringify(stored)]] : []);
@@ -404,14 +544,26 @@ function browser({ search = '', stored = null, fetchJson }) {
   const listeners = {};
   const content = { innerHTML: '', disabled: false, isConnected: true, parentElement: { querySelector: () => status },
     addEventListener: (type, listener) => { listeners[type] = listener; } };
+  const host = () => ({ innerHTML: '', clientWidth: 500, clientHeight: 400, scrollTop: 0, listeners: {},
+    classList: { toggle() {} }, querySelector: () => null, querySelectorAll: () => [],
+    addEventListener(type, listener) { this.listeners[type] = listener; } });
+  const items = host(), selection = host(), audit = host(), queue = host();
+  if (dom) {
+    content.querySelector = (selector) => ({ '[data-pf-items]': items, '[data-pf-selection]': selection,
+      '[data-pf-audit]': audit, '[data-pf-queue]': queue })[selector] || null;
+    content.querySelectorAll = () => [];
+  }
   const panel = { dataset: {}, querySelector: (selector) => selector.includes('status') ? status : content };
   const designers = { status: { textContent: '' }, listeners: {} };
   designers.content = { innerHTML: '', disabled: false, isConnected: true,
     addEventListener: (type, listener) => { designers.listeners[type] = listener; } };
   const designersPanel = { dataset: {}, querySelector: (selector) => selector.includes('status') ? designers.status : designers.content };
-  const page = { assigned: '', replaced: '', views: [], requests: [], puts: [], status, listeners, designers };
+  const page = { assigned: '', replaced: '', views: [], requests: [], puts: [], status, listeners, designers, content, items, selection, audit,
+    identity: { user: actor, role: 'admin', workspace: 'real', version: 1 } };
   const context = vm.createContext({
-    URLSearchParams, JSON, Array, Uint8Array, Response, AbortSignal, Error, TypeError, String,
+    URLSearchParams, JSON, Array, Uint8Array, Response, AbortController, AbortSignal, DOMException, Error, TypeError, String,
+    setTimeout, clearTimeout,
+    CSS: { escape: (value) => value },
     FormData: class { constructor(form) { this.form = form; } get(key) { return this.form.values?.[key] ?? null; } },
     crypto: { getRandomValues: (bytes) => bytes.fill(7) },
     queueMicrotask, SETTINGS_PAGES: [['studio', 'Studio'], ['a', 'A'], ['b', 'B']],
@@ -424,9 +576,11 @@ function browser({ search = '', stored = null, fetchJson }) {
       removeItem: (key) => storage.delete(key) }
   });
   context.window = context;
+  context.matchMedia = () => ({ matches: false });
   context.quoteStudioProjectFilesAvailable = () => true;
   vm.runInContext(fs.readFileSync(require.resolve('../web/project-files.js'), 'utf8'), context);
-  context.installQuoteStudioProjectFiles({ isAdmin: () => true, client: {
+  context.installQuoteStudioProjectFiles({ isAdmin: () => page.identity.role === 'admin', userId:() => page.identity.user,
+    workspace:() => page.identity.workspace, role:() => page.identity.role, sessionVersion:() => page.identity.version, client: {
     url: workspace, key: 'public', accessToken: async () => 'signed-in-user',
     fetch: async (url, options) => {
       if (options.method === 'PUT') {
@@ -434,8 +588,9 @@ function browser({ search = '', stored = null, fetchJson }) {
         return Response.json({ id: `uploaded-${options.body.name}` });
       }
       const body = JSON.parse(options.body);
-      page.requests.push({ body, headers: options.headers });
-      return Response.json(fetchJson(body));
+      page.requests.push({ body, headers: options.headers, signal: options.signal });
+      const result = await fetchJson(body, options);
+      return result instanceof Response ? result : Response.json(result);
     }
   } });
   page.context = context;
@@ -495,6 +650,147 @@ test('returning from Google opens Drive settings and exchanges the code once', a
   assert.equal(forged.replaced, '');
   forged.context.showView('dashboard');
   assert.deepEqual(forged.views, ['dashboard']);
+});
+
+const clickAction = (page, action, id = '') => page.listeners.click({ target: {
+  closest: (selector) => selector === '[data-project-files-action]' ? { dataset: { projectFilesAction: action, id } } : null
+} });
+const selectItem = (page, id) => page.listeners.click({ target: {
+  closest: (selector) => selector === '[data-pf-item]' ? { dataset: { pfItem: id } } : null
+} });
+
+test('warm folder cache renders before delta and changing folders aborts stale requests', async () => {
+  let aborted = false;
+  const page = browser({ dom: true, fetchJson: (body, options) => {
+    if (body.action === 'list') return { connected: true, rootId: 'root', cursor: 'one', path: [],
+      items: body.parent ? [{ id: 'file', name: 'Folder file', folder: false }]
+        : [{ id: 'folder', name: 'Cached folder', folder: true }], nextPageToken: null };
+    if (body.action === 'delta' && !body.parent) return new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => { aborted = true; reject(new DOMException('Aborted', 'AbortError')); });
+    });
+    if (body.action === 'delta') return { cursor: 'two', path: [], items: [], removed: [] };
+  } });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  clickAction(page, 'open', 'folder');
+  await page.settle();
+  assert.match(page.items.innerHTML, /Folder file/);
+  clickAction(page, 'open');
+  await page.settle();
+  assert.match(page.items.innerHTML, /Cached folder/);
+  assert.match(page.status.textContent, /cached files/i);
+  clickAction(page, 'open', 'folder');
+  await page.settle();
+  assert.equal(aborted, true);
+  assert.match(page.items.innerHTML, /Folder file/);
+  assert.equal(page.requests.filter(({ body }) => body.action === 'list').length, 2);
+});
+
+test('duplicate navigation shares the same in-flight folder request', async () => {
+  let finish;
+  const page = browser({ dom: true, fetchJson: () => new Promise((resolve) => { finish = resolve; }) });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  clickAction(page, 'open');
+  clickAction(page, 'open');
+  assert.equal(page.requests.length, 1);
+  finish({ connected: true, path: [], items: [] });
+  await page.settle();
+  assert.match(page.items.innerHTML, /This folder is empty/);
+});
+
+test('expired deltas reload and a changed user cannot reuse the previous folder cache', async () => {
+  let lists = 0;
+  const page = browser({ dom: true, fetchJson: (body) => {
+    if (body.action === 'list') return { connected: true, rootId: 'root', cursor: 'one', path: [],
+      items: body.parent ? [] : [{ id: 'folder', name: `Folder ${++lists}`, folder: true }], nextPageToken: null };
+    if (body.action === 'delta') return Response.json({ error: 'expired' }, { status: 410 });
+  } });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  clickAction(page, 'open', 'folder');
+  await page.settle();
+  clickAction(page, 'open');
+  await page.settle();
+  assert.match(page.items.innerHTML, /Folder 2/);
+  page.identity.user = colleague;
+  clickAction(page, 'open');
+  await page.settle();
+  assert.match(page.items.innerHTML, /Folder 3/);
+  assert.equal(page.requests.filter(({ body }) => body.action === 'delta').length, 1);
+});
+
+test('audit drafts survive an uncertain save and conflicts require an explicit choice', async () => {
+  let remote = { status: 'Not reviewed', notes: '', revision: 0 }, saveCalls = 0;
+  const page = browser({ dom: true, fetchJson: (body) => {
+    if (body.action === 'list') return { connected: true, path: [], items: [
+      { id: 'auditFile', name: 'Bank.pdf', folder: false, canAudit: true }
+    ] };
+    if (body.action === 'audit-get') return remote;
+    if (body.action === 'audit-save') {
+      saveCalls++;
+      return Response.json({ error: 'Connection interrupted' }, { status: 503 });
+    }
+  } });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  selectItem(page, 'auditFile');
+  assert.match(page.selection.innerHTML, /Review file/);
+  clickAction(page, 'audit-selected');
+  await page.settle();
+  assert.match(page.audit.innerHTML, /Synced/);
+  const form = { dataset: { fileForm: 'audit' }, querySelector: (selector) =>
+    ({ '[name="status"]': { value: 'Reviewed' }, '[name="notes"]': { value: 'Check total' } })[selector] };
+  page.listeners.submit({ preventDefault() {}, target: form });
+  await page.settle();
+  assert.match(page.audit.innerHTML, /Needs review/);
+  assert.equal(saveCalls, 1);
+  assert.equal([...page.storage.keys()].filter((key) => key.startsWith('quoteStudioAuditDraft:')).length, 1);
+  remote = { status: 'Needs attention', notes: 'Different update', revision: 1 };
+  clickAction(page, 'audit-close');
+  clickAction(page, 'audit-selected');
+  await page.settle();
+  assert.match(page.audit.innerHTML, /Different update/);
+  assert.match(page.audit.innerHTML, /Overwrite with my draft/);
+  assert.equal(saveCalls, 1);
+  clickAction(page, 'audit-use-saved');
+  assert.match(page.audit.innerHTML, /Synced/);
+  assert.equal(page.storage.size, 0);
+});
+
+test('a concurrent audit save retains the local draft after a revision conflict', async () => {
+  const page = browser({ dom: true, fetchJson: (body) => {
+    if (body.action === 'list') return { connected: true, path: [], items: [
+      { id: 'auditFile', name: 'Bank.pdf', folder: false, canAudit: true }
+    ] };
+    if (body.action === 'audit-get') return { status: 'Not reviewed', notes: '', revision: 0 };
+    if (body.action === 'audit-save') return Response.json({ error: 'Changed elsewhere' }, { status: 409 });
+  } });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  selectItem(page, 'auditFile');
+  clickAction(page, 'audit-selected');
+  await page.settle();
+  page.listeners.submit({ preventDefault() {}, target: { dataset: { fileForm: 'audit' }, querySelector: (selector) =>
+    ({ '[name="status"]': { value: 'Reviewed' }, '[name="notes"]': { value: 'My notes' } })[selector] } });
+  await page.settle();
+  assert.match(page.audit.innerHTML, /Needs review/);
+  assert.equal([...page.storage.keys()].filter((key) => key.startsWith('quoteStudioAuditDraft:')).length, 1);
+});
+
+test('long lists render a bounded window and keyboard navigation reaches the end', async () => {
+  const files = Array.from({ length: 300 }, (_, index) => ({
+    id: `file${index}`, name: `File ${String(index).padStart(3, '0')}.pdf`, folder: false
+  }));
+  const page = browser({ dom: true, fetchJson: () => ({ connected: true, path: [], items: files }) });
+  page.context.renderQuoteStudioProjectFiles();
+  await page.settle();
+  assert.ok((page.items.innerHTML.match(/data-pf-item=/g) || []).length < 100);
+  assert.match(page.items.innerHTML, /File 000/);
+  page.listeners.keydown({ target: { matches: () => false, closest: (selector) => selector === '[data-pf-items]' },
+    key: 'End', preventDefault() {} });
+  assert.match(page.items.innerHTML, /File 299/);
+  assert.ok((page.items.innerHTML.match(/data-pf-item=/g) || []).length < 100);
 });
 
 test('dropping files and nested folders uploads them in one go, keeping the folder tree', async () => {

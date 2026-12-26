@@ -195,6 +195,45 @@ alter table public.quote_studio_project_files_config enable row level security;
 revoke all on public.quote_studio_project_files_config from public, anon, authenticated;
 grant select, insert, update on public.quote_studio_project_files_config to service_role;
 
+create table if not exists public.quote_studio_project_files_audits (
+  root_id text not null check (root_id ~ '^[A-Za-z0-9_-]{1,200}$'),
+  file_id text not null check (file_id ~ '^[A-Za-z0-9_-]{1,200}$'),
+  status text not null check (status in ('Not reviewed', 'Reviewed', 'Needs attention')),
+  notes text not null check (length(notes) <= 3000),
+  revision bigint not null check (revision > 0),
+  updated_by uuid not null,
+  updated_at timestamptz not null default now(),
+  primary key (root_id, file_id)
+);
+alter table public.quote_studio_project_files_audits enable row level security;
+revoke all on public.quote_studio_project_files_audits from public, anon, authenticated;
+grant select, insert, update on public.quote_studio_project_files_audits to service_role;
+
+create or replace function public.quote_studio_project_files_audit_save(
+  p_root text, p_file text, p_status text, p_notes text, p_revision bigint, p_actor uuid
+) returns setof public.quote_studio_project_files_audits
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_root is null or p_root !~ '^[A-Za-z0-9_-]{1,200}$' or p_file is null or p_file !~ '^[A-Za-z0-9_-]{1,200}$'
+    or p_status is null or p_status not in ('Not reviewed', 'Reviewed', 'Needs attention')
+    or p_notes is null or length(p_notes) > 3000 or p_revision is null or p_revision < 0 or p_actor is null then
+    raise exception 'Invalid audit record' using errcode = '22023';
+  end if;
+  if p_revision = 0 then
+    return query insert into public.quote_studio_project_files_audits
+      (root_id,file_id,status,notes,revision,updated_by)
+      values (p_root,p_file,p_status,p_notes,1,p_actor)
+      on conflict (root_id,file_id) do nothing returning *;
+  else
+    return query update public.quote_studio_project_files_audits a
+      set status = p_status, notes = p_notes, revision = a.revision + 1, updated_by = p_actor, updated_at = now()
+      where a.root_id = p_root and a.file_id = p_file and a.revision = p_revision returning a.*;
+  end if;
+end;
+$$;
+revoke all on function public.quote_studio_project_files_audit_save(text,text,text,text,bigint,uuid) from public, anon, authenticated;
+grant execute on function public.quote_studio_project_files_audit_save(text,text,text,text,bigint,uuid) to service_role;
+
 -- WhatsApp Business (Cloud API) for the real workspace. Only the whatsapp and whatsapp-webhook
 -- Edge Functions read/write these tables; role access is checked there with quote_studio_role_modules().
 create table if not exists public.quote_studio_whatsapp_config (

@@ -39,6 +39,22 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('project file audits are private and use revision-checked shared saves', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  await asUser(db, admin);
+  await assert.rejects(db.query('select * from public.quote_studio_project_files_audits'), /permission denied/);
+  await assert.rejects(db.query("select * from public.quote_studio_project_files_audit_save('root','file','Reviewed','',0,$1)", [admin]), /permission denied/);
+  await db.exec('reset role; set role service_role');
+  const save = async (status, notes, revision) => (await db.query(
+    'select status,notes,revision from public.quote_studio_project_files_audit_save($1,$2,$3,$4,$5,$6)',
+    ['root','file',status,notes,revision,admin])).rows;
+  assert.deepEqual(await save('Reviewed', 'Checked', 0), [{status:'Reviewed',notes:'Checked',revision:1}]);
+  assert.deepEqual(await save('Needs attention', 'Stale', 0), []);
+  assert.deepEqual(await save('Needs attention', 'Updated', 1), [{status:'Needs attention',notes:'Updated',revision:2}]);
+  await assert.rejects(save('Unknown', '', 2), /Invalid audit record/);
+});
+
 test('project portal assignments and customer tokens are isolated, revocable and removed with projects', async (t) => {
   const db = await database();
   t.after(() => db.close());

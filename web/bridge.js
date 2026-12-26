@@ -511,5 +511,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     sessionVersion:() => accessEpoch});
   window.installQuoteStudioWhatsApp({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
     sessionVersion:() => accessEpoch,isAdmin:() => driveHistoryReady && webWorkspace === 'real' && webRole === 'admin'});
-  window.installQuoteStudioProjectFiles({client, isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
+  window.installQuoteStudioProjectFiles({client, userId:() => verifiedUserId, workspace:() => webWorkspace,
+    role:() => webRole, sessionVersion:() => accessEpoch,
+    isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
 };

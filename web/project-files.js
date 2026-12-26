@@ -1,9 +1,42 @@
 'use strict';
 
-window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
+window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, role, sessionVersion }) => {
   const section = 'project-files-drive';
   SETTINGS_PAGES.splice(-2, 0, [section, 'Google Drive (Project Files)']);
   window.quoteStudioCanConfigureProjectFiles = isAdmin;
+  const folderCache = new Map();
+  const previewCache = new Map();
+  let previewController = null;
+  let previewObserver = null;
+  const stopPreviews = () => {
+    previewController?.abort();
+    previewObserver?.disconnect();
+    previewController = null;
+    previewObserver = null;
+  };
+  let cacheIdentity = '';
+  const identity = () => `${workspace()}:${userId()}:${role()}:${sessionVersion()}`;
+  const checkCacheIdentity = () => {
+    const current = identity();
+    if (cacheIdentity !== current) {
+      folderCache.clear();
+      stopPreviews();
+      for (const url of previewCache.values()) URL.revokeObjectURL(url);
+      previewCache.clear();
+      cacheIdentity = current;
+    }
+    return current;
+  };
+  let folderRequest = null;
+  const previousProjectFilesView = showView;
+  showView = (view, options) => {
+    if (view !== 'project-files' && folderRequest) {
+      folderRequest.abort();
+      folderRequest = null;
+    }
+    if (view !== 'project-files') stopPreviews();
+    return previousProjectFilesView(view, options);
+  };
 
   function folderIdFrom(value) {
     const text = String(value || '').trim();
@@ -13,31 +46,44 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     return /^[A-Za-z0-9_-]{1,200}$/.test(id) ? id : '';
   }
 
-  async function request(action, data = {}) {
+  async function request(action, data = {}, { signal } = {}) {
     const token = await client.accessToken();
-    let response;
+    if (signal?.aborted) throw signal.reason || new DOMException('Request canceled', 'AbortError');
+    const controller = new AbortController();
+    const abort = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    const timeout = action === 'download' ? null : setTimeout(() => {
+      controller.abort(new DOMException('Project Files request timed out.', 'TimeoutError'));
+    }, 60000);
     try {
-      response = await client.fetch(`${client.url}/functions/v1/project-files`, {
+      const response = await client.fetch(`${client.url}/functions/v1/project-files`, {
         method: 'POST',
         headers: { apikey: client.key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
           ...(action === 'connect-personal' ? { 'X-Requested-With': 'XmlHttpRequest' } : {}) },
         body: JSON.stringify({ action, ...data }),
-        cache: 'no-store',
-        ...(action !== 'download' ? { signal: AbortSignal.timeout(60000) } : {})
+        cache: 'no-store', signal: controller.signal
       });
+      if (!response.ok) {
+        const detail = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : {};
+        if (response.status === 404 && !detail.error) throw new Error('Project Files is not deployed. Ask your Admin to deploy the Edge Function.');
+        const error = new Error(detail.error || `Project Files request failed (${response.status}).`);
+        error.status = response.status;
+        throw error;
+      }
+      if (['connect', 'connect-personal', 'folder', 'unit', 'upload', 'rename', 'trash', 'complete', 'reopen', 'add-person', 'layout'].includes(action)) {
+        folderCache.clear();
+      }
+      return await (action === 'download' || action === 'thumbnail' ? response.blob() : response.json());
     } catch (error) {
       // An undeployed function or a wrong APP_ORIGIN fails the CORS preflight, which browsers report only as a network error.
       if (error instanceof TypeError) {
         throw new Error('Cannot reach the Project Files server. Deploy the project-files Edge Function and set APP_ORIGIN to this site’s address (see README > Project Files).');
       }
       throw error;
+    } finally {
+      if (timeout !== null) clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
     }
-    if (!response.ok) {
-      const detail = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : {};
-      if (response.status === 404 && !detail.error) throw new Error('Project Files is not deployed. Ask your Admin to deploy the Edge Function.');
-      throw new Error(detail.error || `Project Files request failed (${response.status}).`);
-    }
-    return action === 'download' ? response.blob() : response.json();
   }
 
   const button = (label, action, id = '', extra = '') => `<button class="button button-secondary button-small" type="button"
@@ -363,7 +409,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       return `<span class="pf-icon pf-icon-folder">${svg('<path class="pf-folder-back" d="M4 10a4 4 0 0 1 4-4h11l5 5h16a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path class="pf-folder-front" d="M4 18a3 3 0 0 1 3-3h34a3 3 0 0 1 3 3v18a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/>', '0 0 48 44')}</span>`;
     }
     return `<span class="pf-icon pf-icon-file pf-kind-${kind}">${svg('<path class="pf-sheet" d="M9 3h19l10 10v30a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path class="pf-fold" d="M28 3v8a2 2 0 0 0 2 2h8"/>', '0 0 44 48')}${ext
-      ? `<span class="pf-ext">${escapeHtml(ext.slice(0, 4).toUpperCase())}</span>` : ''}</span>`;
+      ? `<span class="pf-ext">${escapeHtml(ext.slice(0, 4).toUpperCase())}</span>` : ''}${item.hasThumbnail
+      ? `<img class="pf-thumbnail" data-pf-preview="${escapeHtml(item.id)}" alt="" hidden>` : ''}</span>`;
   }
 
   // Uploads outlive a single page render so leaving and returning to Project Files keeps the queue.
@@ -529,7 +576,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
     mount('[data-project-files-browser]', (content, run, status) => {
       let parent = null, listing = null, items = [];
       const selected = new Set();
-      let anchor = null, renaming = null, creating = false, unitForm = null, filter = '', dragDepth = 0, dropFolder = null;
+      let anchor = null, renaming = null, creating = false, unitForm = null, filter = '', dragDepth = 0, dropFolder = null, audit = null;
+      let virtualKey = '', resizeObserver = null, loading = null;
       const sort = { key: 'name', dir: 1 };
       let view = 'grid';
       try { view = localStorage.getItem(viewKey) === 'list' ? 'list' : 'grid'; } catch { view = 'grid'; }
@@ -557,6 +605,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
       };
 
       function render() {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
         if (!listing.connected) {
           content.innerHTML = `<p>Project Files is not connected. ${isAdmin()
             ? 'Connect Google Drive under Settings > Google Drive (Project Files).'
@@ -601,11 +651,26 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
               <span data-pf-drop-label>into ${escapeHtml(hereName())}</span></div></div>
           </div>
           ${listing.nextPageToken ? `<div class="pf-more">${button('Load more', 'more')}</div>` : ''}
+          <div class="pf-audit" data-pf-audit></div>
           <div class="pf-queue" data-pf-queue></div>
           <input type="file" multiple hidden data-pf-input="files">
           <input type="file" multiple hidden webkitdirectory data-pf-input="folder">
         </div>`;
+        const itemsHost = content.querySelector?.('[data-pf-items]');
+        itemsHost?.addEventListener('scroll', (event) => {
+          const next = virtualRange(event.currentTarget, visible().length);
+          if (next && next.key !== virtualKey) renderItems();
+        }, { passive: true });
+        if (itemsHost && typeof ResizeObserver === 'function') {
+          resizeObserver = new ResizeObserver(() => {
+            if (!content.isConnected) { resizeObserver?.disconnect(); return; }
+            const next = virtualRange(itemsHost, visible().length);
+            if ((next?.key || '') !== virtualKey) renderItems();
+          });
+          resizeObserver.observe(itemsHost);
+        }
         renderItems();
+        renderAudit();
         renderQueue();
       }
 
@@ -640,22 +705,42 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           <span class="pf-modified">${formatDate(item.modified)}</span>
         </div>`;
       }
+      function virtualRange(host, count) {
+        if (count <= 150 || creating || unitForm || renaming || !host.clientWidth) return null;
+        const mobile = window.matchMedia('(max-width: 720px)').matches;
+        const columns = view === 'grid' ? Math.max(1, Math.floor((host.clientWidth - 24 + 8) / (mobile ? 108 : 132))) : 1;
+        const pitch = view === 'grid' ? 168 : mobile ? 86 : 48;
+        const first = Math.max(0, Math.floor(host.scrollTop / pitch) - 2);
+        const last = Math.min(Math.ceil(count / columns), Math.ceil((host.scrollTop + host.clientHeight) / pitch) + 2);
+        return { columns, pitch, first, last, key: `${view}:${columns}:${first}:${last}:${count}` };
+      }
       function renderItems() {
         const host = content.querySelector?.('[data-pf-items]');
         if (!host) return;
+        stopPreviews();
         for (const id of selected) if (!find(id)) selected.delete(id);
         const list = visible();
+        const range = virtualRange(host, list.length);
+        virtualKey = range?.key || '';
+        host.classList.toggle('is-virtual', Boolean(range));
+        const shown = range ? list.slice(range.first * range.columns, range.last * range.columns) : list;
+        const spacer = (height) => height > 0 ? `<div class="pf-virtual-space" role="presentation" style="height:${height}px"></div>` : '';
+        const top = range ? Math.max(0, range.first * range.pitch - (view === 'grid' ? 8 : 0)) : 0;
+        const bottomRows = range ? Math.ceil(list.length / range.columns) - range.last : 0;
+        const bottom = range ? Math.max(0, bottomRows * range.pitch - (view === 'grid' ? 8 : 0)) : 0;
+        const scrollTop = host.scrollTop;
         const header = (key, label) => `<button type="button" class="pf-sort" data-project-files-action="sort" data-id="${key}"
           aria-sort="${sort.key === key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${label}${sort.key === key ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button>`;
         host.innerHTML = `${view === 'list' ? `<div class="pf-head" role="presentation">${header('name', 'Name')}${header('type', 'Type')}${header('size', 'Size')}${header('modified', 'Modified')}</div>` : ''}
           ${unitForm ? unitFormMarkup() : ''}
           ${creating ? `<div class="pf-item is-folder is-selected" role="option" aria-selected="true">
             ${iconMarkup({ folder: true })}${nameForm('folder', 'New folder')}</div>` : ''}
-          ${list.map(itemMarkup).join('')}
+          ${spacer(top)}${shown.map(itemMarkup).join('')}${spacer(bottom)}
           ${!list.length && !creating && !unitForm ? `<div class="pf-empty">${svg(glyphs.upload)}
             <strong>${filter ? 'No items match your search' : 'This folder is empty'}</strong>
             <span>${listing.canCreateUnit ? `Use ${unitLabel()} to add a folder named by date and client.`
               : listing.canUpload === false ? 'Nothing has been added here yet.' : 'Drag files or whole folders here, or use Upload files.'}</span></div>` : ''}`;
+        if (range) host.scrollTop = scrollTop;
         const unitInput = host.querySelector('[data-pf-unit-input][name="client"]');
         if (unitInput) unitInput.focus();
         const input = host.querySelector('[data-pf-name-input]');
@@ -665,6 +750,59 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           input.setSelectionRange(0, renaming && dot > 0 && !find(renaming)?.folder ? dot : input.value.length);
         }
         renderSelection();
+        loadVisiblePreviews(host);
+      }
+      function loadVisiblePreviews(host) {
+        const images = Array.from(host.querySelectorAll('[data-pf-preview]'));
+        if (!images.length) return;
+        const owner = identity();
+        const controller = new AbortController();
+        previewController = controller;
+        const queue = [], pending = new Map();
+        let active = 0;
+        const start = () => {
+          while (active < 3 && queue.length && !controller.signal.aborted) {
+            const image = queue.shift();
+            const item = find(image.dataset.pfPreview);
+            if (!item) continue;
+            const key = JSON.stringify([owner, item.id, item.modified, item.mimeType, item.checksum, item.thumbnailVersion]);
+            const show = (url) => {
+              if (!controller.signal.aborted && image.isConnected && owner === identity()) { image.src = url; image.hidden = false; }
+            };
+            if (previewCache.has(key)) { show(previewCache.get(key)); continue; }
+            active++;
+            let job = pending.get(key);
+            if (!job) {
+              job = request('thumbnail', { id: item.id }, { signal: controller.signal }).then((blob) => {
+                if (controller.signal.aborted || owner !== identity()) return null;
+                const url = URL.createObjectURL(blob);
+                previewCache.set(key, url);
+                while (previewCache.size > 100) {
+                  const oldest = previewCache.keys().next().value;
+                  URL.revokeObjectURL(previewCache.get(oldest));
+                  previewCache.delete(oldest);
+                }
+                return url;
+              });
+              pending.set(key, job);
+            }
+            job.then((url) => { if (url) show(url); }).catch((error) => {
+              if (!controller.signal.aborted && image.isConnected) image.parentElement.title = `Preview unavailable: ${error.message}`;
+            }).finally(() => { pending.delete(key); active--; start(); });
+          }
+        };
+        if (typeof IntersectionObserver === 'function') {
+          previewObserver = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) { previewObserver?.unobserve(entry.target); queue.push(entry.target); }
+            });
+            start();
+          }, { root: host, rootMargin: '100px' });
+          images.forEach((image) => previewObserver.observe(image));
+        } else {
+          queue.push(...images.slice(0, 12));
+          start();
+        }
       }
       function renderSelection() {
         const host = content.querySelector?.('[data-pf-selection]');
@@ -674,6 +812,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         host.innerHTML = chosen.length ? `<span class="pf-count"><strong>${chosen.length}</strong> selected</span>
           ${chosen.length === 1 && chosen[0].folder ? button('Open', 'open-selected') : ''}
           ${files ? button(files > 1 ? `Download ${files} files` : 'Download', 'download-selected') : ''}
+          ${chosen.length === 1 && chosen[0].canAudit ? button('Review file', 'audit-selected') : ''}
           ${chosen.length === 1 && chosen[0].canRename ? button(chosen[0].unit ? 'Change date or client' : 'Rename', 'rename-selected') : ''}
           ${chosen.length === 1 && chosen[0].unit && listing.canCreateUnit ? button('Duplicate structure', 'duplicate-selected') : ''}
           ${chosen.length === 1 && chosen[0].canComplete ? button('Mark completed', 'complete-selected') : ''}
@@ -692,6 +831,117 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           tile.setAttribute('aria-selected', String(on));
         });
         renderSelection();
+      }
+      const auditKey = (item) => `quoteStudioAuditDraft:${encodeURIComponent(client.url)}:${encodeURIComponent(workspace())}:${
+        encodeURIComponent(userId())}:${encodeURIComponent(role())}:${encodeURIComponent(listing?.rootId || '')}:${item.id}`;
+      const validAudit = (record) => record && ['Not reviewed', 'Reviewed', 'Needs attention'].includes(record.status)
+        && typeof record.notes === 'string' && record.notes.length <= 3000 && Number.isSafeInteger(record.revision) && record.revision >= 0;
+      function renderAudit() {
+        const host = content.querySelector?.('[data-pf-audit]');
+        if (!host) return;
+        if (!audit) { host.innerHTML = ''; return; }
+        const state = audit;
+        host.innerHTML = `<form class="pf-audit-form" data-file-form="audit">
+          <div class="pf-audit-heading"><strong>Review: ${escapeHtml(state.item.name)}</strong>
+            <span class="pf-audit-badge is-${state.sync === 'Synced' ? 'synced' : state.sync === 'Syncing' ? 'syncing' : 'review'}">${state.sync}</span>
+            ${button('Close', 'audit-close')}</div>
+          ${state.message ? `<p role="status">${escapeHtml(state.message)}</p>` : ''}
+          ${!state.record && !state.busy ? button('Retry', 'audit-retry') : ''}
+          ${state.record ? `<label class="field-group"><span class="field-label">Status</span>
+            <select class="form-control" name="status" ${state.busy ? 'disabled' : ''}>
+              ${['Not reviewed', 'Reviewed', 'Needs attention'].map((value) => `<option ${state.record.status === value ? 'selected' : ''}>${value}</option>`).join('')}
+            </select></label>
+            <label class="field-group"><span class="field-label">Notes</span>
+              <textarea class="form-control" name="notes" maxlength="3000" rows="3" ${state.busy ? 'disabled' : ''}>${escapeHtml(state.record.notes)}</textarea></label>
+            ${!state.conflict ? `<button class="button button-primary button-small" type="submit" ${state.busy ? 'disabled' : ''}>Save review</button>` : ''}
+          ` : ''}
+          ${state.conflict ? `<div class="pf-audit-conflict"><strong>Latest saved review: ${escapeHtml(state.conflict.status)}</strong>
+            <p>${escapeHtml(state.conflict.notes || '(No notes)')}</p>
+            ${button('Use saved review', 'audit-use-saved')}${button('Overwrite with my draft', 'audit-overwrite')}</div>` : ''}
+        </form>`;
+      }
+      function currentAudit(state) {
+        return audit === state && content.isConnected && state.owner === identity() && window.quoteStudioProjectFilesAvailable();
+      }
+      function saveAuditDraft(state) {
+        sessionStorage.setItem(state.key, JSON.stringify(state.record));
+      }
+      function removeAuditDraft(state) {
+        sessionStorage.removeItem(state.key);
+      }
+      async function reconcileAudit(state, save) {
+        state.busy = true;
+        state.sync = 'Syncing';
+        state.message = save ? 'Saving review…' : 'Checking saved review…';
+        renderAudit();
+        try {
+          let remote = await request('audit-get', { id: state.item.id, rootId: state.rootId });
+          if (!validAudit(remote)) throw new Error('The saved review was invalid. Try again.');
+          if (!currentAudit(state)) return;
+          if (state.record) {
+            if (remote.revision > state.record.revision && remote.status === state.record.status && remote.notes === state.record.notes) {
+              removeAuditDraft(state);
+            } else if (remote.revision !== state.record.revision) {
+              state.conflict = remote;
+              state.sync = 'Needs review';
+              state.message = 'This review changed elsewhere. Compare both versions before choosing.';
+              return;
+            } else if (save) {
+              remote = await request('audit-save', { id: state.item.id, rootId: state.rootId, ...state.record });
+              if (!validAudit(remote) || remote.revision !== state.record.revision + 1
+                || remote.status !== state.record.status || remote.notes !== state.record.notes) {
+                throw new Error('The server did not confirm the review. Check it before retrying.');
+              }
+              if (!currentAudit(state)) return;
+              removeAuditDraft(state);
+            } else {
+              state.sync = 'Needs review';
+              state.message = 'An unsaved draft was recovered. Save it when ready.';
+              return;
+            }
+          }
+          state.record = remote;
+          state.conflict = null;
+          state.sync = 'Synced';
+          state.message = '';
+        } catch (error) {
+          if (!currentAudit(state)) return;
+          if ([401, 403, 404].includes(error.status)) {
+            try { removeAuditDraft(state); } catch { /* The server has already denied access. */ }
+            audit = null;
+            status.textContent = error.message;
+            return;
+          }
+          state.sync = 'Needs review';
+          state.message = error.status === 409
+            ? 'The review changed while saving. Check the latest version before retrying.'
+            : `${error instanceof Error ? error.message : 'Review could not be loaded.'}${state.record ? ' Your draft remains in this browser tab.' : ''}`;
+        } finally {
+          if (currentAudit(state)) { state.busy = false; renderAudit(); }
+          else if (!audit && content.isConnected) renderAudit();
+        }
+      }
+      function openAudit(item) {
+        if (!item?.canAudit) return;
+        const state = { item, rootId: listing?.rootId, key: auditKey(item), owner: identity(),
+          record: null, conflict: null, sync: 'Syncing', message: '', busy: true };
+        try {
+          const value = sessionStorage.getItem(state.key);
+          if (value) {
+            const draft = JSON.parse(value);
+            if (!validAudit(draft)) throw new Error('The saved draft is invalid.');
+            state.record = draft;
+          }
+        } catch (error) {
+          state.sync = 'Needs review';
+          state.message = `Cannot read the local review draft: ${error.message}`;
+          state.busy = false;
+          audit = state;
+          renderAudit();
+          return;
+        }
+        audit = state;
+        void reconcileAudit(state, Boolean(state.record));
       }
       function renderQueue() {
         const host = content.querySelector?.('[data-pf-queue]');
@@ -723,22 +973,82 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
             </li>`).join('')}</ul>`;
       }
 
-      async function load(nextParent = parent, append = false) {
-        const next = await request('list', { parent: nextParent, ...(append ? { pageToken: listing.nextPageToken } : {}) });
-        if (nextParent !== parent) {
-          selected.clear();
-          anchor = null;
-          filter = '';
-        }
-        parent = nextParent;
-        items = append ? [...items, ...next.items] : (next.items || []);
-        listing = next;
-        renaming = null;
-        creating = false;
-        unitForm = null;
-        render();
+      function load(nextParent = parent, append = false, useCache = false) {
+        const key = JSON.stringify([identity(), nextParent, append, useCache, append ? listing?.nextPageToken : null]);
+        if (loading?.key === key && folderRequest && !folderRequest.signal.aborted) return loading.promise;
+        const promise = loadFolder(nextParent, append, useCache);
+        loading = { key, promise };
+        promise.then(() => { if (loading?.promise === promise) loading = null; },
+          () => { if (loading?.promise === promise) loading = null; });
+        return promise;
       }
-      const navigate = (id) => run('Loading folder…', () => load(id || null));
+      async function loadFolder(nextParent, append, useCache) {
+        const owner = checkCacheIdentity();
+        stopPreviews();
+        const key = nextParent || '';
+        const cached = !append && useCache ? folderCache.get(key) : null;
+        if (folderRequest) folderRequest.abort();
+        const controller = new AbortController();
+        folderRequest = controller;
+        const apply = (next, nextItems) => {
+          if (nextParent !== parent) {
+            selected.clear();
+            anchor = null;
+            filter = '';
+            audit = null;
+          }
+          parent = nextParent;
+          items = nextItems;
+          listing = next;
+          if (audit && (audit.rootId !== next.rootId || !items.some((item) => item.id === audit.item.id && item.canAudit))) audit = null;
+          renaming = null;
+          creating = false;
+          unitForm = null;
+          render();
+        };
+        if (cached) apply(cached.listing, [...cached.items]);
+        status.textContent = cached ? 'Showing cached files; checking Drive…' : 'Loading folder…';
+        try {
+          let next;
+          const canDelta = cached?.listing.cursor && cached.listing.rootId && !cached.listing.nextPageToken;
+          if (canDelta) {
+            try {
+              const delta = await request('delta', {
+                parent: nextParent, rootId: cached.listing.rootId, cursor: cached.listing.cursor
+              }, { signal: controller.signal });
+              const indexed = new Map(cached.items.map((item) => [item.id, item]));
+              delta.removed.forEach((id) => indexed.delete(id));
+              delta.items.forEach((item) => indexed.set(item.id, item));
+              next = { ...cached.listing, ...delta, items: [...indexed.values()] };
+            } catch (error) {
+              if (error.status !== 410) throw error;
+            }
+          }
+          if (!next) next = await request('list', {
+            parent: nextParent, ...(append ? { pageToken: listing.nextPageToken } : { includeCursor: true })
+          }, { signal: controller.signal });
+          if (controller.signal.aborted || owner !== identity() || !window.quoteStudioProjectFilesAvailable() || !content.isConnected) return;
+          const combined = append ? [...new Map([...items, ...(next.items || [])].map((item) => [item.id, item])).values()] : (next.items || []);
+          if (append && listing.cursor) next.cursor = listing.cursor;
+          apply(next, combined);
+          folderCache.set(key, { listing: next, items: [...combined] });
+          status.textContent = '';
+        } catch (error) {
+          if (controller.signal.aborted || owner !== identity() || !content.isConnected) return;
+          if ([401, 403, 404, 409].includes(error.status)) {
+            folderCache.clear();
+            content.innerHTML = button('Retry', 'refresh');
+            listing = null;
+            items = [];
+            audit = null;
+          }
+          status.textContent = `${error instanceof Error ? error.message : 'Project Files request failed.'}${cached && listing ? ' Cached files may be out of date.' : ''}`;
+          throw error;
+        } finally {
+          if (folderRequest === controller) folderRequest = null;
+        }
+      }
+      const navigate = (id) => { void load(id || null, false, true).catch(() => {}); };
       function openItem(item) {
         if (!item) return;
         if (item.folder) navigate(item.id);
@@ -748,9 +1058,20 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         const files = list.filter((item) => !item.folder);
         if (!files.length) return;
         run(files.length === 1 ? `Downloading ${files[0].name}…` : `Downloading ${files.length} files…`, async () => {
+          const concurrency = files.every((item) => Number.isSafeInteger(item.size) && item.size <= 10 * 1024 * 1024) ? 3 : 1;
+          const pending = new Map();
+          const begin = (index) => {
+            if (index >= files.length) return;
+            pending.set(index, request('download', { id: files[index].id })
+              .then((blob) => ({ blob }), (error) => ({ error })));
+          };
+          for (let index = 0; index < Math.min(concurrency, files.length); index++) begin(index);
           for (const [index, item] of files.entries()) {
             if (files.length > 1) status.textContent = `Downloading ${item.name} (${index + 1} of ${files.length})…`;
-            const blob = await request('download', { id: item.id });
+            const result = await pending.get(index);
+            pending.delete(index);
+            if (result.error) throw result.error;
+            const { blob } = result;
             if (!content.isConnected || !window.quoteStudioProjectFilesAvailable()) return '';
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -758,6 +1079,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
             link.download = item.name;
             link.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
+            begin(index + concurrency);
             if (index < files.length - 1) await new Promise((resolve) => setTimeout(resolve, 400));
           }
           return files.length === 1 ? 'Download ready.' : `${files.length} downloads ready.`;
@@ -778,7 +1100,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
             }
           } finally {
             selected.clear();
-            await load().catch(() => {});
+            await load();
           }
           return moved === 1 ? 'Item moved to the Google Drive trash.' : `${moved} items moved to the Google Drive trash.`;
         });
@@ -834,7 +1156,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           status.textContent = message;
           renderQueue();
           if (listing?.connected && (target === parent || !target || listing.path.some((part) => part.id === target) || items.some((item) => item.id === target))) {
-            load().catch(() => {});
+            const previousParent = parent;
+            load().then(() => { if (content.isConnected && parent === previousParent) status.textContent = message; }).catch(() => {});
           }
         }
       };
@@ -898,8 +1221,17 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         enqueue(parent, Promise.resolve(batch));
       });
       content.addEventListener('input', (event) => {
+        if (audit && event.target.closest?.('[data-file-form="audit"]') && ['status', 'notes'].includes(event.target.name)) {
+          audit.record[event.target.name] = event.target.value;
+          audit.sync = 'Needs review';
+          const badge = content.querySelector?.('.pf-audit-badge');
+          if (badge) { badge.textContent = 'Needs review'; badge.className = 'pf-audit-badge is-review'; }
+          return;
+        }
         if (!event.target.matches?.('[data-pf-search]')) return;
         filter = event.target.value;
+        const host = content.querySelector?.('[data-pf-items]');
+        if (host) host.scrollTop = 0;
         renderItems();
       });
       content.addEventListener('click', (event) => {
@@ -909,7 +1241,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           const chosen = items.filter((item) => selected.has(item.id));
           if (action === 'open') navigate(id);
           else if (action === 'up') navigate(listing.path.at(-2)?.id);
-          else if (action === 'refresh' || action === 'more') run('Loading folder…', () => load(parent, action === 'more'));
+          else if (action === 'refresh' || action === 'more') void load(parent, action === 'more').catch(() => {});
           else if (action === 'open-setup' && isAdmin()) {
             settingsPage = section;
             showView('settings');
@@ -937,6 +1269,27 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
             renderItems();
           } else if (action === 'open-selected') openItem(chosen[0]);
           else if (action === 'download-selected') download(chosen);
+          else if (action === 'audit-selected') openAudit(chosen[0]);
+          else if (action === 'audit-retry') openAudit(audit?.item);
+          else if (action === 'audit-close') { audit = null; renderAudit(); }
+          else if (action === 'audit-use-saved' && audit?.conflict) {
+            try {
+              removeAuditDraft(audit);
+              audit.record = audit.conflict;
+              audit.conflict = null;
+              audit.sync = 'Synced';
+              audit.message = '';
+            } catch (error) {
+              audit.message = `Cannot remove the local draft: ${error.message}`;
+            }
+            renderAudit();
+          } else if (action === 'audit-overwrite' && audit?.conflict
+            && window.confirm('Overwrite the latest saved review with your draft?')) {
+            audit.record.revision = audit.conflict.revision;
+            audit.conflict = null;
+            try { saveAuditDraft(audit); void reconcileAudit(audit, true); }
+            catch (error) { audit.sync = 'Needs review'; audit.message = `Cannot save the local draft: ${error.message}`; renderAudit(); }
+          }
           else if (action === 'rename-selected') startRename(chosen[0]);
           else if (action === 'complete-selected' || action === 'reopen-selected') move(chosen[0], action === 'complete-selected');
           else if (action === 'trash-selected') trash(chosen);
@@ -1011,6 +1364,11 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
           const index = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1
             : current < 0 ? 0 : Math.min(list.length - 1, Math.max(0, current + step));
           const id = list[index].id;
+          const range = virtualRange(host, list.length);
+          if (range && (index < range.first * range.columns || index >= range.last * range.columns)) {
+            host.scrollTop = Math.floor(index / range.columns) * range.pitch;
+            renderItems();
+          }
           if (event.shiftKey) select(id, { shiftKey: true });
           else select(id, {});
           anchor = event.shiftKey ? anchor : id;
@@ -1028,6 +1386,14 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         event.preventDefault();
         const form = event.target;
         const action = form.dataset.fileForm;
+        if (action === 'audit') {
+          if (!audit?.record || audit.busy || audit.conflict) return;
+          audit.record.status = String(form.querySelector('[name="status"]').value);
+          audit.record.notes = String(form.querySelector('[name="notes"]').value);
+          try { saveAuditDraft(audit); void reconcileAudit(audit, true); }
+          catch (error) { audit.sync = 'Needs review'; audit.message = `Cannot save the local draft: ${error.message}`; renderAudit(); }
+          return;
+        }
         if (action === 'unit') {
           if (!unitForm) return;
           const editing = unitForm;
@@ -1072,7 +1438,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin }) => {
         });
       });
       content.innerHTML = button('Retry', 'refresh');
-      run('Loading project files…', () => load());
+      navigate(null);
     });
     return `<div class="page-heading"><div><p class="eyebrow">Design & audit workspace</p><h1>Project Files</h1>
       <p>Organize project plans, 3D assets, videos, audit documents, and other files in Google Drive folders.</p></div></div>

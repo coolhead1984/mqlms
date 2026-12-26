@@ -3,11 +3,11 @@ const driveFileScope = 'https://www.googleapis.com/auth/drive.file';
 const folderMime = 'application/vnd.google-apps.folder';
 const configPath = '/rest/v1/quote_studio_project_files_config';
 const properties = "appProperties has { key='quoteStudioType' and value='project-files' }";
-const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties,size,modifiedTime';
+const fields = 'id,name,mimeType,parents,trashed,driveId,appProperties,size,modifiedTime,md5Checksum,hasThumbnail,thumbnailVersion';
 const idPattern = /^[A-Za-z0-9_-]{1,200}$/;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const actions = ['config', 'connect', 'connect-personal', 'list', 'folder', 'unit', 'upload', 'rename', 'trash', 'download',
-  'complete', 'reopen', 'people', 'add-person', 'layout'];
+const actions = ['config', 'connect', 'connect-personal', 'list', 'delta', 'folder', 'unit', 'upload', 'rename', 'trash', 'download',
+  'thumbnail', 'audit-get', 'audit-save', 'complete', 'reopen', 'people', 'add-person', 'layout'];
 const adminActions = ['config', 'connect', 'connect-personal', 'trash', 'people', 'add-person', 'layout'];
 // Each team member gets an area folder (quoteStudioRole = the login role) under the team's top folder. Inside it they
 // create "date – client" unit folders that receive the Admin-defined section subfolders.
@@ -122,7 +122,8 @@ function unitName(date, client) {
   return checkedName(`${date} – ${name}`);
 }
 
-export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, driveToken, oauthClientId, oauthClientSecret, fetch: fetchRequest = fetch }) {
+export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, driveToken, oauthClientId, oauthClientSecret,
+  fetch: fetchRequest = fetch, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   return async (request) => {
     const headers = { 'Cache-Control': 'no-store', Vary: 'Origin' };
     const reply = (status, data) => Response.json(data, { status, headers });
@@ -217,21 +218,49 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
           throw new RequestError(503, 'Google Drive authorization failed. Ask an Admin to check the server credentials.');
         }
       }
+      const rateLimited = async (response) => response.status === 429 || (response.status === 403
+        && (await response.clone().json().catch(() => null))?.error?.errors?.some(
+          (entry) => ['rateLimitExceeded', 'userRateLimitExceeded'].includes(entry.reason)) === true);
+      const waitForRetry = async (response, attempt) => {
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        const delay = Math.max(250 * 2 ** attempt, Number.isFinite(retryAfter) ? Math.min(5000, retryAfter * 1000) : 0);
+        await new Promise((resolve, reject) => {
+          const abort = () => reject(new DOMException('Request canceled', 'AbortError'));
+          if (request.signal.aborted) { abort(); return; }
+          request.signal.addEventListener('abort', abort, { once: true });
+          Promise.resolve().then(() => sleep(delay)).then(resolve, reject)
+            .finally(() => request.signal.removeEventListener('abort', abort));
+        });
+      };
       const drive = async (path, params, { method = 'GET', metadata, extraHeaders, streaming = false } = {}) => {
         const query = new URLSearchParams({ supportsAllDrives: 'true', ...params });
-        const response = await fetchRequest(`${google}${path}?${query}`, {
-          method, headers: {
-            Authorization: `Bearer ${token}`,
-            ...(metadata ? { 'Content-Type': 'application/json' } : {}),
-            ...extraHeaders
-          },
-          ...(metadata ? { body: JSON.stringify(metadata) } : {}),
-          redirect: 'error',
-          ...(!streaming ? { signal: AbortSignal.timeout(20000) } : {})
-        });
-        if (response.status === 404) throw new RequestError(404, 'The Drive item is missing or not shared with the app.');
-        if (!response.ok) throw new RequestError(502, `Google Drive rejected the request (${response.status}). Check the Drive connection and permissions.`);
-        return response;
+        for (let attempt = 0; ; attempt++) {
+          const response = await fetchRequest(`${google}${path}?${query}`, {
+            method, headers: {
+              Authorization: `Bearer ${token}`,
+              ...(metadata ? { 'Content-Type': 'application/json' } : {}),
+              ...extraHeaders
+            },
+            ...(metadata ? { body: JSON.stringify(metadata) } : {}),
+            redirect: 'error',
+            signal: streaming ? request.signal : AbortSignal.any([request.signal, AbortSignal.timeout(20000)])
+          });
+          const limited = method === 'GET' ? await rateLimited(response) : response.status === 429;
+          if (limited && method === 'GET' && attempt < 3) {
+            await waitForRetry(response, attempt);
+            continue;
+          }
+          if (response.status === 404) throw new RequestError(404, 'The Drive item is missing or not shared with the app.');
+          if (response.status === 410 || (response.status === 400 && path === '/drive/v3/changes')) {
+            throw new RequestError(410, 'The Drive change cursor expired. Refresh the folder.');
+          }
+          if (limited) throw new RequestError(429, 'Google Drive is busy. Please retry shortly.');
+          if (response.status === 401 || response.status === 403) {
+            throw new RequestError(403, 'Google Drive access was denied. Check the Drive connection and permissions.');
+          }
+          if (!response.ok) throw new RequestError(502, `Google Drive rejected the request (${response.status}). Check the Drive connection and permissions.`);
+          return response;
+        }
       };
       const get = async (id, selection = fields) => (await drive(`/drive/v3/files/${checkedId(id)}`, { fields: selection })).json();
       if (connectingPersonal && !rootId) {
@@ -299,6 +328,9 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
           id: item.id, name: item.name, folder: item.mimeType === folderMime, mimeType: item.mimeType || '',
           size: item.mimeType !== folderMime && Number.isSafeInteger(Number(item.size)) ? Number(item.size) : null,
           modified: typeof item.modifiedTime === 'string' ? item.modifiedTime : null,
+          checksum: typeof item.md5Checksum === 'string' ? item.md5Checksum : null,
+          hasThumbnail: item.hasThumbnail === true,
+          thumbnailVersion: typeof item.thumbnailVersion === 'string' ? item.thumbnailVersion : null,
           mine, role, locked, unit, canRename
         };
       };
@@ -416,29 +448,76 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         return reply(201, { saved: true, id });
       }
 
-      if (['list', 'folder', 'unit', 'upload'].includes(body.action)) {
+      if (['list', 'delta', 'folder', 'unit', 'upload'].includes(body.action)) {
         const parent = body.parent == null ? rootId : checkedId(body.parent);
         const chain = await chainToRoot(parent);
         if (chain.length && chain[0].mimeType !== folderMime) throw new RequestError(400, 'Choose a folder.');
         if (hidden(chain)) throw new RequestError(403, 'This folder is outside your Project Files area.');
         const allowed = access(chain);
         const here = roleOf(chain[0]);
+        const viewChild = (item) => ({
+          ...itemView(item, chain),
+          canAddInto: item.mimeType === folderMime && access([item, ...chain]).canUpload,
+          canComplete: allowed.own && roleOf(chain[1]) === 'designer' && roleOf(item) === 'project' && here === 'current',
+          canReopen: allowed.own && roleOf(chain[1]) === 'designer' && roleOf(item) === 'project' && here === 'completed',
+          canAudit: item.mimeType !== folderMime && roleOf(areaOf(chain)) === 'auditor' && (admin || ownsArea(areaOf(chain)))
+        });
+        if (body.action === 'delta') {
+          if (body.rootId !== rootId) throw new RequestError(410, 'The Project Files connection changed. Refresh the folder.');
+          if (typeof body.cursor !== 'string' || !body.cursor || body.cursor.length > 8192) {
+            throw new RequestError(400, 'Invalid folder change cursor. Refresh the folder.');
+          }
+          const changed = new Map();
+          let cursor = body.cursor, complete = false;
+          for (let pages = 0; pages < 5; pages++) {
+            const page = await (await drive('/drive/v3/changes', {
+              pageToken: cursor, pageSize: '1000', includeRemoved: 'true',
+              ...(personal ? {} : { driveId: root.driveId, includeItemsFromAllDrives: 'true' }),
+              fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${fields}))`
+            })).json();
+            if (!Array.isArray(page.changes)) throw new RequestError(502, 'Google Drive returned invalid changes.');
+            for (const change of page.changes) {
+              const id = change.fileId;
+              if (typeof id !== 'string' || !idPattern.test(id)) continue;
+              const item = change.file;
+              if (!change.removed && item && managed(item) && item.parents?.length === 1
+                && item.parents[0] === parent && !hidden([item, ...chain])) {
+                changed.set(id, viewChild(item));
+              } else throw new RequestError(410, 'Drive changes require a fresh folder listing.');
+            }
+            if (page.nextPageToken) cursor = page.nextPageToken;
+            else if (typeof page.newStartPageToken === 'string' && page.newStartPageToken) {
+              cursor = page.newStartPageToken;
+              complete = true;
+              break;
+            } else throw new RequestError(502, 'Google Drive did not return a change cursor.');
+          }
+          if (!complete) throw new RequestError(410, 'Too many Drive changes to synchronize. Refresh the folder.');
+          return reply(200, {
+            items: [...changed.values()], removed: [], cursor,
+            path: chain.map((item, index) => itemView(item, chain.slice(index + 1))).reverse(),
+            admin, canCreateFolder: allowed.canCreateFolder, canCreateUnit: allowed.canCreateUnit,
+            unitKind: allowed.unitKind, canUpload: allowed.canUpload, reason: allowed.reason
+          });
+        }
         if (body.action === 'list') {
           if (body.pageToken != null && (typeof body.pageToken !== 'string' || body.pageToken.length > 8192)) {
             throw new RequestError(400, 'Invalid page token. Reload the folder.');
           }
+          const cursor = body.includeCursor && !body.pageToken
+            ? (await (await drive('/drive/v3/changes/startPageToken', {
+              ...(personal ? {} : { driveId: root.driveId }), fields: 'startPageToken'
+            })).json()).startPageToken : null;
+          if (body.includeCursor && !body.pageToken && (typeof cursor !== 'string' || !cursor)) {
+            throw new RequestError(502, 'Google Drive did not return a change cursor.');
+          }
           const result = await children(parent, { pageSize: '100', orderBy: 'folder,name_natural',
             ...(body.pageToken ? { pageToken: body.pageToken } : {}) });
           if (result.incompleteSearch) throw new RequestError(502, 'Google Drive returned an incomplete folder listing. Try again.');
-          const movable = allowed.own && roleOf(chain[1]) === 'designer';
-          const inProject = (item) => movable && roleOf(item) === 'project';
           return reply(200, {
-            connected: true, path: chain.map((item, index) => itemView(item, chain.slice(index + 1))).reverse(),
-            items: result.files.filter((item) => managed(item) && !hidden([item, ...chain])).map((item) => ({
-              ...itemView(item, chain),
-              canAddInto: item.mimeType === folderMime && access([item, ...chain]).canUpload,
-              canComplete: inProject(item) && here === 'current', canReopen: inProject(item) && here === 'completed'
-            })),
+            connected: true, rootId, path: chain.map((item, index) => itemView(item, chain.slice(index + 1))).reverse(),
+            items: result.files.filter((item) => managed(item) && !hidden([item, ...chain])).map(viewChild),
+            ...(cursor ? { cursor } : {}),
             nextPageToken: result.nextPageToken || null, admin,
             canCreateFolder: allowed.canCreateFolder, canCreateUnit: allowed.canCreateUnit, unitKind: allowed.unitKind,
             canUpload: allowed.canUpload, reason: allowed.reason
@@ -478,6 +557,60 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
       if (!item) throw new RequestError(403, 'The connected Project Files folder cannot be changed here.');
       if (hidden(chain)) throw new RequestError(403, 'This item is outside your Project Files area.');
       const path = `/drive/v3/files/${item.id}`;
+      if (body.action === 'audit-get' || body.action === 'audit-save') {
+        if (body.rootId !== rootId) throw new RequestError(409, 'The Project Files connection changed. Reopen this review.');
+        const area = areaOf(chain);
+        if (item.mimeType === folderMime || roleOf(area) !== 'auditor' || (!admin && !ownsArea(area))) {
+          throw new RequestError(403, 'Only the assigned Auditor or an Admin can review files in this audit area.');
+        }
+        let rows;
+        if (body.action === 'audit-get') {
+          const query = new URLSearchParams({ root_id: `eq.${rootId}`, file_id: `eq.${item.id}`,
+            select: 'status,notes,revision,updated_at' });
+          rows = await supabase(`/rest/v1/quote_studio_project_files_audits?${query}`, undefined, true);
+        } else {
+          if (!['Not reviewed', 'Reviewed', 'Needs attention'].includes(body.status)
+            || typeof body.notes !== 'string' || body.notes.length > 3000
+            || !Number.isSafeInteger(body.revision) || body.revision < 0) {
+            throw new RequestError(400, 'Enter a valid audit status and notes of up to 3,000 characters.');
+          }
+          rows = await supabase('/rest/v1/rpc/quote_studio_project_files_audit_save', {
+            p_root: rootId, p_file: item.id, p_status: body.status, p_notes: body.notes,
+            p_revision: body.revision, p_actor: actor.user_id
+          }, true);
+          if (Array.isArray(rows) && rows.length === 0) {
+            throw new RequestError(409, 'This audit record changed elsewhere. Review the saved version before retrying.');
+          }
+        }
+        if (!Array.isArray(rows) || rows.length > 1 || (body.action === 'audit-save' && rows.length !== 1)) {
+          throw new RequestError(502, 'The audit database returned an invalid response.');
+        }
+        const record = rows[0];
+        return reply(200, record ? { status: record.status, notes: record.notes, revision: record.revision }
+          : { status: 'Not reviewed', notes: '', revision: 0 });
+      }
+      if (body.action === 'thumbnail') {
+        if (item.mimeType === folderMime || item.hasThumbnail !== true) throw new RequestError(404, 'Preview unavailable.');
+        const metadata = await get(item.id, 'id,thumbnailLink');
+        let thumbnail;
+        try { thumbnail = new URL(metadata.thumbnailLink); } catch { throw new RequestError(404, 'Preview unavailable.'); }
+        if (thumbnail.protocol !== 'https:' || !thumbnail.hostname.endsWith('.googleusercontent.com')
+          || thumbnail.username || thumbnail.password || thumbnail.port) throw new RequestError(502, 'Google Drive returned an invalid preview link.');
+        let preview;
+        for (let attempt = 0; ; attempt++) {
+          preview = await fetchRequest(thumbnail.href, {
+            headers: { Authorization: `Bearer ${token}` }, redirect: 'error',
+            signal: AbortSignal.any([request.signal, AbortSignal.timeout(20000)])
+          });
+          const limited = await rateLimited(preview);
+          if (!limited) break;
+          if (attempt === 3) throw new RequestError(429, 'Google Drive is busy. Please retry the preview shortly.');
+          await waitForRetry(preview, attempt);
+        }
+        const type = preview.headers.get('Content-Type') || '';
+        if (!preview.ok || !/^image\/(?:jpeg|png|webp)(?:;|$)/i.test(type)) throw new RequestError(502, 'The file preview could not be loaded.');
+        return new Response(preview.body, { headers: { ...headers, 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' } });
+      }
       if (body.action === 'rename') {
         const view = itemView(item, chain.slice(1));
         if (!view.canRename) {
@@ -511,6 +644,7 @@ export function createProjectFilesHandler({ url, publicKey, serviceKey, origin, 
         ...headers, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff'
       } });
     } catch (error) {
+      if (request.signal.aborted) return reply(499, { error: 'Project Files request canceled.' });
       if (error instanceof RequestError) return reply(error.status, { error: error.message });
       console.error('Unexpected Project Files request failure', error?.name);
       return reply(502, { error: 'Project Files request failed. Check your connection and try again.' });
