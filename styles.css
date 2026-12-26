@@ -6672,8 +6672,7 @@ td > span.field-help,
   color: var(--ink);
   background: var(--paper);
   cursor: pointer;
-  font-size: 14px;
-  font-weight: 700;
+  font: italic 700 14px/1 Georgia, 'Times New Roman', serif;
   list-style: none;
 }
 .dashboard-help > summary::-webkit-details-marker { display: none; }
@@ -6694,6 +6693,71 @@ td > span.field-help,
 .dashboard-help-content p { margin: 0; }
 .dashboard-help-content p + p { margin-top: 8px; }
 .application .dashboard-compact .dashboard-help-content p { color: inherit; font-size: 12px; line-height: 1.5; }
+
+.info-tip {
+  display: inline-block;
+  margin: -6px 0;
+  vertical-align: middle;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 1.5;
+  text-transform: none;
+}
+.info-tip > summary {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  list-style: none;
+}
+.info-tip > summary::-webkit-details-marker { display: none; }
+.field-label > .info-tip { margin-right: auto; }
+.info-tip > summary > span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font: italic 700 11px/1 Georgia, 'Times New Roman', serif;
+}
+.info-tip > summary:hover > span,
+.info-tip[open] > summary > span { border-color: currentColor; color: var(--ink); }
+.info-tip > summary:focus-visible { outline: 2px solid var(--accent, #956027); outline-offset: -2px; border-radius: 50%; }
+.info-tip-content {
+  position: fixed;
+  z-index: 60;
+  max-height: min(60vh, 360px);
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 6px 20px rgb(31 42 55 / 16%);
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+}
+.info-tip-content > * {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.info-tip-content > * + * { margin-top: 8px; }
+
+@media print {
+  .info-tip { display: none; }
+}
 
 .quote-builder-actions { display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px; }
 
@@ -8617,6 +8681,19 @@ td > span.field-help,
   html body .application .page-content .dashboard-help > summary {
     width: 36px;
     height: 36px;
+  }
+
+  html body .application .page-content .info-tip > summary {
+    width: 36px;
+    height: 36px;
+  }
+
+  html body .application .page-content .info-tip {
+    margin: -9px -4px;
+  }
+
+  html body .application .page-content .field-label > .info-tip {
+    margin-right: auto;
   }
 
   html body .application .page-content .workflow-link {

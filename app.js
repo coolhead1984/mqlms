@@ -3640,25 +3640,145 @@ document.addEventListener('invalid', (event) => {
   const details = event.target.closest('.mobile-form-details');
   if (details) details.open = true;
 }, true);
+const HOVER_HELP = '[data-dashboard-help], [data-info-tip]';
 document.addEventListener('pointerenter', (event) => {
   const help = event.target;
-  if (event.pointerType !== 'mouse' || !help.matches?.('[data-dashboard-help]') || help.open) return;
+  if (event.pointerType !== 'mouse' || !help.matches?.(HOVER_HELP) || help.open) return;
   help.dataset.openedOnHover = 'true';
   help.open = true;
 }, true);
 document.addEventListener('pointerdown', (event) => {
+  document.querySelectorAll('[data-info-tip][open]').forEach((tip) => {
+    if (!tip.contains(event.target)) tip.open = false;
+  });
   const summary = event.target.closest('summary');
   const help = summary?.parentElement;
-  if (event.pointerType !== 'mouse' || !help?.matches('[data-dashboard-help]') || help.dataset.openedOnHover !== 'true') return;
+  if (event.pointerType !== 'mouse' || !help?.matches(HOVER_HELP) || help.dataset.openedOnHover !== 'true') return;
   delete help.dataset.openedOnHover;
   help.open = false;
 }, true);
 document.addEventListener('pointerleave', (event) => {
   const help = event.target;
-  if (!help.matches?.('[data-dashboard-help]') || help.dataset.openedOnHover !== 'true') return;
+  if (!help.matches?.(HOVER_HELP) || help.dataset.openedOnHover !== 'true') return;
   delete help.dataset.openedOnHover;
   if (!help.contains(document.activeElement)) help.open = false;
 }, true);
+
+// Feature and use-case descriptions are moved behind an (i) icon next to their heading or field label.
+const INFO_TIP_SKIP = 'table, summary, button, .info-tip, .dashboard-help, .report-notice, .stat-card, .quotation-paper, .project-invoice-paper, .preview-column, [contenteditable], [role="status"], [role="alert"], [aria-live]';
+
+function isDescription(element) {
+  if (element.hidden || element.parentElement?.closest(INFO_TIP_SKIP) || (element.matches(INFO_TIP_SKIP) && !element.matches('[data-description]'))
+    || element.querySelector('input, select, textarea, button, table, details, img, canvas')) return false;
+  const text = element.textContent.replace(/\s+/g, ' ').trim();
+  return text.length >= 30 && /[.)]$/.test(text) && !/^No\b|\byet\.$|will appear here\.$/i.test(text);
+}
+
+function infoTipAnchor(element) {
+  if (element.parentElement?.matches('.dashboard-explainer')) return element.closest('.dashboard-chart-card')?.querySelector('.dashboard-chart-heading h2') || null;
+  if (element.parentElement?.matches('.tip-card')) return element.parentElement.querySelector(':scope > strong');
+  const heading = element.previousElementSibling;
+  if (heading?.matches('h1, h2, h3') && element.matches('p:not([class])')) return heading;
+  const field = element.parentElement?.closest('.field-group');
+  const label = field?.querySelector(':scope > .field-label, :scope > legend');
+  if (label) return label;
+  const legend = element.parentElement?.closest('fieldset')?.querySelector(':scope > legend');
+  if (legend) return legend;
+  for (let sibling = element.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+    if (sibling.matches('h2, h3, h4')) return sibling;
+  }
+  const section = element.closest('.section-card, .panel');
+  const sectionHeading = section?.querySelector(':scope > :is(.section-card-heading, .panel-header, .panel-heading) :is(h2, h3)');
+  if (sectionHeading) return sectionHeading;
+  if (element.parentElement === pageContent || element.parentElement?.parentElement === pageContent) {
+    const pageHeading = pageContent.querySelector('.page-heading h1');
+    if (pageHeading) return pageHeading;
+  }
+  return null;
+}
+
+function createInfoTip(label) {
+  const tip = document.createElement('details');
+  tip.className = 'info-tip';
+  tip.dataset.infoTip = '';
+  tip.innerHTML = '<summary><span aria-hidden="true">i</span></summary><div class="info-tip-content"></div>';
+  const summary = tip.querySelector('summary');
+  summary.setAttribute('aria-label', label ? `About ${label}` : 'More information');
+  summary.addEventListener('click', (event) => {
+    // A tip inside a <label> must not focus or toggle the label's control.
+    if (!tip.closest('label')) return;
+    event.preventDefault();
+    delete tip.dataset.openedOnHover;
+    tip.open = !tip.open;
+  });
+  tip.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && tip.open) {
+      tip.open = false;
+      summary.focus();
+    }
+  });
+  return tip;
+}
+
+function collapseDescriptions(root = pageContent) {
+  const candidates = root.querySelectorAll([
+    ':is(h1, h2, h3) + p:not([class])',
+    '.section-card-body > p:not([class]):first-child',
+    ':is(p, span, div, small).field-help',
+    '.panel-subtitle',
+    '.workflow-note',
+    '.dashboard-explainer > p',
+    '.tip-card > p',
+    '[data-description]'
+  ].join(', '));
+  for (const element of candidates) {
+    if (!element.isConnected || !isDescription(element)) continue;
+    const explainer = element.parentElement.matches('.dashboard-explainer') ? element.parentElement : null;
+    const anchor = infoTipAnchor(element);
+    if (explainer && !anchor) continue;
+    const existingHelp = anchor?.parentElement?.parentElement?.querySelector(':scope > .dashboard-help > .dashboard-help-content');
+    if (existingHelp) {
+      existingHelp.prepend(element);
+      explainer?.remove();
+      continue;
+    }
+    let tip = anchor?.querySelector(':scope > .info-tip');
+    if (!tip) {
+      tip = createInfoTip(anchor?.textContent.replace(/\s+/g, ' ').trim().slice(0, 60));
+      if (anchor?.matches('.field-label') && anchor.firstChild) anchor.firstChild.after(tip);
+      else if (anchor) anchor.append(' ', tip);
+      else element.before(tip);
+    }
+    tip.querySelector('.info-tip-content').append(element);
+    explainer?.remove();
+  }
+}
+
+function positionInfoTip(tip) {
+  const content = tip.querySelector('.info-tip-content');
+  const summary = tip.querySelector('summary');
+  if (!content || !summary) return;
+  const rect = summary.getBoundingClientRect();
+  const width = Math.min(320, window.innerWidth - 16);
+  content.style.width = `${width}px`;
+  content.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+  const below = rect.bottom + 6;
+  const height = content.offsetHeight;
+  content.style.top = `${below + height > window.innerHeight - 8 && rect.top - height - 6 > 8 ? rect.top - height - 6 : below}px`;
+}
+
+document.addEventListener('toggle', (event) => {
+  if (event.target.matches?.('[data-info-tip]') && event.target.open) positionInfoTip(event.target);
+}, true);
+const closeInfoTips = () => document.querySelectorAll('[data-info-tip][open]').forEach((tip) => { tip.open = false; });
+window.addEventListener('resize', closeInfoTips);
+document.addEventListener('scroll', (event) => {
+  if (!event.target.closest?.('.info-tip-content')) closeInfoTips();
+}, true);
+if (typeof MutationObserver !== 'undefined') {
+  collapseDescriptions();
+  new MutationObserver(() => collapseDescriptions()).observe(pageContent, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+}
 
 function renderCloudAccess() {
   if (window.quoteStudioDemoEnabled) {
@@ -5091,7 +5211,7 @@ function renderDashboard() {
         <details class="dashboard-explainer"><summary>About these values</summary><p class="dashboard-chart-footnote">Package values are alternatives and should not be added together.</p></details>
       </article>` : ''}
       ${canLeads ? `<article class="dashboard-chart-card dashboard-chart-wide">
-        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">OPPORTUNITIES</span><h2>Lead pipeline</h2><p>A snapshot of every stage, including converted and lost</p></div><strong>${state.leads.length}</strong></div>
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">OPPORTUNITIES</span><h2>Lead pipeline</h2><p>A snapshot of every stage, including converted and lost.</p></div><strong>${state.leads.length}</strong></div>
         ${renderDashboardStages(dashboardLeadStages, state.leads.length)}
       </article>` : ''}
       ${canProjects ? `<article class="dashboard-chart-card">
@@ -5099,7 +5219,7 @@ function renderDashboard() {
         ${renderDashboardStages(projectStages, state.projects.length)}
       </article>` : ''}
       ${canInvoices ? `<article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">COLLECTIONS</span><h2>Invoice payment status</h2><p>By recorded payments; no payment includes zero-total invoices</p></div><strong>${state.invoices.length}</strong></div>
+        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">COLLECTIONS</span><h2>Invoice payment status</h2><p>By recorded payments; no payment includes zero-total invoices.</p></div><strong>${state.invoices.length}</strong></div>
         ${renderDashboardRing(invoiceStages, 'invoices')}
       </article>` : ''}
       ${hasPermission('view.accounting') ? renderDashboardBookkeeping() : ''}
@@ -5245,7 +5365,7 @@ function renderDashboardBookkeeping() {
 }
 
 function renderDashboardHelp(label, content) {
-  return `<details class="dashboard-help" data-dashboard-help><summary aria-label="${escapeHtml(label)}">?</summary><div class="dashboard-help-content">${content}</div></details>`;
+  return `<details class="dashboard-help" data-dashboard-help><summary aria-label="${escapeHtml(label)}"><span aria-hidden="true">i</span></summary><div class="dashboard-help-content">${content}</div></details>`;
 }
 
 function renderDashboardBalances() {
@@ -7755,7 +7875,7 @@ function renderDocumentTemplateSettings() {
       </div>
     </section>`;
   };
-  return `<p class="report-notice">Templates apply to previews, printing and future PDF exports of all documents, including older and approved records. Existing PDFs do not change. Check that invoice details meet your legal requirements; document numbers, dates, items, totals, tax and terms cannot be hidden.</p>
+  return `<p class="report-notice" data-description>Templates apply to previews, printing and future PDF exports of all documents, including older and approved records. Existing PDFs do not change. Check that invoice details meet your legal requirements; document numbers, dates, items, totals, tax and terms cannot be hidden.</p>
     ${enabled ? '' : `<p class="report-notice">${storageCopy('Connect to Google Drive as an Admin to change document templates.', 'Sign in as an Admin and connect to change document templates.', 'Document templates are unavailable while the demo cannot save changes.')}</p>`}
     <form id="documentTemplateForm" data-document-template-form><fieldset class="document-template-form-fields" ${enabled ? '' : 'disabled'}>
       <div class="settings-stack">${section('quotationTemplate', 'Quotation')}${section('invoiceTemplate', 'Invoice')}</div>
@@ -7765,7 +7885,7 @@ function renderDocumentTemplateSettings() {
 
 function renderWatermarkSettings() {
   const enabled = driveHistoryReady && navigator.onLine && hasPermission('settings.edit');
-  return `<p class="report-notice">Watermarks apply to printing and future PDFs, including older documents. Existing PDFs do not change. ${storageCopy('Update every installation before changing these settings.', '', '')}</p>
+  return `<p class="report-notice" data-description>Watermarks apply to printing and future PDFs, including older documents. Existing PDFs do not change. ${storageCopy('Update every installation before changing these settings.', '', '')}</p>
     ${enabled ? '' : `<p class="report-notice">${storageCopy('Connect to Google Drive as an Admin to change watermarks.', 'Sign in as an Admin and connect to change watermarks.', 'Watermarks are unavailable while the demo cannot save changes.')}</p>`}
     <div class="settings-stack">${WATERMARK_DOCUMENTS.map(([key, label]) => {
       const watermark = state.settings.watermarks[key];
