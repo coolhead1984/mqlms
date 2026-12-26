@@ -127,6 +127,9 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   assert.match(writes.get('index.html'), /web\/site-work\.js/);
   assert.match(writes.get('index.html'), /data-nav="utility-tools"/);
   assert.match(writes.get('index.html'), /web\/utility-tools\.js/);
+  assert.match(writes.get('index.html'), /data-nav="whatsapp"[^>]*hidden/);
+  assert.match(writes.get('index.html'), /web\/whatsapp\.js[\s\S]*web\/bridge\.js/);
+  assert.ok(copied.includes('whatsapp.js'));
   assert.ok(copied.includes('qrcode.js'));
   assert.ok(copied.includes('qrcode-generator.LICENSE.txt'));
   for (const name of ['portal.html','portal.js','portal.css']) assert.ok(copied.includes(name));

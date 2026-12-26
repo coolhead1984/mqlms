@@ -270,6 +270,32 @@ class QuoteStudioWebClient {
     return response.json();
   }
 
+  async whatsApp(body, file = null) {
+    const token = await this.accessToken();
+    let payload = JSON.stringify(body);
+    if (file) {
+      payload = new FormData();
+      payload.set('payload', JSON.stringify(body));
+      payload.set('file', file, body.fileName || 'Document.pdf');
+    }
+    let response;
+    try {
+      response = await this.fetch(`${this.url}/functions/v1/whatsapp`, {
+        method:'POST', headers:{apikey:this.key, Authorization:`Bearer ${token}`, ...(file ? {} : {'Content-Type':'application/json'})},
+        body:payload, cache:'no-store', signal:AbortSignal.timeout(120000)
+      });
+    } catch (error) {
+      throw new Error(['send','reply'].includes(body.action)
+        ? 'WhatsApp did not confirm the message. Check the WhatsApp inbox before retrying.'
+        : 'The WhatsApp service could not be reached. Check the connection and deployment.', {cause:error});
+    }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(typeof detail.error === 'string' ? detail.error : `The WhatsApp request failed (${response.status}).`);
+    }
+    return response.json();
+  }
+
   async listSiteWorkUpdates(projectId) {
     return this.request('/rest/v1/rpc/quote_studio_portal_updates_list', {
       method:'POST', body:{p_project_id:projectId}, token:await this.accessToken()

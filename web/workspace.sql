@@ -195,6 +195,55 @@ alter table public.quote_studio_project_files_config enable row level security;
 revoke all on public.quote_studio_project_files_config from public, anon, authenticated;
 grant select, insert, update on public.quote_studio_project_files_config to service_role;
 
+-- WhatsApp Business (Cloud API) for the real workspace. Only the whatsapp and whatsapp-webhook
+-- Edge Functions read/write these tables; role access is checked there with quote_studio_role_modules().
+create table if not exists public.quote_studio_whatsapp_config (
+  id boolean primary key default true check (id),
+  templates jsonb not null default '{}'::jsonb check (jsonb_typeof(templates) = 'object'),
+  updated_at timestamptz not null default now()
+);
+alter table public.quote_studio_whatsapp_config enable row level security;
+revoke all on public.quote_studio_whatsapp_config from public, anon, authenticated;
+grant select, insert, update on public.quote_studio_whatsapp_config to service_role;
+
+create table if not exists public.quote_studio_whatsapp_messages (
+  id uuid primary key default gen_random_uuid(),
+  wa_message_id text unique check (wa_message_id is null or length(wa_message_id) between 1 and 256),
+  direction text not null check (direction in ('out','in')),
+  contact text not null check (contact ~ '^[1-9][0-9]{7,14}$'),
+  contact_name text check (contact_name is null or length(contact_name) <= 200),
+  kind text not null check (kind ~ '^[a-z_]{1,40}$'),
+  record_type text check (record_type is null or record_type in ('invoice','quote','project','lead','payment')),
+  record_id text check (record_id is null or length(record_id) <= 200),
+  template text check (template is null or length(template) <= 512),
+  body text not null default '' check (length(body) <= 4096),
+  status text not null check (status in ('accepted','sent','delivered','read','failed','received')),
+  error text check (error is null or length(error) <= 1000),
+  created_by text check (created_by is null or length(created_by) <= 200),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists quote_studio_whatsapp_messages_contact_idx
+  on public.quote_studio_whatsapp_messages (contact, created_at desc);
+alter table public.quote_studio_whatsapp_messages enable row level security;
+revoke all on public.quote_studio_whatsapp_messages from public, anon, authenticated;
+grant select, insert, update on public.quote_studio_whatsapp_messages to service_role;
+
+-- Webhook status updates arrive out of order; only move forward (failed can replace any outgoing status).
+create or replace function public.quote_studio_whatsapp_status(p_wa_message_id text, p_status text, p_error text)
+returns void language sql volatile security definer set search_path = ''
+as $$
+  update public.quote_studio_whatsapp_messages m
+  set status = p_status, error = left(p_error, 1000), updated_at = now()
+  where m.wa_message_id = p_wa_message_id and m.direction = 'out'
+    and p_status in ('sent','delivered','read','failed')
+    and (p_status = 'failed' and m.status <> 'read'
+      or array_position(array['accepted','sent','delivered','read'], p_status)
+        > coalesce(array_position(array['accepted','sent','delivered','read'], m.status), 99));
+$$;
+revoke all on function public.quote_studio_whatsapp_status(text,text,text) from public, anon, authenticated;
+grant execute on function public.quote_studio_whatsapp_status(text,text,text) to service_role;
+
 -- Active real-workspace Designer and Auditor logins that an Admin can assign a Project Files folder to.
 create or replace function public.quote_studio_project_files_members()
 returns table(user_id uuid, label text, role text)
@@ -631,7 +680,7 @@ begin
     raise exception 'Invalid role configuration' using errcode='22023';
   end if;
   if exists(select 1 from jsonb_each_text(role_modules) p where p.key <> all(array[
-    'dashboard','quotes','invoices','customers','leads','projects','bookkeeping','reports','catalog','settings'])
+    'dashboard','quotes','invoices','customers','leads','projects','bookkeeping','reports','catalog','settings','whatsapp'])
     or p.value is null or p.value not in ('view','edit'))
     or (role_modules ? 'bookkeeping' and not role_modules ? 'invoices') then
     raise exception 'Invalid modules; bookkeeping requires invoice access' using errcode='22023';

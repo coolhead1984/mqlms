@@ -421,6 +421,7 @@ const ACTION_PERMISSIONS = {
   'print-invoice': 'invoices.export',
   'export-invoice-pdf': 'invoices.export',
   'share-invoice-pdf': 'invoices.export',
+  'whatsapp-send': 'whatsapp.send',
   'export-invoice-statement': 'invoices.export',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
@@ -3380,6 +3381,7 @@ function updateNavigation() {
     button.hidden = button.dataset.nav === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
       : button.dataset.nav === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
         : button.dataset.nav === 'utility-tools' ? !window.quoteStudioUtilityToolsAvailable?.()
+        : button.dataset.nav === 'whatsapp' ? !window.quoteStudioWhatsAppAvailable?.()
         : !hasPermission(permissionForView(button.dataset.nav));
     button.classList.toggle(
       'is-active',
@@ -3410,10 +3412,11 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
     : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
+      : requestedView === 'whatsapp' ? !window.quoteStudioWhatsAppAvailable?.()
       : requestedView === 'utility-tools' ? !window.quoteStudioUtilityToolsAvailable?.() : !hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
     view = 'dashboard';
@@ -3499,6 +3502,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     'project-files': 'Project Files',
     'site-work': 'Site work',
     'utility-tools': 'Utility Tools',
+    whatsapp: 'WhatsApp',
     reports: 'Reports',
     bookkeeping: 'Bookkeeping',
     builder: quote ? `Quotation ${quote.number}` : 'New quotation',
@@ -3537,6 +3541,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else if (currentView === 'project-files') pageContent.innerHTML = window.renderQuoteStudioProjectFiles();
   else if (currentView === 'site-work') pageContent.innerHTML = window.renderQuoteStudioSiteWork();
   else if (currentView === 'utility-tools') pageContent.innerHTML = window.renderQuoteStudioUtilityTools();
+  else if (currentView === 'whatsapp') pageContent.innerHTML = window.renderQuoteStudioWhatsApp();
   else if (currentView === 'builder' && quote) pageContent.innerHTML = quote.approvals?.length ? renderApprovedQuote(quote) : renderBuilder(quote);
   else if (currentView === 'builder') {
     currentView = 'dashboard';
@@ -5639,6 +5644,7 @@ function renderInvoiceDetail(invoice) {
         ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
         <button class="button button-secondary" type="button" data-action="share-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Share on WhatsApp</button>
+        ${whatsAppButton('invoice_pdf', `data-invoice-id="${escapeHtml(invoice.id)}"`)}
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
       </div>
     </div>
@@ -5745,6 +5751,7 @@ function renderInvoiceEditLine(line, invoice, index) {
 function renderInvoicePayments(invoice) {
   const totals = invoicePaymentTotals(invoice);
   const canManage = editingInvoiceId !== invoice.id && hasPermission('invoices.edit');
+  const showActions = canManage || (editingInvoiceId !== invoice.id && whatsAppReady());
   const rows = [...invoice.payments].sort((first, second) => second.date.localeCompare(first.date))
     .map((payment) => {
       const editingThisPayment = editingInvoicePaymentId === payment.id;
@@ -5752,8 +5759,9 @@ function renderInvoicePayments(invoice) {
       return `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td>
       <td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td>
       <td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td>
-      ${canManage ? `<td>${canManagePayment ? `<button class="table-action" type="button" data-action="edit-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" ${editingThisPayment ? 'disabled' : ''}>${editingThisPayment ? 'Editing' : 'Edit'}</button>
-        ${editingThisPayment ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" aria-label="Delete ${escapeHtml(money(payment.amount, invoice.snapshot.companyDetails.currency))} payment">Delete</button>`}` : '—'}</td>` : ''}
+      ${showActions ? `<td>${canManage ? (canManagePayment ? `<button class="table-action" type="button" data-action="edit-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" ${editingThisPayment ? 'disabled' : ''}>${editingThisPayment ? 'Editing' : 'Edit'}</button>
+        ${editingThisPayment ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" aria-label="Delete ${escapeHtml(money(payment.amount, invoice.snapshot.companyDetails.currency))} payment">Delete</button>`}` : '—') : ''}
+        ${editingInvoiceId !== invoice.id ? whatsAppButton('payment_receipt', `data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}"`, 'WhatsApp receipt', 'table-action') : ''}</td>` : ''}
     </tr>${canManage && editingThisPayment ? `<tr><td colspan="5"><form data-invoice-payment-edit data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" class="invoice-payment-edit">
       <label class="field-group"><span class="field-label">Amount received (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required value="${escapeHtml(payment.amount)}"></label>
       <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" name="date" type="date" required value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}"></label>
@@ -5768,7 +5776,9 @@ function renderInvoicePayments(invoice) {
     .join('');
   return `<section class="section-card invoice-payment-panel">
     <div class="section-card-heading"><div><h2>Payments</h2><p>Record payments received against ${escapeHtml(invoice.number)}.</p></div>
-      ${editingInvoiceId !== invoice.id && hasPermission('invoices.export') ? `<button class="button button-secondary" type="button" data-action="export-invoice-statement" data-invoice-id="${escapeHtml(invoice.id)}">Payment statement PDF</button>` : ''}
+      ${editingInvoiceId !== invoice.id ? `<div class="print-actions">${hasPermission('invoices.export') ? `<button class="button button-secondary" type="button" data-action="export-invoice-statement" data-invoice-id="${escapeHtml(invoice.id)}">Payment statement PDF</button>
+        ${whatsAppButton('payment_statement', `data-invoice-id="${escapeHtml(invoice.id)}"`, 'WhatsApp statement')}` : ''}
+        ${totals.due ? whatsAppButton('payment_reminder', `data-invoice-id="${escapeHtml(invoice.id)}"`, 'WhatsApp reminder') : ''}</div>` : ''}
     </div>
     <div class="section-card-body">
       <div class="project-payment-summary invoice-payment-summary">
@@ -5786,8 +5796,8 @@ function renderInvoicePayments(invoice) {
       </form>`}
       <div class="quote-table-wrap invoice-payment-table-wrap">
         <table class="project-invoice-table invoice-payment-table">
-          <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th><th>Receipt note</th>${canManage ? '<th>Action</th>' : ''}</tr></thead>
-          <tbody>${rows || `<tr><td colspan="${canManage ? 5 : 4}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
+          <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th><th>Receipt note</th>${showActions ? '<th>Action</th>' : ''}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="${showActions ? 5 : 4}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -6528,6 +6538,7 @@ function renderLeadList(matches = filterLeads()) {
           <td>${formatDate(lead.followUpDate)}</td>
           <td><div class="table-actions">
             <button class="table-action" type="button" data-action="edit-lead" data-lead-id="${escapeHtml(lead.id)}">Edit</button>
+            ${whatsAppButton('lead_followup', `data-lead-id="${escapeHtml(lead.id)}"`, 'WhatsApp', 'table-action')}
             ${lead.status !== 'converted' && lead.status !== 'lost' ? `<button class="table-action" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(lead.id)}">Convert</button>` : ''}
             <button class="table-action table-action-danger" type="button" data-action="delete-lead" data-lead-id="${escapeHtml(lead.id)}" aria-label="Delete lead ${escapeHtml(lead.name)}">Remove</button>
           </div></td>
@@ -7085,6 +7096,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
     <td>${project.targetDate ? formatDate(project.targetDate) : 'Not set'}${overdue ? ' <span class="project-risk-badge">Overdue</span>' : ''}</td>
     <td><div class="table-actions">
       <button class="table-action" type="button" data-action="edit-project" data-project-id="${escapeHtml(project.id)}">Edit project</button>
+      ${whatsAppButton('project_update', `data-project-id="${escapeHtml(project.id)}"`, 'WhatsApp update', 'table-action')}
       ${finance ? `<button class="table-action" type="button" data-action="export-project-invoice" data-project-id="${escapeHtml(project.id)}">Payment PDF</button>` : ''}
       ${!editingProjectId && finance?.invoice && hasPermission('view.invoiceDetails') ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(finance.invoice.id)}">Open invoice</button>` : ''}
       ${mapUrl ? `<a class="table-action" href="${escapeHtml(mapUrl)}" target="_blank" rel="noopener noreferrer">Open map</a>` : ''}
@@ -7439,6 +7451,7 @@ function renderBuilder(quote) {
           </div>
         </details>
         <button class="button" type="button" data-action="print-quote">Print</button>
+        ${whatsAppButton('quote_pdf', '')}
         <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
           </div>
         </details>
@@ -7542,6 +7555,7 @@ function renderApprovedQuote(quote) {
       ${quotePageStatus(quote) !== 'Final / Approved' ? `<button class="button" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>` : ''}
       <button class="button button-secondary" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Create revised draft</button>
       <button class="button" type="button" data-action="print-quote">Print</button>
+      ${whatsAppButton('quote_pdf', '')}
       <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
     </div></div>
     ${snapshotPicker}<p class="report-notice">Approved ${escapeHtml(formatActivityDate(approvalEvent?.approvedAt))} by ${escapeHtml(approvalEvent?.actor || 'Unknown')}. Approved quotation details are read-only, but this preview and future PDFs use the current Settings terms and template, which may differ from what was approved. Previously exported PDFs do not update.</p>
@@ -8246,6 +8260,7 @@ function renderSettings() {
       ${SETTINGS_PAGES.filter(([id]) => (id !== 'bookkeeping' || hasPermission('view.accounting'))
         && (id !== 'project-files-drive' || window.quoteStudioCanConfigureProjectFiles?.())
         && (id !== 'site-photo-categories' || window.quoteStudioCanConfigureSitePhotos?.())
+        && (id !== 'whatsapp-business' || window.quoteStudioCanConfigureWhatsApp?.())
         && (!window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin'))))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}
@@ -9848,6 +9863,156 @@ async function prepareInvoiceShare(invoice, button) {
 
 async function exportProjectInvoicePdf(project) {
   return exportPaymentStatementPdf(renderProjectInvoice(project), 'Project payment statement', project.name, project.clientName);
+}
+
+function whatsAppReady() {
+  return !!window.quoteStudioWhatsAppAvailable?.() && hasPermission('whatsapp.send');
+}
+
+function whatsAppButton(kind, attributes, label = 'WhatsApp Business', className = 'button button-secondary') {
+  return whatsAppReady()
+    ? `<button class="${className}" type="button" data-action="whatsapp-send" data-wa-kind="${kind}" ${attributes}>${escapeHtml(label)}</button>`
+    : '';
+}
+
+// Returns digits with country code, or '' when the country is unknown so the sender must enter it.
+function whatsAppNumber(phone) {
+  const text = String(phone || '').trim();
+  const digits = text.replace(/\D/g, '');
+  if (/^(\+|00)/.test(text)) return digits.replace(/^00/, '');
+  if (/^0?[6-9][0-9]{9}$/.test(digits)) return `91${digits.slice(-10)}`;
+  if (/^91[6-9][0-9]{9}$/.test(digits)) return digits;
+  return '';
+}
+
+function pdfSafePart(value) {
+  return String(value || '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '').trim().slice(0, 80);
+}
+
+async function whatsAppPdfBlob(paper, fileName, watermark) {
+  if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+  await preparePdfImages(paper);
+  const blob = await createBrowserPdf(paper, fileName, watermark).outputPdf('blob');
+  if (!(blob instanceof Blob) || !blob.size) throw new Error('The PDF could not be generated. Try exporting it instead.');
+  return { blob: blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }), fileName };
+}
+
+function whatsAppInvoiceCheck(invoice) {
+  if (invoice.snapshot.signatureImage === '2' && !state.settings.authorizedSignatureImage2) {
+    throw new Error('Signature image 2 is missing. Upload it in Settings or edit the invoice to select image 1 before sending.');
+  }
+}
+
+async function whatsAppInvoicePdf(invoice) {
+  whatsAppInvoiceCheck(invoice);
+  if (currentView !== 'invoice' || state.currentInvoiceId !== invoice.id || editingInvoiceId === invoice.id || currentInvoiceVersionId) {
+    throw new Error('Open the current invoice and finish editing before sending.');
+  }
+  const paper = document.getElementById('salesInvoicePaper');
+  await prepareInvoicePortal(invoice, paper);
+  return whatsAppPdfBlob(paper, invoicePdfFileName(invoice), state.settings.watermarks.invoice);
+}
+
+async function whatsAppStatementPdf(invoice) {
+  whatsAppInvoiceCheck(invoice);
+  if (document.getElementById('projectInvoiceExport')) throw new Error('A document export is already in progress.');
+  const exportRoot = document.createElement('div');
+  exportRoot.id = 'projectInvoiceExport';
+  exportRoot.innerHTML = renderInvoicePaymentStatement(invoice);
+  document.body.append(exportRoot);
+  document.body.classList.add('invoice-export-mode');
+  try {
+    const fileName = `Invoice payment statement - ${[pdfSafePart(invoice.number), pdfSafePart(invoice.clientName)].filter(Boolean).join(' - ') || 'Statement'}.pdf`;
+    return await whatsAppPdfBlob(exportRoot.querySelector('.project-invoice-paper'), fileName, state.settings.watermarks.invoiceStatement);
+  } finally {
+    document.body.classList.remove('invoice-export-mode');
+    exportRoot.remove();
+  }
+}
+
+async function whatsAppQuotePdf(quote) {
+  const document_ = approvedQuoteSnapshot(quote) || quote;
+  if (!validateForPrint(document_)) throw new Error('Correct the quotation details before sending.');
+  const fileName = `Quote - ${[pdfSafePart(document_.number), pdfSafePart(document_.clientName)].filter(Boolean).join(' - ') || 'Quote'}.pdf`;
+  const result = await whatsAppPdfBlob(document.getElementById('quotationPaper'), fileName, state.settings.watermarks.quotation);
+  if (!saveQuoteForOutput(document_)) throw new Error('The quotation could not be saved before sending.');
+  return result;
+}
+
+// Builds the approved-template fields for a record; the order must match WHATSAPP_KINDS in the whatsapp Edge Function.
+function whatsAppDraft(kind, data) {
+  const company = String(state.settings.companyName || '').trim() || 'La Casa Interiors';
+  const oneLine = (value, fallback) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 1024) || fallback;
+  if (['invoice_pdf', 'payment_statement', 'payment_reminder', 'payment_receipt'].includes(kind)) {
+    if (!hasPermission('view.invoiceDetails') || (kind !== 'payment_reminder' && kind !== 'payment_receipt' && !hasPermission('invoices.export'))) {
+      throw new Error('Your assigned role cannot send this invoice document.');
+    }
+    const invoice = state.invoices.find((entry) => entry.id === data.invoiceId);
+    if (!invoice) throw new Error('This invoice could not be found.');
+    const currency = invoice.snapshot.companyDetails.currency;
+    const totals = invoicePaymentTotals(invoice);
+    const customer = oneLine(invoice.snapshot.clientName || invoice.clientName, 'Customer');
+    const project = oneLine(invoice.snapshot.projectName, 'your interiors project');
+    const base = { kind, to: whatsAppNumber(invoice.snapshot.clientPhone), contactName: customer, recordType: 'invoice', recordId: invoice.id };
+    if (kind === 'invoice_pdf') {
+      whatsAppInvoiceCheck(invoice);
+      return { ...base, params: [customer, invoice.number, project, money(totals.invoiceTotal, currency), company], pdf: () => whatsAppInvoicePdf(invoice) };
+    }
+    if (kind === 'payment_statement') {
+      whatsAppInvoiceCheck(invoice);
+      return { ...base, params: [customer, invoice.number, money(totals.received, currency), money(totals.due, currency), company], pdf: () => whatsAppStatementPdf(invoice) };
+    }
+    if (kind === 'payment_reminder') {
+      if (!totals.due) throw new Error('This invoice has no balance due.');
+      return { ...base, params: [customer, money(totals.due, currency), invoice.number, project, company] };
+    }
+    const payment = invoice.payments.find((entry) => entry.id === data.paymentId);
+    if (!payment) throw new Error('This payment could not be found.');
+    return { ...base, recordType: 'payment', recordId: payment.id,
+      params: [customer, money(payment.amount, currency), formatDate(payment.date || localDateString()), invoice.number, money(totals.due, currency), company] };
+  }
+  if (kind === 'quote_pdf') {
+    if (!hasPermission('quotes.edit')) throw new Error('Your assigned role cannot send quotation PDFs.');
+    const quote = findQuote();
+    if (currentView !== 'builder' || !quote) throw new Error('Open the quotation before sending it.');
+    if (quote.approvals?.length && !approvedQuoteSnapshot(quote)) throw new Error('Select the approval snapshot to review before sending.');
+    const document_ = approvedQuoteSnapshot(quote) || quote;
+    if (!validateForPrint(document_)) return null;
+    const customer = oneLine(document_.clientName, 'Customer');
+    return { kind, to: whatsAppNumber(document_.clientPhone), contactName: customer, recordType: 'quote', recordId: quote.id,
+      params: [customer, document_.number, oneLine(document_.projectName, 'your interiors project'), formatDate(quoteValidityDate(document_)), company],
+      pdf: () => whatsAppQuotePdf(quote) };
+  }
+  if (kind === 'project_update') {
+    const project = state.projects.find((entry) => entry.id === data.projectId);
+    if (!project) throw new Error('This project could not be found.');
+    const progress = projectProgressState(project);
+    const latest = project.progress?.history?.at(-1);
+    const customer = oneLine(project.clientName, 'Customer');
+    return { kind, to: whatsAppNumber(project.phone), contactName: customer, recordType: 'project', recordId: project.id,
+      params: [customer, oneLine(project.name, 'your project'), oneLine(progress.label.replace(/^P\d+ - /, ''), 'In progress'),
+        `${progress.workPercent}%`, oneLine(latest?.note, 'Work is progressing as planned'), company] };
+  }
+  if (kind === 'lead_followup') {
+    const lead = state.leads.find((entry) => entry.id === data.leadId);
+    if (!lead) throw new Error('This lead could not be found.');
+    const name = oneLine(lead.name, 'there');
+    return { kind, to: whatsAppNumber(lead.phone), contactName: name, recordType: 'lead', recordId: lead.id,
+      params: [name, company, oneLine(lead.project, 'your interiors requirement')] };
+  }
+  throw new Error('Choose a WhatsApp message type.');
+}
+
+function openWhatsAppCompose(button) {
+  if (!whatsAppReady() || typeof window.quoteStudioWhatsAppCompose !== 'function') {
+    return showToast('WhatsApp Business is available only to real-workspace roles with WhatsApp send access.', true);
+  }
+  try {
+    const draft = whatsAppDraft(button.dataset.waKind, button.dataset);
+    if (draft) window.quoteStudioWhatsAppCompose(draft);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The WhatsApp message could not be prepared.', true);
+  }
 }
 
 async function exportPaymentStatementPdf(markup, documentType, number, clientName) {
@@ -11851,6 +12016,7 @@ function handleAction(button) {
     }
     return;
   }
+  if (action === 'whatsapp-send') return openWhatsAppCompose(button);
   if (action === 'print-invoice' || action === 'export-invoice-pdf' || action === 'share-invoice-pdf') {
     const invoice = state.invoices.find((entry) => entry.id === button.dataset.invoiceId);
     if (!invoice) return showToast('This invoice could not be found.', true);

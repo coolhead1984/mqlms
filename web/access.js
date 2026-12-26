@@ -11,7 +11,8 @@ const QuoteStudioAccess = (() => {
     ['bookkeeping', 'Bookkeeping', ['view.accounting'], ['accounting.edit']],
     ['reports', 'Reports', ['view.reports'], []],
     ['catalog', 'Line item library', ['view.catalog'], ['catalog.edit']],
-    ['settings', 'Settings', ['view.settings'], ['settings.edit']]
+    ['settings', 'Settings', ['view.settings'], ['settings.edit']],
+    ['whatsapp', 'WhatsApp', ['view.whatsapp'], ['whatsapp.send']]
   ];
   const fields = {
     quotes: ['quotes', 'deletedQuoteIds', 'nextSequence'],

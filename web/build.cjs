@@ -39,7 +39,7 @@ for (const name of ['favicon-32.png', 'favicon-48.png', 'apple-touch-icon.png', 
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
 fs.copyFileSync(path.join(root, 'node_modules', 'qrcode-generator', 'qrcode.js'), path.join(output, 'assets', 'qrcode.js'));
-for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js']) {
+for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js', 'whatsapp.js']) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
 
@@ -61,6 +61,10 @@ const html = original
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6a5 5 0 0 0-7 6L3 16l5 5 4-4a5 5 0 0 0 6-7l-3 3-3-3z"/></svg>
           <span>Utility Tools</span>
         </button>
+        <button class="nav-link" type="button" data-nav="whatsapp" title="WhatsApp" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/></svg>
+          <span>WhatsApp</span>
+        </button>
         <button class="nav-link" type="button" data-nav="bookkeeping"`)
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
@@ -71,6 +75,7 @@ const html = original
     '  <script src="web/site-photos.js"></script>',
     '  <script src="web/site-work.js"></script>',
     '  <script src="web/utility-tools.js"></script>',
+    '  <script src="web/whatsapp.js"></script>',
     '  <script src="web/project-files.js"></script>',
     '  <script src="web/bridge.js"></script>',
     '  <script src="web/demo.js"></script>',

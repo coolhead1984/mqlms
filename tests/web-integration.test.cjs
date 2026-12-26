@@ -101,7 +101,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/whatsapp.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };

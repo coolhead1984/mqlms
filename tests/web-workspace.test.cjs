@@ -772,3 +772,21 @@ test('upgrading original schema retains existing real data, roles and viewer pro
   await asUser(db, admin);
   assert.equal((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.bookkeeping.secret, 'private');
 });
+
+test('WhatsApp messages are service-only and delivery status only moves forward', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  await asUser(db, admin);
+  await assert.rejects(db.query('select * from public.quote_studio_whatsapp_messages'), /permission denied/);
+  await assert.rejects(db.query("select public.quote_studio_whatsapp_status('wamid.1','read',null)"), /permission denied/);
+  await db.exec('reset role; alter role service_role bypassrls; set role service_role');
+  await db.query("insert into public.quote_studio_whatsapp_messages (wa_message_id, direction, contact, kind, body, status) values ('wamid.1','out','919876543210','invoice_pdf','Invoice','accepted')");
+  const status = async () => (await db.query("select status, error from public.quote_studio_whatsapp_messages where wa_message_id = 'wamid.1'")).rows[0];
+  await db.query("select public.quote_studio_whatsapp_status('wamid.1','delivered',null)");
+  await db.query("select public.quote_studio_whatsapp_status('wamid.1','sent',null)");
+  assert.deepEqual(await status(), {status:'delivered', error:null});
+  await db.query("select public.quote_studio_whatsapp_status('wamid.1','read',null)");
+  await db.query("select public.quote_studio_whatsapp_status('wamid.1','failed','late failure')");
+  assert.deepEqual(await status(), {status:'read', error:null});
+  await assert.rejects(db.query("insert into public.quote_studio_whatsapp_messages (wa_message_id, direction, contact, kind, body, status) values ('wamid.1','in','919876543210','inbound','dup','received')"), /duplicate key/);
+});

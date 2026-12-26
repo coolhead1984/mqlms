@@ -44,6 +44,46 @@ The official [Groups API](https://developers.facebook.com/documentation/business
 
 For deployment, subscribe the Meta app to the business messaging account and the `group_lifecycle_update`, `group_participants_update`, `group_settings_update` and `group_status_update` webhook fields. In WhatsApp Manager's Template Library, submit a **Group invite upon request** template and wait for approval. After deployment, test with consenting internal recipients: request one group, wait for the external creation webhook, reload the list, retrieve its link, send one template and confirm delivery and joining outside this app. Investigate unconfirmed requests before retrying. Groups use automatic join approval, so anyone who receives a forwarded invite link can join; share links privately.
 
+## WhatsApp Business messages
+
+Roles with the **WhatsApp** module can open the WhatsApp inbox in the real workspace; **Edit** access adds the *WhatsApp send* permission. Admins always have both. Senders use the WhatsApp buttons on an invoice (invoice PDF, payment statement PDF, payment reminder and per-payment receipt), a quotation (quotation PDF), a project row (milestone update) or a lead row (follow-up). Each opens a preview with the number and template fields; nothing is sent until **Send** is pressed. PDFs are generated in the browser, uploaded to Meta, and sent as the document header. The inbox shows sent messages with delivery and read ticks, plus customer replies. Free-text replies are allowed only within 24 hours of the customer's last message; after that, send an approved template. Demo workspaces never send. Only message consenting customers. Meta charges per template message.
+
+### Meta setup (one time)
+
+1. In [Meta Business Suite](https://business.facebook.com), create or select the business portfolio and complete **Business verification**.
+2. At [developers.facebook.com](https://developers.facebook.com/apps), create an app of type **Business**, add the **WhatsApp** product and link your WhatsApp Business Account.
+3. In WhatsApp Manager, add the business phone number. Do not use a number already active in the WhatsApp or WhatsApp Business app unless you migrate it first. Verify it by SMS or call, set the display name, and add a payment method under **Payment settings**.
+4. In Business settings, open **System users**. Create an Admin system user, assign it the app and the WhatsApp account, and generate a **permanent** token with `whatsapp_business_messaging` and `whatsapp_business_management`. Keep the token secret.
+5. Copy the **Phone number ID** (not the phone number) from the app's WhatsApp > API Setup page, and the **App secret** from App settings > Basic.
+6. In WhatsApp Manager > Message templates, create these **Utility** templates in English (`en`). Use the variables in exactly this order. Rename them if you like, then enter the names in **Settings > WhatsApp Business**:
+
+| Template (default name) | Header | Body variables in order |
+| --- | --- | --- |
+| `invoice_pdf` | Document | `{{1}}` customer, `{{2}}` invoice number, `{{3}}` project, `{{4}}` invoice total, `{{5}}` company |
+| `quote_pdf` | Document | `{{1}}` customer, `{{2}}` quotation number, `{{3}}` project, `{{4}}` valid until, `{{5}}` company |
+| `payment_statement` | Document | `{{1}}` customer, `{{2}}` invoice number, `{{3}}` total received, `{{4}}` balance due, `{{5}}` company |
+| `payment_receipt` | None | `{{1}}` customer, `{{2}}` amount received, `{{3}}` payment date, `{{4}}` invoice number, `{{5}}` balance due, `{{6}}` company |
+| `payment_reminder` | None | `{{1}}` customer, `{{2}}` amount due, `{{3}}` invoice number, `{{4}}` project, `{{5}}` company |
+| `project_update` | None | `{{1}}` customer, `{{2}}` project, `{{3}}` milestone, `{{4}}` work completed, `{{5}}` update note, `{{6}}` company |
+| `lead_followup` | None | `{{1}}` lead name, `{{2}}` company, `{{3}}` requirement |
+
+   Example `payment_receipt` body: `Hello {{1}}, we have received {{2}} on {{3}} against invoice {{4}}. Balance due: {{5}}. Thank you, {{6}}.` Meta rejects templates that start or end with a variable or are mostly variables, so add surrounding text.
+
+7. Apply the latest `web/workspace.sql` in the Supabase SQL editor. Then set the secrets and deploy both functions:
+
+```powershell
+supabase secrets set WHATSAPP_PHONE_NUMBER_ID=<phone number id> WHATSAPP_ACCESS_TOKEN=<permanent token> WHATSAPP_GRAPH_VERSION=v21.0 WHATSAPP_APP_SECRET=<app secret> WHATSAPP_WEBHOOK_VERIFY_TOKEN=<random text you choose>
+supabase functions deploy whatsapp --no-verify-jwt
+supabase functions deploy whatsapp-webhook --no-verify-jwt
+```
+
+   The functions also use the existing `SUPABASE_SERVICE_ROLE_KEY` and `APP_ORIGIN` (for example `https://books.lacasa-decors.com`).
+8. In the Meta app, open WhatsApp > Configuration > Webhook and set the callback URL to `https://<project-ref>.supabase.co/functions/v1/whatsapp-webhook`; it is also shown in **Settings > WhatsApp Business**. Enter the same verify token, then subscribe to the **messages** field. The webhook checks Meta's signature, ignores other fields and other phone numbers, and replies to Meta with OK. A Meta app has one callback URL, so this one also acknowledges group events but does not store them.
+9. In the app, open **Settings > WhatsApp Business** and select **Check connection**; it should show the verified name and number. Adjust template names or languages if yours differ, turn off any you have not approved, and save. Under **Settings > Roles**, give WhatsApp access to the roles that need it.
+10. Test with your own number first. Send a lead follow-up, reply from your phone, check the reply and the delivered/read ticks in the inbox, then try an invoice PDF.
+
+Message history is stored in Supabase tables that are visible only to the Edge Functions; include them in database backups. A send that times out shows *did not confirm*. Check the inbox before retrying to avoid duplicates. This integration has not been verified against a live Meta account.
+
 If a real-workspace custom role with ID `site_engineer` already has module access, the migration stops instead of changing its permissions. Move its users to another role or clear that access before upgrading.
 
 ## Bookkeeping

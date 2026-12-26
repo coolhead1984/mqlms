@@ -118,6 +118,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   window.quoteStudioSiteWorkAvailable = () => driveHistoryReady && webWorkspace === 'real'
     && ['admin', 'designer', 'site_engineer'].includes(webRole);
   window.quoteStudioUtilityToolsAvailable = () => driveHistoryReady && webWorkspace === 'real' && webRole === 'admin';
+  window.quoteStudioWhatsAppAvailable = () => driveHistoryReady && webWorkspace === 'real' && hasPermission('view.whatsapp');
   window.quoteStudioInvoiceProjectEnabled = () => window.quoteStudioSiteWorkAvailable()
     && ['admin', 'designer'].includes(webRole);
   window.quoteStudioInvoicePortalLink = async (invoice) => {
@@ -151,8 +152,9 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   showView = (view, options) => {
     const canOpen = (page) => page === 'project-files' ? window.quoteStudioProjectFilesAvailable()
       : page === 'site-work' ? window.quoteStudioSiteWorkAvailable()
+        : page === 'whatsapp' ? window.quoteStudioWhatsAppAvailable()
         : page === 'utility-tools' ? window.quoteStudioUtilityToolsAvailable() : hasPermission(permissionForView(page));
-    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files','site-work']
+    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files','site-work','whatsapp']
       .find(canOpen);
     if (driveHistoryReady && !home) {
       updateNavigation();
@@ -507,5 +509,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     sessionVersion:() => accessEpoch,role:() => webRole,isAdmin:() => driveHistoryReady && webRole === 'admin'});
   window.installQuoteStudioUtilityTools({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
     sessionVersion:() => accessEpoch});
+  window.installQuoteStudioWhatsApp({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
+    sessionVersion:() => accessEpoch,isAdmin:() => driveHistoryReady && webWorkspace === 'real' && webRole === 'admin'});
   window.installQuoteStudioProjectFiles({client, isAdmin: () => window.quoteStudioProjectFilesAvailable() && webRole === 'admin'});
 };
