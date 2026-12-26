@@ -561,7 +561,8 @@ test('a cloud invoice saves its project before requesting its Drive folder', asy
     state.projects = [];
     validateForPrint = () => true;
     window.confirm = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:state.quotes[0].packageId} : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:state.quotes[0].packageId}
+      : selector === '[data-project-cost-estimate]' ? {value:'125000.50'} : null;
     createInvoiceFromQuote(state.quotes[0].id);
   `, context);
   await vm.runInContext('persistDriveHistory()', context);
@@ -569,6 +570,7 @@ test('a cloud invoice saves its project before requesting its Drive folder', asy
   assert.equal(remote.folderRequests[0].action, 'provision');
   assert.equal(remote.folderRequests[0].projectId, remote.data.invoices[0].portalProjectId);
   assert.equal(remote.data.projects[0].id, remote.folderRequests[0].projectId);
+  assert.equal(remote.data.projects[0].internalCostEstimate, 125000.5);
   await vm.runInContext('persistDriveHistory()', context);
   assert.equal(remote.folderRequests.length, 1);
 });
