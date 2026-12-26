@@ -5870,12 +5870,13 @@ function customerForDocument(document, customers = state.customers) {
 
 function customerFields(customer = {}, inline = false) {
   const attr = (name) => inline ? `data-customer-field="${name}"` : `name="${name}"`;
+  const areaRequired = inline || !customer.id || Boolean(String(customer.address || '').trim());
   return `<div class="form-grid">
     ${personNameField('Name', customer.name, `${attr('name')} maxlength="120"`, inline ? attr('title') : 'name="personTitle"', !inline)}
     <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" ${attr('phone')} type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" ${inline ? '' : 'required'} value="${escapeHtml(customer.phone || '')}"></label>
     <label class="field-group"><span class="field-label">Email</span><input class="form-control" ${attr('email')} type="email" maxlength="180" value="${escapeHtml(customer.email || '')}"></label>
     <label class="field-group"><span class="field-label">Google Maps location</span><input class="form-control" ${attr('googleLocation')} type="url" maxlength="1000" value="${escapeHtml(customer.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."></label>
-    <label class="field-group form-span-2"><span class="field-label">Address</span><input class="form-control" ${attr('address')} maxlength="260" value="${escapeHtml(customer.address || '')}"></label>
+    <label class="field-group form-span-2"><span class="field-label">Area${areaRequired ? ' *' : ''}</span><input class="form-control" ${attr('address')} maxlength="260" ${areaRequired && !inline ? 'required' : ''} value="${escapeHtml(customer.address || '')}"></label>
   </div>`;
 }
 
@@ -5908,7 +5909,7 @@ function renderCustomers() {
       ${!editingCustomerId && hasPermission('quotes.edit') ? `<button class="button button-primary" type="button" data-action="create-customer-quote" data-customer-id="${escapeHtml(customer.id)}">Create quotation</button>` : ''}
       ${hasPermission('customers.edit') ? `<button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button>
       ${hasPermission(ACTION_PERMISSIONS['delete-customer']) ? `<button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}` : ''}</div></div>
-      <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Address not provided')}</p>
+      <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Area not provided')}</p>
         ${location ? `<p><a href="${escapeHtml(location)}" target="_blank" rel="noopener noreferrer">Open Google Maps location</a></p>` : ''}
         <h3>Sales statement</h3><p class="field-help">Quotations are proposals, not charges. Historical invoice versions are snapshots, not additional charges; payments and balances belong to the current invoice. Older documents without a customer link are matched only when their phone number uniquely matches a customer.</p>
         ${renderCustomerStatement(customer)}
@@ -5984,17 +5985,22 @@ function saveCustomer(container, inline = false) {
   const fields = Object.fromEntries(['name', 'phone', 'email', 'address', 'googleLocation'].map((name) => [name, name === 'phone' ? read(name).value : read(name).value.trim()]));
   fields.name = joinPersonName(selectedPersonTitle(read(inline ? 'title' : 'personTitle')), fields.name);
   if (!validatePersonDetails(fields.name, fields.phone, read('name'), read('phone'))) return null;
+  const existing = !inline && editingCustomerId !== 'new' ? state.customers.find((entry) => entry.id === editingCustomerId) : null;
+  if (!inline && editingCustomerId !== 'new' && !existing) {
+    showToast('This customer could not be found.', true);
+    return null;
+  }
+  if ((!existing || String(existing.address || '').trim()) && !fields.address) {
+    showToast('Enter an area for the customer.', true);
+    read('address').focus();
+    return null;
+  }
   for (const name of ['email', 'googleLocation']) {
     if (!read(name).reportValidity()) return null;
   }
   if (fields.googleLocation && !googleMapsUrl(fields.googleLocation)) {
     showToast('Enter a valid Google Maps share link.', true);
     read('googleLocation').focus();
-    return null;
-  }
-  const existing = !inline && editingCustomerId !== 'new' ? state.customers.find((entry) => entry.id === editingCustomerId) : null;
-  if (!inline && editingCustomerId !== 'new' && !existing) {
-    showToast('This customer could not be found.', true);
     return null;
   }
   if (state.customers.some((entry) => entry.id !== existing?.id && customerPhoneKey(entry.phone) === customerPhoneKey(fields.phone))) {
@@ -9025,6 +9031,15 @@ function openInvoiceAssignmentDialog(quoteId) {
   dialog.showModal();
 }
 
+function automaticInvoiceProjectName(snapshot, invoiceNumber) {
+  const name = String(snapshot.clientName || '').trim();
+  const area = String(snapshot.clientAddress || '').trim();
+  const phone = String(snapshot.clientPhone || '').trim();
+  return name && area && phone
+    ? `${name}_${area}_${phone}`
+    : String(snapshot.projectName || '').trim() || `Invoice ${invoiceNumber}`;
+}
+
 function createInvoiceFromQuote(quoteId, assignments = []) {
   const quote = state.quotes.find((entry) => entry.id === quoteId);
   if (!quote) {
@@ -9156,7 +9171,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   if (portalProjectId && hasPermission('view.projects')) {
     state.projects = [...state.projects, {
       id: portalProjectId, sourceLeadId: '', sourceInvoiceId: invoiceId,
-      name: normalizedSnapshot.projectName.trim() || `Invoice ${invoiceNumber}`,
+      name: automaticInvoiceProjectName(normalizedSnapshot, invoiceNumber),
       clientName: normalizedSnapshot.clientName.trim(), phone: normalizedSnapshot.clientPhone,
       email: normalizedSnapshot.clientEmail, address: normalizedSnapshot.clientAddress,
       googleLocation: '', salesperson: '', status: 'planning', startDate: '', targetDate: '',

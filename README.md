@@ -10,6 +10,8 @@ The dashboard also shows each recorded bank/cash balance and their combined tota
 
 Modules share full-width page spacing, headings, card styling, form controls and navigation tabs. Specialised charts, project cards and document editors retain their purpose-specific layouts.
 
+New customers must have an **Area**, including customers added from a quotation or invoice. Existing customers without an area remain usable. When a real-cloud invoice automatically creates its project, the project name uses the quotation's customer details as `ClientName_Area_ClientPhoneNumber`. Older quotations without an area retain the previous project-name fallback; existing projects are not renamed. Apply the updated [workspace migration](web/workspace.sql) before deploying the app so automatic naming also works for users without Projects access.
+
 ## Invoice team and payment process
 
 In **Settings > Invoice**, add escalation roles in the order they should appear and add employees with their name and 10-digit phone number. Optionally upload a PNG, JPEG or WebP photo (up to 512 KB) and assign one default employee to each role. Save the employees and roles. When creating an invoice, the defaults are preselected and can be changed; remove any unneeded roles in the assignment dialog without changing settings. Cancel and reopen the dialog to restore a removed role. The invoice displays an illustrated, numbered calling path with the selected team's photos and phone numbers. Between contacts, arrows explain which role to call next if the concern remains unresolved.

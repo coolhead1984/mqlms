@@ -193,7 +193,7 @@ test('new cloud invoices atomically create one project, customer link and Design
   await asUser(db, designer);
   await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({invoices:[invoice]})]);
   const assigned = (await db.query('select public.quote_studio_portal_projects_list() as value')).rows[0].value;
-  assert.deepEqual(assigned, [{id:'project-abc-123',name:'House'}]);
+  assert.deepEqual(assigned, [{id:'project-abc-123',name:'Customer_Address_9876543210'}]);
   await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({invoices:[invoice]})]), /changed/);
   await db.exec('reset role');
   const saved = (await db.query('select data from public.quote_studio_workspace')).rows[0].data;
@@ -212,10 +212,14 @@ test('new cloud invoices atomically create one project, customer link and Design
   assert.equal((await db.query('select revision from public.quote_studio_workspace')).rows[0].revision, 2);
   assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 1);
   await asUser(db, designer);
-  const second = {...invoice,id:'invoice-2',quoteId:'quote-2',portalProjectId:'project-def-456'};
+  const second = {...invoice,id:'invoice-2',quoteId:'quote-2',portalProjectId:'project-def-456',
+    snapshot:{...invoice.snapshot,clientAddress:''}};
   await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({invoices:[invoice,second]})]);
   await db.query('select public.quote_studio_save_workspace(3,$1::jsonb)', [JSON.stringify({invoices:[invoice,second]})]);
   await db.exec('reset role');
+  const projects = (await db.query('select data->\'projects\' as projects from public.quote_studio_workspace')).rows[0].projects;
+  assert.equal(projects.find((project) => project.id === 'project-abc-123').name, 'Customer_Address_9876543210');
+  assert.equal(projects.find((project) => project.id === 'project-def-456').name, 'House');
   assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 2);
   assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_assignments')).rows[0].count, 2);
   await asUser(db, admin);
@@ -230,6 +234,30 @@ test('new cloud invoices atomically create one project, customer link and Design
   await assert.rejects(invoiceLink(), /unavailable/);
   await db.exec('reset role; set role anon');
   await assert.rejects(invoiceLink(), /permission denied/);
+});
+
+test('cloud saves name submitted new projects from invoice snapshots without changing legacy projects', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  await asUser(db, admin);
+  const oldProject = {id:'project-old',sourceInvoiceId:'old-invoice',name:'Existing name'};
+  const workspace = {settings:{companyName:'Studio'},quotes:[],invoices:[],projects:[oldProject],deletedProjectIds:[]};
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify(workspace)]);
+  const area = 'A'.repeat(200);
+  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-new',
+    createdAt:'2026-01-01T10:00:00Z',snapshot:{projectName:'House',clientName:'\t Customer \u00a0',
+      clientPhone:'9876543210',clientAddress:`\u00a0${area}\t`}};
+  const legacy = {...invoice,id:'invoice-2',quoteId:'quote-2',portalProjectId:'project-legacy',
+    snapshot:{...invoice.snapshot,clientAddress:''}};
+  const projects = [oldProject,{id:'project-new',sourceInvoiceId:invoice.id,name:'Outdated name'},
+    {id:'project-legacy',sourceInvoiceId:legacy.id,name:'Legacy submitted name'}];
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',
+    [JSON.stringify({...workspace,invoices:[invoice,legacy],projects})]);
+  await db.exec('reset role');
+  const saved = (await db.query("select data->'projects' as projects from public.quote_studio_workspace")).rows[0].projects;
+  assert.equal(saved[0].name, 'Existing name');
+  assert.equal(saved[1].name, `Customer_${area}_9876543210`);
+  assert.equal(saved[2].name, 'Legacy submitted name');
 });
 
 test('project files require current assignments and explicit document sharing', async (t) => {

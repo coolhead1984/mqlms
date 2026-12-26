@@ -837,8 +837,9 @@ declare old_invoices jsonb := case when jsonb_typeof(previous->'invoices') = 'ar
   old_projects jsonb := case when jsonb_typeof(previous->'projects') = 'array' then previous->'projects' else '[]'::jsonb end;
   new_projects jsonb := case when jsonb_typeof(incoming->'projects') = 'array' then incoming->'projects' else '[]'::jsonb end;
   deleted_projects jsonb := case when jsonb_typeof(incoming->'deletedProjectIds') = 'array' then incoming->'deletedProjectIds' else '[]'::jsonb end;
-  invoice jsonb; project_id text; invoice_id text; project jsonb; linked_count bigint; id_count bigint;
-  snapshot jsonb; client_name text; project_name text; created_at text; changed boolean := false;
+  invoice jsonb; project_id text; invoice_id text; project jsonb; linked_count bigint; id_count bigint; project_index bigint;
+  snapshot jsonb; client_name text; client_area text; project_name text; created_at text; changed boolean := false;
+  trim_chars text := E' \t\n\r\f\013' || U&'\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
 begin
   if exists (select 1 from jsonb_array_elements(old_invoices) old_invoice
     join jsonb_array_elements(new_invoices) new_invoice on old_invoice->>'id' = new_invoice->>'id'
@@ -853,7 +854,8 @@ begin
     project_id := invoice->>'portalProjectId';
     invoice_id := invoice->>'id';
     snapshot := invoice->'snapshot';
-    client_name := btrim(snapshot->>'clientName');
+    client_name := btrim(snapshot->>'clientName', trim_chars);
+    client_area := btrim(coalesce(snapshot->>'clientAddress', ''), trim_chars);
     project_name := btrim(snapshot->>'projectName');
     created_at := invoice->>'createdAt';
     if invoice_id is null or invoice_id = '' or project_id is null or project_id !~ '^project-[a-z0-9-]{1,190}$'
@@ -875,6 +877,9 @@ begin
         where item->>'id' = project_id and item->>'sourceInvoiceId' = invoice_id)) then
       raise exception 'The invoice or project is already linked elsewhere.' using errcode = '22023';
     end if;
+    if client_area <> '' then
+      project_name := client_name || '_' || client_area || '_' || (snapshot->>'clientPhone');
+    end if;
     if linked_count = 0 then
       project := jsonb_build_object('id', project_id, 'sourceLeadId', '', 'sourceInvoiceId', invoice_id,
         'name', case when coalesce(project_name, '') = '' then 'Invoice ' || coalesce(invoice->>'number', '') else project_name end,
@@ -885,6 +890,12 @@ begin
         'amountPaid', 0, 'payments', '[]'::jsonb, 'notes', '', 'tasks', '[]'::jsonb,
         'createdAt', created_at, 'updatedAt', created_at);
       new_projects := new_projects || jsonb_build_array(project);
+      changed := true;
+    elsif client_area <> '' then
+      select item.ordinality - 1 into project_index
+        from jsonb_array_elements(new_projects) with ordinality as item(value, ordinality)
+        where item.value->>'id' = project_id;
+      new_projects := jsonb_set(new_projects, array[project_index::text, 'name'], to_jsonb(project_name));
       changed := true;
     end if;
   end loop;

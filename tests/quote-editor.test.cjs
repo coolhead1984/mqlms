@@ -596,8 +596,39 @@ test('inline customers validate details and retain their selected title', () => 
   vm.runInContext("fields.name.value = 'Alice'; fields.phone.value = '123456789x';", context);
   assert.equal(vm.runInContext('saveCustomer(container, true)', context), null);
   vm.runInContext("fields.phone.value = '1234567890';", context);
+  assert.equal(vm.runInContext('saveCustomer(container, true)', context), null);
+  assert.match(vm.runInContext('lastMessage', context), /area/i);
+  vm.runInContext("fields.address.value = '  Downtown  ';", context);
   assert.equal(vm.runInContext('saveCustomer(container, true).name', context), 'Ms. Alice');
   assert.equal(vm.runInContext('customerDocumentFields(state.customers[0]).clientName', context), 'Ms. Alice');
+  assert.equal(vm.runInContext('customerDocumentFields(state.customers[0]).clientAddress', context), 'Downtown');
+});
+
+test('new customers require an area while existing customers without one can still be edited', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState();
+    saveState = () => true;
+    editingCustomerId = 'new';
+    const fields = Object.fromEntries(Object.entries({
+      name: 'Alice', personTitle: '', phone: '1234567890', email: '', address: '   ', googleLocation: ''
+    }).map(([name, value]) => [name, { value, focus() {}, reportValidity() { return true; } }]));
+    const container = { querySelector(selector) { return fields[selector.match(/"([^"]+)"/)[1]]; } };
+  `, context);
+  assert.match(vm.runInContext('customerFields()', context), /Area \*.*name="address"[^>]*required/);
+  assert.match(vm.runInContext('customerFields({}, true)', context), /Area \*/);
+  assert.doesNotMatch(vm.runInContext("customerFields({id:'legacy',address:''})", context), /name="address"[^>]*required/);
+  assert.equal(vm.runInContext('saveCustomer(container)', context), null);
+  vm.runInContext("fields.address.value = ' North ';", context);
+  assert.equal(vm.runInContext('saveCustomer(container).address', context), 'North');
+  vm.runInContext("editingCustomerId = state.customers[0].id; fields.address.value = ' ';", context);
+  assert.equal(vm.runInContext('saveCustomer(container)', context), null);
+  vm.runInContext(`
+    state.customers.push({id:'legacy',name:'Legacy',phone:'0987654321',address:''});
+    editingCustomerId = 'legacy';
+    fields.name.value = 'Legacy'; fields.phone.value = '0987654321';
+  `, context);
+  assert.equal(vm.runInContext('saveCustomer(container).address', context), '');
 });
 
 test('quotation validation rejects invalid legacy contact details but permits incomplete drafts', () => {
@@ -857,6 +888,10 @@ test('cloud invoice conversion preserves its project link and rolls back a faile
     state.invoices = [];
     state.projects = [];
     const source = state.quotes[0];
+    source.clientName = '  Quotation customer  ';
+    source.clientAddress = '  Quotation area  ';
+    source.clientPhone = '1234567890';
+    source.projectName = 'Different project name';
     validateForPrint = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
     window.quoteStudioInvoiceProjectEnabled = () => true;
@@ -869,8 +904,26 @@ test('cloud invoice conversion preserves its project link and rolls back a faile
   vm.runInContext('saveState = originalSaveState; createInvoiceFromQuote(source.id);', context);
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
   assert.equal(vm.runInContext('state.projects.length', context), 1);
+  assert.equal(vm.runInContext('state.projects[0].name', context), 'Quotation customer_Quotation area_1234567890');
   assert.equal(vm.runInContext('state.projects[0].id === state.invoices[0].portalProjectId', context), true);
   assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].portalProjectId === state.projects[0].id', context), true);
+});
+
+test('automatic projects from legacy invoices without an area retain the previous naming fallback', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.projects = [];
+    const source = state.quotes[0];
+    source.clientAddress = '';
+    source.projectName = 'Legacy project';
+    validateForPrint = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    window.quoteStudioInvoiceProjectEnabled = () => true;
+    createInvoiceFromQuote(source.id);
+  `, context);
+  assert.equal(vm.runInContext('state.projects[0].name', context), 'Legacy project');
 });
 
 test('invoice team settings validate contacts and reject concurrent divergent updates', () => {
