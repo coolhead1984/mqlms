@@ -8291,7 +8291,7 @@ td > span.field-help,
   }
 
   html body .application .page-content :is(.settings-nav, .accounting-tabs) > .button {
-    min-height: 34px;
+    min-height: 36px;
     padding: 0 11px;
     border-color: transparent;
     border-radius: 999px;
@@ -8604,5 +8604,31 @@ td > span.field-help,
 
   html body .toast {
     bottom: calc(66px + env(safe-area-inset-bottom));
+  }
+
+  /* Tap targets: every quiet control keeps a 36px hit area. :where() keeps this
+     generic summary rule weaker than any component-specific summary styling. */
+  :where(html body .application .page-content details) > summary {
+    min-height: 36px;
+    padding-block: 8px;
+    align-content: center;
+  }
+
+  html body .application .page-content .dashboard-help > summary {
+    width: 36px;
+    height: 36px;
+  }
+
+  html body .application .page-content .workflow-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+  }
+
+  html body .application .page-content td > a:not(.button, .table-action) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    margin-block: -10px;
   }
 }
