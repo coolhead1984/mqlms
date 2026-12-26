@@ -388,6 +388,7 @@ select:focus-visible {
   box-shadow: none;
 }
 
+.local-badge.is-ok,
 .wa-badge[data-state="connected"] {
   color: var(--green);
 }

@@ -2873,6 +2873,7 @@ function setDriveStatus(message, isError = false) {
   };
   storageStatus.lastChild.textContent = Object.prototype.hasOwnProperty.call(storageStatuses, message) ? storageStatuses[message] : message;
   storageStatus.classList.toggle('is-error', isError);
+  storageStatus.classList.toggle('is-ok', !isError && /^(Connected|Saved)\b/.test(storageStatus.lastChild.textContent));
 }
 
 function saveState({ syncDrive = true } = {}) {
