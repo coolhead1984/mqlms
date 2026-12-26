@@ -99,6 +99,7 @@ const BOOK_MONEY_OUT_TYPES = [...BOOK_EXPENSE_TYPES, 'owner-out', 'transfer', 'l
 const BOOK_MONEY_IN_TYPES = ['owner-in', 'income', 'liability-in'];
 const PROJECT_STATUS_COLORS = ['#a99b80', '#8d78b0', '#d09543', '#b87969', '#6b95b8', '#739054', '#75828c'];
 const SIGNATURE_IMAGE_LIMIT = 512 * 1024;
+const EMPLOYEE_PHOTO_MAX_DIMENSION = 256;
 const SIGNATURE_IMAGES = [
   { id: '1', imageField: 'authorizedSignatureImage', updatedField: 'authorizedSignatureUpdatedAt' },
   { id: '2', imageField: 'authorizedSignatureImage2', updatedField: 'authorizedSignatureUpdatedAt2' }
@@ -2093,11 +2094,8 @@ function normalizeInvoiceEscalation(value, invoiceNumber) {
       || typeof entry.phone !== 'string' || !/^\d{10}$/.test(entry.phone)) {
       throw new Error(`Invoice ${invoiceNumber} has an invalid escalation assignment.`);
     }
-    if (entry.photo !== undefined && !validDocumentImage(entry.photo)) {
-      throw new Error(`Invoice ${invoiceNumber} has an invalid escalation photo.`);
-    }
-    return { roleId: entry.roleId, role: entry.role, employeeId: entry.employeeId, name: entry.name, phone: entry.phone,
-      ...(entry.photo ? { photo: entry.photo } : {}) };
+    // Photos are shown from the current employee settings; copying them into every invoice made cloud saves time out.
+    return { roleId: entry.roleId, role: entry.role, employeeId: entry.employeeId, name: entry.name, phone: entry.phone };
   });
   if (new Set(entries.map((entry) => entry.roleId)).size !== entries.length) {
     throw new Error(`Invoice ${invoiceNumber} has duplicate escalation roles.`);
@@ -5076,8 +5074,7 @@ function makeSampleHistory(base) {
   const team = normalizeInvoiceTeam(base.settings.invoiceTeam);
   const escalation = team.employees.length ? team.roles.map((role, index) => {
     const employee = team.employees.find((entry) => entry.roleId === role.id) || team.employees[index % team.employees.length];
-    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone,
-      ...(employee.photo ? { photo: employee.photo } : {}) };
+    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone };
   }) : [];
   const process = invoiceProcessForUse(base.settings.invoiceProcess);
   for (let index = 1; index <= 10; index += 1) {
@@ -6806,7 +6803,7 @@ async function uploadInvoiceTeamPhoto(input, file) {
   input.dataset.photoRead = token;
   input.dataset.photoLoading = 'true';
   try {
-    const photo = await readDocumentImage(file);
+    const photo = await readDocumentImage(file, EMPLOYEE_PHOTO_MAX_DIMENSION);
     if (!input.isConnected || state !== workspace || driveAccountEmail !== account || !driveHistoryReady || !navigator.onLine
       || replacingHistory || driveSyncInProgress || state.settings.invoiceTeam.revision !== revision || input.dataset.photoRead !== token) {
       throw new Error('The workspace or employee photo changed while the image was loading.');
@@ -7748,6 +7745,11 @@ function renderInvoiceProcess(snapshot) {
     </table><p class="invoice-process-note">Percentages apply to the invoice total including tax. Rounded amounts are adjusted to match the total.</p>`;
 }
 
+function invoiceEmployeePhoto(employeeId) {
+  const photo = (state?.settings?.invoiceTeam?.employees || []).find((entry) => entry.id === employeeId)?.photo;
+  return validDocumentImage(photo) ? photo : '';
+}
+
 function renderInvoiceEscalation(contacts) {
   if (!contacts?.length) return '';
   return `<div class="quote-section-label">Escalation matrix</div>
@@ -7763,7 +7765,7 @@ function renderInvoiceEscalation(contacts) {
         </svg>
         <div><strong>We're here to help</strong><span>${contacts.length > 1 ? 'Call the first person below. If your concern is not resolved, follow the arrows to the next level.' : 'For help with your project, call your contact below.'}</span></div>
       </div>
-      <ol class="invoice-escalation-steps">${contacts.map((entry, index) => `
+      <ol class="invoice-escalation-steps">${contacts.map((entry) => ({ ...entry, photo: entry.photo || invoiceEmployeePhoto(entry.employeeId) })).map((entry, index) => `
         <li class="invoice-escalation-step">
           <span class="invoice-escalation-number">${String(index + 1).padStart(2, '0')}</span>
           <div class="invoice-escalation-body">
@@ -8090,7 +8092,7 @@ function saveAuthorizedSignature(image, signatureId = '1') {
   return true;
 }
 
-async function readDocumentImage(file) {
+async function readDocumentImage(file, maxDimension = 0) {
   const data = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
@@ -8104,7 +8106,17 @@ async function readDocumentImage(file) {
   if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth > 4096 || image.naturalHeight > 4096) {
     throw new Error('Image dimensions must be between 1 and 4096 pixels.');
   }
-  return data;
+  if (!maxDimension) return data;
+  const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const resized = canvas.toDataURL('image/jpeg', 0.85);
+  return resized.length < data.length ? resized : data;
 }
 
 async function uploadAuthorizedSignature(file, signatureId = '1') {
@@ -9141,8 +9153,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   const includedRoles = team.roles.filter((role) => assignedEmployees.has(role.id));
   if (includedRoles.length) snapshot.escalation = includedRoles.map((role) => {
     const employee = team.employees.find((entry) => entry.id === assignedEmployees.get(role.id));
-    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone,
-      ...(employee.photo ? { photo: employee.photo } : {}) };
+    return { roleId: role.id, role: role.name, employeeId: employee.id, name: employee.name, phone: employee.phone };
   });
   const process = invoiceProcessForUse(state.settings.invoiceProcess);
   if (process.milestones.length) {
@@ -9297,8 +9308,7 @@ function readInvoiceDraftSnapshot() {
     const selected = [...form.querySelectorAll('[data-escalation-role]')].find((input) => input.dataset.escalationRole === entry.roleId);
     if (!selected || selected.value === entry.employeeId) return entry;
     const employee = state.settings.invoiceTeam.employees.find((item) => item.id === selected.value);
-    return employee ? { roleId: entry.roleId, role: entry.role, employeeId: employee.id, name: employee.name, phone: employee.phone,
-      ...(employee.photo ? { photo: employee.photo } : {}) }
+    return employee ? { roleId: entry.roleId, role: entry.role, employeeId: employee.id, name: employee.name, phone: employee.phone }
       : { ...entry, employeeId: '', name: '', phone: '' };
   });
   return {

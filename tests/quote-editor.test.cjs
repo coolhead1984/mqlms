@@ -1197,7 +1197,7 @@ test('invoice conversion can omit all roles without changing shared settings', (
   assert.equal(vm.runInContext('state.settings.invoiceTeam.roles.length', context), 1);
 });
 
-test('invoice creation snapshots team photos and the configured payment process', () => {
+test('invoice creation shows current team photos without copying them and snapshots the payment process', () => {
   const context = appContext();
   vm.runInContext(`
     state = hydrateState(makeSampleHistory(makeDefaultState()));
@@ -1211,15 +1211,20 @@ test('invoice creation snapshots team photos and the configured payment process'
     validateForPrint = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
     createInvoiceFromQuote(source.id,[{roleId:'r1',employeeId:'e1'}]);
-    state.settings.invoiceTeam.employees[0].photo = '';
     state.settings.invoiceProcess.title = 'Changed';
-    const restored = hydrateState(JSON.parse(JSON.stringify(state)));
+    const legacy = JSON.parse(JSON.stringify(state));
+    legacy.invoices[0].snapshot.escalation[0].photo = 'data:image/png;base64,b2xk';
+    legacy.invoices[0].versions[0].snapshot.escalation[0].photo = 'data:image/png;base64,b2xk';
+    var restored = hydrateState(legacy);
   `, context);
-  assert.equal(vm.runInContext('restored.invoices[0].snapshot.escalation[0].photo', context), 'data:image/png;base64,aGVsbG8=');
+  assert.equal(vm.runInContext('JSON.stringify(state.invoices[0]).includes("data:image")', context), false);
+  assert.equal(vm.runInContext('JSON.stringify(restored.invoices[0]).includes("data:image")', context), false);
   assert.equal(vm.runInContext('restored.invoices[0].snapshot.invoiceProcess.title', context), 'Custom process');
   const html = vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot,true)', context);
-  assert.match(html, /invoice-escalation-photo/);
+  assert.match(html, /invoice-escalation-photo" src="data:image\/png;base64,aGVsbG8="/);
   assert.match(html, /Custom process[\s\S]*P1[\s\S]*Start[\s\S]*25%[\s\S]*P2/);
+  vm.runInContext("state.settings.invoiceTeam.employees[0].photo = ''", context);
+  assert.doesNotMatch(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot,true)', context), /invoice-escalation-photo/);
 });
 
 test('invoice escalation shows an ordered calling path with photos and safe contact details', () => {
