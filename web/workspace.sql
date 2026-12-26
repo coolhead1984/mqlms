@@ -849,11 +849,11 @@ create or replace function public.quote_studio_portal_cleanup()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
   if tg_op = 'DELETE' then
-    delete from public.quote_studio_portal_projects;
+    delete from public.quote_studio_portal_projects where project_id is not null;
     return old;
   end if;
   if coalesce(old.data->>'workspaceResetId', '') is distinct from coalesce(new.data->>'workspaceResetId', '') then
-    delete from public.quote_studio_portal_projects;
+    delete from public.quote_studio_portal_projects where project_id is not null;
   else
     delete from public.quote_studio_portal_projects p
     where not exists (

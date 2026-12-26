@@ -55,6 +55,28 @@ test('project file audits are private and use revision-checked shared saves', as
   await assert.rejects(save('Unknown', '', 2), /Invalid audit record/);
 });
 
+test('workspace reset and deletion qualify portal cleanup deletes and remove all portal records', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const definition = (await db.query(
+    "select pg_get_functiondef('public.quote_studio_portal_cleanup()'::regprocedure) as definition"
+  )).rows[0].definition;
+  const deletes = [...definition.matchAll(/delete\s+from\s+public\.quote_studio_portal_projects\b([^;]*);/gi)];
+  assert.equal(deletes.length, 3);
+  assert.ok(deletes.every((statement) => /\bwhere\b/i.test(statement[1])));
+
+  await db.query("insert into public.quote_studio_workspace(id,revision,data) values (true,1,$1::jsonb)",
+    [JSON.stringify({ workspaceResetId: '', projects: [{ id: 'p1' }, { id: 'p2' }] })]);
+  await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values ('p1',1),('p2',1)");
+  await db.query("update public.quote_studio_workspace set data = $1::jsonb where id",
+    [JSON.stringify({ workspaceResetId: 'reset', projects: [] })]);
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 0);
+
+  await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values ('p3',1)");
+  await db.exec('delete from public.quote_studio_workspace where id');
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 0);
+});
+
 test('project portal assignments and customer tokens are isolated, revocable and removed with projects', async (t) => {
   const db = await database();
   t.after(() => db.close());
