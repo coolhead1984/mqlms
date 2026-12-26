@@ -4536,10 +4536,6 @@ td > span.field-help,
     gap: 9px;
   }
 
-  .local-badge {
-    display: none;
-  }
-
   .account-name {
     max-width: 90px;
     font-size: 11px;
@@ -5359,10 +5355,6 @@ td > span.field-help,
 
   .lead-editor {
     scroll-margin-top: 125px;
-  }
-
-  .local-badge {
-    display: none;
   }
 
   .page-content {
@@ -6586,10 +6578,6 @@ td > span.field-help,
     font-size: 19px;
   }
 
-  .dashboard-compact .page-heading > .button {
-    display: none;
-  }
-
   .application .dashboard-compact .dashboard-summary {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 5px;
@@ -6602,13 +6590,6 @@ td > span.field-help,
   }
 
   .dashboard-compact .stat-icon {
-    display: none;
-  }
-
-  .dashboard-compact .dashboard-stat-quoted,
-  .dashboard-compact .dashboard-stat-invoiced,
-  .dashboard-compact .dashboard-stat-catalog,
-  .dashboard-compact .stat-detail {
     display: none;
   }
 
@@ -6969,16 +6950,18 @@ td > span.field-help,
   .application .topbar-right,
   .application .topbar-right:has(> .button:not([hidden])) {
     grid-column: 1 / -1;
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     min-width: 0;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 6px 12px;
+    align-items: center;
+    gap: 6px 8px;
   }
-  .application .topbar-right:has(#accountName[hidden]):not(:has(#webSignOutAction:not([hidden]))) { display: none; }
+  .application .topbar-right .topbar-status { grid-column: 1; grid-row: 1; min-width: 0; }
+  .application .topbar-right .local-badge { min-width: 0; max-width: 100%; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+  .application .topbar-right .local-dot { flex: 0 0 7px; }
   .application .topbar-right :is(#newLeadAction, #newQuoteAction) { display: none; }
-  .application .topbar-right .account-name { max-width: calc(100% - 90px); font-size: 13px; }
-  .application .topbar-right #webSignOutAction { min-width: 76px; min-height: 44px; font-size: 13px; }
+  .application .topbar-right .account-name { grid-column: 2; grid-row: 1; max-width: 90px; font-size: 13px; }
+  .application .topbar-right #webSignOutAction { grid-column: 3; grid-row: 1; min-width: 76px; min-height: 44px; font-size: 13px; }
   .application .topbar:has(#webSignOutAction:not([hidden])) .breadcrumb { display: block; }
   .application .mobile-sign-out:not([hidden]) {
     display: flex;
@@ -7934,16 +7917,15 @@ td > span.field-help,
     grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
   }
 
-  .pf-head,
-  .pf-view-list .pf-item {
-    grid-template-columns: 28px minmax(0, 1fr) 76px;
-  }
-
-  .pf-head > :nth-child(2),
-  .pf-head > :nth-child(4),
-  .pf-view-list :is(.pf-type, .pf-modified) {
-    display: none;
-  }
+  .pf-head { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 0 8px; }
+  .pf-head > :first-child { grid-column: auto; }
+  .pf-sort { font-size: 10px; text-align: center; }
+  .pf-view-list .pf-item { grid-template-columns: 28px minmax(0, 1fr) auto; gap: 4px 8px; }
+  .pf-view-list .pf-icon { grid-column: 1; grid-row: 1 / span 2; }
+  .pf-view-list :is(.pf-name, .pf-name-form) { grid-column: 2 / -1; grid-row: 1; }
+  .pf-view-list .pf-type { grid-column: 2; grid-row: 2; }
+  .pf-view-list .pf-size { grid-column: 3; grid-row: 2; }
+  .pf-view-list .pf-modified { grid-column: 2 / -1; grid-row: 3; }
 }
 
 @media screen and (max-width: 820px) {
@@ -8390,10 +8372,10 @@ td > span.field-help,
     line-height: 1.35;
   }
 
-  /* Top bar: one 48px row - menu, title, account. */
+  /* Keep connection status readable below the menu and title. */
   html body .application .topbar {
     min-height: 48px;
-    grid-template-columns: 36px minmax(0, 1fr) auto;
+    grid-template-columns: 36px minmax(0, 1fr);
     align-items: center;
     gap: 8px;
     padding-top: 4px;
@@ -8417,15 +8399,13 @@ td > span.field-help,
 
   html body .application .topbar-right,
   html body .application .topbar-right:has(> .button:not([hidden])) {
-    grid-column: auto;
+    grid-column: 1 / -1;
     min-width: 0;
-    flex-wrap: nowrap;
-    justify-content: flex-end;
     gap: 6px;
   }
 
   html body .application .topbar-right .account-name {
-    max-width: 110px;
+    max-width: 75px;
     overflow: hidden;
     color: var(--muted);
     font-size: 11px;

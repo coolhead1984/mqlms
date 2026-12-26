@@ -102,6 +102,15 @@ test('cloud status and save messages use workspace wording without modifying use
   assert.equal(elements.get('toast').textContent,'Customer Google Drive Designs saved.');
 });
 
+test('mobile styles do not hide connection statuses, dashboard summaries or file sorting controls', () => {
+  const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.doesNotMatch(css, /\.local-badge\s*\{[^}]*display:\s*none\s*;/);
+  assert.doesNotMatch(css, /\.topbar-right:has\(#accountName\[hidden\]\)[^{]*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(css, /\.dashboard-compact \.dashboard-stat-(?:quoted|invoiced|catalog)[^{]*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(css, /\.dashboard-compact \.page-heading\s*>\s*\.button\s*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(css, /\.pf-head\s*>\s*:nth-child\([24]\)[^{]*\{[^}]*display:\s*none/);
+});
+
 test('web build produces cloud and isolated demo shells without Drive claims', () => {
   const writes = new Map();
   const copied = [];

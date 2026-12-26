@@ -2,7 +2,7 @@
 
 A browser-based quotation, invoice, lead and project management app for La Casa Interiors.
 
-On phones, use the bottom navigation or **More** menu to reach modules. Swipe report and settings tabs sideways for more sections, and swipe the A4 quotation preview sideways to see the full page. Scrollbars are hidden; on a computer, use the mouse wheel or trackpad to scroll, and use Shift + mouse wheel or the arrow keys on a focused table or preview to scroll sideways.
+On phones, use the bottom navigation or **More** menu to reach all modules available to your role, including WhatsApp. Workspace and (where permitted) WhatsApp connection messages appear below the top bar. Swipe report and settings tabs sideways for more sections, and swipe the A4 quotation preview sideways to see the full page. Scrollbars are hidden; on a computer, use the mouse wheel or trackpad to scroll, and use Shift + mouse wheel or the arrow keys on a focused table or preview to scroll sideways.
 
 The dashboard visualizes quotations, leads, projects, invoice payment status, bookkeeping and library coverage. Recent quotations and workflow, along with chart explanations, can be expanded from the compact overview. Small screens, expanded details, or additional data may require scrolling. Package quotation values are alternatives, not amounts to add together. The bookkeeping comparison covers the opening date through today in the bookkeeping currency; it excludes independent project payments and invoices in other currencies.
 
