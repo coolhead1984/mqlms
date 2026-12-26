@@ -72,7 +72,7 @@ Roles with the **WhatsApp** module can open the WhatsApp inbox in the real works
 7. Apply the latest `web/workspace.sql` in the Supabase SQL editor. Then set the secrets and deploy both functions:
 
 ```powershell
-supabase secrets set WHATSAPP_PHONE_NUMBER_ID=<phone number id> WHATSAPP_ACCESS_TOKEN=<permanent token> WHATSAPP_GRAPH_VERSION=v21.0 WHATSAPP_APP_SECRET=<app secret> WHATSAPP_WEBHOOK_VERIFY_TOKEN=<random text you choose>
+supabase secrets set WHATSAPP_PHONE_NUMBER_ID=<phone number id> WHATSAPP_ACCESS_TOKEN=<permanent token> WHATSAPP_GRAPH_VERSION=v25.0 WHATSAPP_APP_SECRET=<app secret> WHATSAPP_WEBHOOK_VERIFY_TOKEN=<random text you choose>
 supabase functions deploy whatsapp --no-verify-jwt
 supabase functions deploy whatsapp-webhook --no-verify-jwt
 ```
