@@ -137,6 +137,7 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   assert.match(writes.get('index.html'), /data-nav="utility-tools"/);
   assert.match(writes.get('index.html'), /web\/utility-tools\.js/);
   assert.match(writes.get('index.html'), /data-nav="whatsapp"[^>]*hidden/);
+  assert.match(writes.get('index.html'), /data-nav="catalog"[\s\S]*?<\/button>\s*<div class="nav-group" id="utilityNavigation" hidden>[\s\S]*?id="utilityNavItems" hidden>\s*<button[^>]*data-nav="whatsapp"[\s\S]*?data-nav="site-work"[\s\S]*?data-nav="project-files"[\s\S]*?data-nav="utility-tools"[\s\S]*?<\/div>\s*<\/div>\s*<button[^>]*data-nav="settings"/);
   assert.match(writes.get('index.html'), /web\/whatsapp\.js[\s\S]*web\/bridge\.js/);
   assert.ok(copied.includes('whatsapp.js'));
   assert.ok(copied.includes('qrcode.js'));

@@ -35,7 +35,7 @@ test('utility tools load groups and generate editable project details', async ()
     calls.push(body);
     return {groups:[{id:'group_1',subject:'Home <group>'}],after:null};
   }});
-  assert.match(render(), /Utility Tools/);
+  assert.match(render(), /WhatsApp groups/);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls[0].action, 'list');
   assert.match(select.innerHTML, /Home &lt;group>/);

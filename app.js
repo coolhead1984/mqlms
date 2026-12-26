@@ -2255,6 +2255,7 @@ let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
 let quoteSearch = '';
 let sidebarCollapsed = true;
+let utilityNavigationOpen = false;
 let editingCatalogItemId = '';
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
@@ -2834,6 +2835,13 @@ function storageCopy(desktop, web, demo) {
   return window.quoteStudioDemoEnabled ? demo : window.quoteStudioWebEnabled ? web : desktop;
 }
 
+function setUtilityNavigationOpen(open) {
+  utilityNavigationOpen = open;
+  const items = document.getElementById('utilityNavItems');
+  if (items) items.hidden = !open;
+  document.getElementById('utilityNavToggle')?.setAttribute?.('aria-expanded', String(open));
+}
+
 function setSidebarCollapsed(collapsed, persist = true) {
   sidebarCollapsed = collapsed;
   document.body?.classList?.toggle('sidebar-collapsed', collapsed);
@@ -3408,6 +3416,13 @@ function updateNavigation() {
   if (salesNavigation) {
     salesNavigation.hidden = ![...salesNavigation.querySelectorAll('[data-nav]')].some((button) => !button.hidden);
   }
+  const utilityNavigation = document.getElementById('utilityNavigation');
+  if (utilityNavigation) {
+    const items = [...utilityNavigation.querySelectorAll('[data-nav]')];
+    utilityNavigation.hidden = !items.some((button) => !button.hidden);
+    if (items.some((button) => button.dataset.nav === activeNavigation)) utilityNavigationOpen = true;
+    setUtilityNavigationOpen(utilityNavigationOpen);
+  }
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
 }
@@ -3512,7 +3527,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     projects: 'Project management',
     'project-files': 'Project Files',
     'site-work': 'Site work',
-    'utility-tools': 'Utility Tools',
+    'utility-tools': 'WhatsApp groups',
     whatsapp: 'WhatsApp',
     reports: 'Reports',
     bookkeeping: 'Bookkeeping',
@@ -11787,6 +11802,13 @@ function handleAction(button) {
   const action = button.dataset.action;
 
   if (action === 'toggle-sidebar') return setSidebarCollapsed(!sidebarCollapsed);
+  if (action === 'toggle-utility-nav') {
+    if (sidebarCollapsed && !window.matchMedia('(max-width: 820px)').matches) {
+      setSidebarCollapsed(false);
+      return setUtilityNavigationOpen(true);
+    }
+    return setUtilityNavigationOpen(!utilityNavigationOpen);
+  }
   if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
 
   const requiredPermission = ACTION_PERMISSIONS[action];

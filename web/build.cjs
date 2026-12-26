@@ -49,23 +49,32 @@ const html = original
   .replace('GOOGLE DRIVE HISTORY', 'CLOUD WORKSPACE')
   .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Sign in to access your cloud workspace.')
   .replace('Google Drive required', 'Sign in required')
-  .replace('        <button class="nav-link" type="button" data-nav="bookkeeping"', `        <button class="nav-link" type="button" data-nav="project-files" title="Project Files" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-          <span>Project Files</span>
-        </button>
-        <button class="nav-link" type="button" data-nav="site-work" title="Site work" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9H3zM9 20v-6h6v6"/></svg>
-          <span>Site work</span>
-        </button>
-        <button class="nav-link" type="button" data-nav="utility-tools" title="Utility Tools" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6a5 5 0 0 0-7 6L3 16l5 5 4-4a5 5 0 0 0 6-7l-3 3-3-3z"/></svg>
-          <span>Utility Tools</span>
-        </button>
-        <button class="nav-link" type="button" data-nav="whatsapp" title="WhatsApp" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/></svg>
-          <span>WhatsApp</span>
-        </button>
-        <button class="nav-link" type="button" data-nav="bookkeeping"`)
+  .replace('        <button class="nav-link" type="button" data-nav="settings"', `        <div class="nav-group" id="utilityNavigation" hidden>
+          <button class="nav-link nav-group-toggle" id="utilityNavToggle" type="button" data-action="toggle-utility-nav" aria-expanded="false" aria-controls="utilityNavItems" title="Utility tools">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6a5 5 0 0 0-7 6L3 16l5 5 4-4a5 5 0 0 0 6-7l-3 3-3-3z"/></svg>
+            <span>Utility tools</span>
+            <svg class="nav-group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <div class="nav-group-items" id="utilityNavItems" hidden>
+            <button class="nav-link" type="button" data-nav="whatsapp" title="WhatsApp" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/></svg>
+              <span>WhatsApp</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="site-work" title="Site work" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9H3zM9 20v-6h6v6"/></svg>
+              <span>Site work</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="project-files" title="Project Files" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              <span>Project Files</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="utility-tools" title="WhatsApp groups" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1zM16 5.5a3 3 0 0 1 0 5.8M17 14a4.5 4.5 0 0 1 3.5 4.4v.6h-3"/></svg>
+              <span>WhatsApp groups</span>
+            </button>
+          </div>
+        </div>
+        <button class="nav-link" type="button" data-nav="settings"`)
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
     '  <script src="web/config.js"></script>',

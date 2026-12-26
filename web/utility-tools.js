@@ -70,7 +70,7 @@ window.installQuoteStudioUtilityTools = ({client, userId, workspace, sessionVers
       attempted.clear();
     }
     if (!loaded && !loading) void refresh();
-    return `<div class="page-heading"><div><p class="eyebrow">Workspace</p><h1>Utility Tools</h1>
+    return `<div class="page-heading"><div><p class="eyebrow">Utility tools</p><h1>WhatsApp groups</h1>
       <p>Admin tools for project coordination.</p></div></div>
       <section class="section-card"><div class="section-card-heading"><h2>WhatsApp project groups</h2></div>
         <div class="section-card-body settings-stack">
