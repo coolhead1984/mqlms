@@ -446,6 +446,38 @@ test('Admin bank configuration is verified in cloud and preserves existing trans
   assert.equal(vm.runInContext('driveHistoryReady',context),false);
 });
 
+test('bank balance adjustments persist through the cloud bridge with verified income and expense entries', async () => {
+  const {context,handlers,remote} = harness();
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
+    openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100',
+    bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}})`,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const openings = structuredClone(remote.data.bookkeeping.accounts);
+  const revision = remote.revision;
+  for (const [actual,type,cents] of [['100.05','income',5],['99.95','expense',10]]) {
+    context.actual = actual;
+    assert.equal(await vm.runInContext(`submitBookkeeping({
+      dataset:{bookkeepingForm:'balance-adjustment'},reportValidity:()=>true,querySelector:()=>({disabled:false}),
+      values:{accountId:'bank1',date:'2025-01-10',actualBalance:actual,reason:'Bank statement reconciliation'}})`,context),true);
+    const posted = remote.data.bookkeeping.entries.find((entry) => entry.type === type);
+    assert.equal(posted.amountCents,cents);
+    assert.equal(posted.ledgerAccountName,`Bank/cash adjustment ${type}`);
+    assert.match(posted.sourceId,/^balance-adjustment-/);
+    assert.equal(vm.runInContext("bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-10').balances.get('bank1')",context),
+      Math.round(Number(actual)*100));
+    assert.match(vm.runInContext('toast.textContent',context),/saved and verified/);
+  }
+  assert.equal(remote.revision,revision+2);
+  assert.deepEqual(remote.data.bookkeeping.accounts,openings);
+  assert.equal(remote.data.bookkeeping.entries.length,2);
+});
+
 test('bookkeeping reset preserves invoices and rejects stale bookkeeping after verification', async () => {
   const { context, handlers, remote } = harness();
   context.confirm = () => true;

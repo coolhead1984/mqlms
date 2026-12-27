@@ -954,7 +954,9 @@ function bookkeepingAmount(value, allowZero = false) {
 
 function defaultExpenseCategories() {
   return [['vendor-expense', 'Vendor payment', 'expense'], ['office-expense', 'Office expense', 'expense'], ['salary', 'Salary expense', 'expense'],
-    ['other-income', 'Other income', 'income'], ['loans', 'Loans and borrowings', 'liability']]
+    ['other-income', 'Other income', 'income'], ['loans', 'Loans and borrowings', 'liability'],
+    ['bank-cash-adjustment-income', 'Bank/cash adjustment income', 'income'],
+    ['bank-cash-adjustment-expense', 'Bank/cash adjustment expense', 'expense']]
     .map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: '' }));
 }
 
@@ -1001,6 +1003,8 @@ function normalizeExpenseCategories(value) {
     entries = [...value.map((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type) ? { ...entry, type: 'expense' } : entry),
       ...defaultExpenseCategories().filter((entry) => entry.type !== 'expense' && !ids.has(entry.id) && !names.has(entry.name.toLocaleLowerCase()))];
   }
+  entries = [...entries,...defaultExpenseCategories().filter((account) => account.id.startsWith('bank-cash-adjustment-')
+    && !entries.some((entry) => entry?.id === account.id || String(entry?.name || '').trim().toLocaleLowerCase() === account.name.toLocaleLowerCase()))];
   const categories = entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
@@ -5007,6 +5011,129 @@ function bookkeepingEntry(type, values = {}) {
   };
 }
 
+function bookkeepingBalancePosition(data, accountId, date) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  const account = book?.accounts.find((entry) => entry.id === accountId);
+  if (!account) throw new Error('Choose a business bank or cash account.');
+  if (!validAccountingDate(date) || date < (account.openingDate || book.openingDate) || date > localDateString()) {
+    throw new Error('Choose an adjustment date between the account opening date and today.');
+  }
+  const totals = bookkeepingData(data, {preset:'all',start:'',end:''}, date);
+  return {account, currency:book.currency, balanceCents:totals.balances.get(accountId),
+    unallocated:totals.unallocated.length, missingPaymentDates:totals.missingPaymentDates};
+}
+
+function bookkeepingBalanceAdjustment(data, accountId, date, actualValue) {
+  const position = bookkeepingBalancePosition(data, accountId, date);
+  if (position.unallocated || position.missingPaymentDates) {
+    throw new Error('Assign received-in accounts and valid dates to all invoice payments before adjusting balances.');
+  }
+  const text = String(actualValue).trim();
+  const actualCents = bookkeepingAmount(text.replace(/^-/, ''), true) * (text.startsWith('-') ? -1 : 1);
+  if (accountId === 'cash' && actualCents < 0) throw new Error('Actual cash balance cannot be negative.');
+  const differenceCents = actualCents - position.balanceCents;
+  if (!Number.isSafeInteger(differenceCents) || Math.abs(differenceCents) > ACCOUNTING_MAX_CENTS) {
+    throw new Error('The balance adjustment exceeds the supported amount.');
+  }
+  return {...position, actualCents, differenceCents};
+}
+
+function bookkeepingBalanceAdjustmentLedger(data, type, allowDisabled = false) {
+  const name = `Bank/cash adjustment ${type}`;
+  const accounts = normalizeExpenseCategories(data.settings.expenseCategories);
+  const account = accounts.find((entry) => entry.id === `bank-cash-adjustment-${type}`)
+    || accounts.find((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  if (!account || (!account.active && !allowDisabled) || account.type !== type) {
+    throw new Error(`An Admin must enable a valid ${name} ledger account in Settings before recording this adjustment.`);
+  }
+  return account;
+}
+
+function bookkeepingBalanceAdjustmentEntry(data, adjustment, date, reason, allowDisabled = false) {
+  const type = adjustment.differenceCents > 0 ? 'income' : 'expense';
+  const ledger = bookkeepingBalanceAdjustmentLedger(data, type, allowDisabled);
+  return bookkeepingEntry(type, {date,accountId:adjustment.account.id,amountCents:Math.abs(adjustment.differenceCents),
+    ledgerAccountId:ledger.id,ledgerAccountName:ledger.name,party:'Balance adjustment',
+    sourceId:makeId('balance-adjustment'),
+    description:`Book ${(adjustment.balanceCents/100).toFixed(2)} -> actual ${(adjustment.actualCents/100).toFixed(2)}. ${reason}`});
+}
+
+function renderBookkeepingBalanceAdjustment(book, balances) {
+  if (!hasPermission('accounting.edit')) return '';
+  const enabled = driveHistoryReady && navigator.onLine;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Adjust bank or cash balance</h2><p>Record a genuine difference without changing opening balances or existing transactions.</p></div></div>
+    <div class="section-card-body"><form data-bookkeeping-form="balance-adjustment"><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Account</span><select class="form-control" name="accountId" data-balance-adjustment-input required>${bookkeepingAccountOptions(book,book.accounts[0].id,false)}</select></label>
+      <label class="field-group"><span class="field-label">Adjustment date (end of day)</span><input class="form-control" type="date" name="date" data-balance-adjustment-input min="${escapeHtml(book.accounts[0].openingDate || book.openingDate)}" max="${localDateString()}" value="${localDateString()}" required></label>
+      <label class="field-group"><span class="field-label">Actual balance (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="actualBalance" data-balance-adjustment-input min="-1000000000" max="1000000000" step="0.01" required></label>
+      <label class="field-group form-span-2"><span class="field-label">Reason</span><input class="form-control" name="reason" maxlength="360" required></label>
+    </div><p data-balance-adjustment-preview role="status">Book balance today: ${money(balances.get(book.accounts[0].id)/100,book.currency)}. Enter the actual balance to preview the difference.</p>
+    <p class="report-notice" data-balance-adjustment-error role="alert" hidden></p>
+    <button class="button button-primary" type="submit">Record balance adjustment</button></fieldset></form>
+    <p class="field-help">Excess is adjustment income; shortage is adjustment expense, affecting profit and loss. Check missing transactions, charges, uncleared payments and transfers first. Negative bank balances are allowed for overdrafts. Reverse an incorrect adjustment from the list below. Later or backdated transactions can change a reconciled balance again.</p></div></section>`;
+}
+
+function updateBookkeepingBalanceAdjustment(form) {
+  const values = new FormData(form);
+  const preview = form.querySelector('[data-balance-adjustment-preview]');
+  const error = form.querySelector('[data-balance-adjustment-error]');
+  try {
+    const account = state.bookkeeping.accounts.find((entry) => entry.id === values.get('accountId'));
+    form.elements.namedItem('date').min = account?.openingDate || state.bookkeeping.openingDate;
+    const actual = String(values.get('actualBalance') || '').trim();
+    const adjustment = actual ? bookkeepingBalanceAdjustment(state, values.get('accountId'), values.get('date'), actual) : null;
+    const position = adjustment || bookkeepingBalancePosition(state, values.get('accountId'), values.get('date'));
+    if (!actual) preview.textContent = `Book balance: ${money(position.balanceCents/100,position.currency)}. Enter the actual balance to preview the difference.`;
+    else {
+      preview.textContent = `Book balance: ${money(position.balanceCents/100,position.currency)}. ${adjustment.differenceCents === 0
+        ? 'Balances match; no adjustment is needed.'
+        : `${adjustment.differenceCents > 0 ? 'Excess / adjustment income' : 'Shortage / adjustment expense'}: ${money(Math.abs(adjustment.differenceCents)/100,position.currency)}.`}`;
+    }
+    error.hidden = true;
+    error.textContent = '';
+  } catch (failure) {
+    preview.textContent = '';
+    error.hidden = false;
+    error.textContent = failure instanceof Error ? failure.message : 'The balance adjustment could not be calculated.';
+  }
+}
+
+async function saveBookkeepingBalanceAdjustment(form) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  if (!form.reportValidity()) return;
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const values = new FormData(form);
+  const accountId = String(values.get('accountId') || '');
+  const date = String(values.get('date') || '');
+  const actual = String(values.get('actualBalance') || '').trim();
+  const reason = String(values.get('reason') || '').trim();
+  let adjustment, ledger;
+  try {
+    if (!reason || reason.length > 360) throw new Error('Enter an adjustment reason of 1-360 characters.');
+    adjustment = bookkeepingBalanceAdjustment(state, accountId, date, actual);
+    if (adjustment.differenceCents) ledger = bookkeepingBalanceAdjustmentLedger(state, adjustment.differenceCents > 0 ? 'income' : 'expense');
+  } catch (failure) {
+    return showToast(failure instanceof Error ? failure.message : 'The balance adjustment is invalid.', true);
+  }
+  if (!adjustment.differenceCents) return showToast('Balances match; no adjustment is needed.');
+  const type = adjustment.differenceCents > 0 ? 'income' : 'expense';
+  const ledgerName = ledger.name;
+  if (!window.confirm(`Adjust ${adjustment.account.name} at the end of ${date} from ${money(adjustment.balanceCents/100,adjustment.currency)} to ${money(adjustment.actualCents/100,adjustment.currency)}?\n\nRecord ${money(Math.abs(adjustment.differenceCents)/100,adjustment.currency)} as ${ledgerName}. This affects profit and loss; opening balances and existing transactions stay unchanged.\n\nReason: ${reason}`)) return;
+  button.disabled = true;
+  try {
+    return await commitSharedChange((data) => {
+      const latest = bookkeepingBalanceAdjustment(data, accountId, date, actual);
+      const book = normalizeBookkeeping(data.bookkeeping);
+      const entry = bookkeepingBalanceAdjustmentEntry(data, latest, date, reason);
+      data.bookkeeping = normalizeBookkeeping({...book,entries:[...book.entries,entry]});
+    }, 'Balance adjustment saved and verified.', 'accounting.edit', 'balance adjustment',
+    (data) => [bookkeepingBalancePosition(data, accountId, date),bookkeepingBalanceAdjustmentLedger(data,type)]);
+  } finally { button.disabled = false; }
+}
+
 let bookkeepingSellAssetId = '';
 
 function updateBookkeepingAssetPurchaseDate(form) {
@@ -5166,6 +5293,7 @@ function bookkeepingEntryFromValues(book, type, read) {
 }
 
 function submitBookkeeping(form) {
+  if (form.dataset.bookkeepingForm === 'balance-adjustment') return saveBookkeepingBalanceAdjustment(form);
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
     return showToast('A connected bookkeeping editor is required.', true);
   }
@@ -6257,6 +6385,8 @@ function renderBookkeeping() {
       <div class="stat-grid">${[['Customer advances held (liability)', data.customerAdvances], ['Vendor bills due (liability)', data.billRows.reduce((total, bill) => total + bill.dueCents, 0)], ['Other liabilities', data.liabilitiesCents]].map(([label, cents]) =>
         `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${money(cents / 100, book.currency)}</div></div></article>`).join('')}</div>
       <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
+      ${renderBookkeepingBalanceAdjustment(book,data.balances)}
+      ${data.entries.some((entry) => entry.sourceId?.startsWith('balance-adjustment-')) ? recordSection('Balance adjustments',data.entries.filter((entry) => entry.sourceId?.startsWith('balance-adjustment-'))) : ''}
       ${renderBookkeepingOpeningBalances()}
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
@@ -6705,6 +6835,19 @@ function addSampleBookkeeping(sample) {
       create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
     ]
   });
+  addSampleBalanceAdjustments(sample, date);
+}
+
+function addSampleBalanceAdjustments(data, date) {
+  for (const [accountId, differenceCents, reason] of [
+    ['bank2', 2500, 'Fictional reconciliation excess'],
+    ['cash', -1250, 'Fictional cash-count shortage']
+  ]) {
+    const position = bookkeepingBalancePosition(data, accountId, date);
+    // Fictional historical entries may reference disabled ledger accounts without re-enabling them.
+    const entry = bookkeepingBalanceAdjustmentEntry(data,{...position,differenceCents,actualCents:position.balanceCents+differenceCents}, date, reason, true);
+    data.bookkeeping = normalizeBookkeeping({...data.bookkeeping,entries:[...data.bookkeeping.entries,entry]});
+  }
 }
 
 const SAMPLE_BOOK_LEDGERS = [
@@ -6837,7 +6980,9 @@ function makeSampleBooks(data, today = localDateString()) {
     ],
     entries
   });
-  return { bookkeeping, ledgerVendors: normalizeLedgerVendors(vendors), expenseCategories: normalizeExpenseCategories(categories) };
+  const sample = {...data,bookkeeping};
+  addSampleBalanceAdjustments(sample, today);
+  return { bookkeeping:sample.bookkeeping, ledgerVendors: normalizeLedgerVendors(vendors), expenseCategories: normalizeExpenseCategories(categories) };
 }
 
 function makeSampleHistory(base) {
@@ -14801,6 +14946,10 @@ document.addEventListener('input', (event) => {
     showToast('Your assigned role does not have permission to change this information.', true);
     return;
   }
+  if (target.dataset.balanceAdjustmentInput !== undefined) {
+    updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
+    return;
+  }
 
   if (target.id === 'termsEditor') {
     saveTermsEditor(target);
@@ -15055,6 +15204,10 @@ document.addEventListener('change', (event) => {
     const file = target.files?.[0];
     target.value = '';
     if (file) void importCatalogCsv(file);
+    return;
+  }
+  if (target.dataset.balanceAdjustmentInput !== undefined) {
+    updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.vendorImport !== undefined) {

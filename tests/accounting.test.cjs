@@ -65,6 +65,208 @@ const bookkeepingFixture = `
   const period = {preset:'custom', start:'2025-01-01', end:'2025-01-31'};
 `;
 
+const balanceAdjustmentFixture = `
+  ${bookkeepingFixture}
+  invoice.payments = invoice.payments.filter((payment) => payment.id !== 'unallocated');
+  state.bookkeeping.entries.push(makeEntry('allocation','later-allocation',{invoiceId:'invoice',paymentId:'later',accountId:'bank1'}));
+  state = hydrateState(state);
+  driveAccountEmail = 'admin@example.test'; driveHistoryReady = true;
+  let remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+  let uploads = 0, lastMessage = '', confirmation = '';
+  const originalBook = JSON.parse(JSON.stringify(state.bookkeeping));
+  const originalInvoices = JSON.parse(JSON.stringify(state.invoices));
+  const button = {disabled:false};
+  const form = {dataset:{bookkeepingForm:'balance-adjustment'},
+    values:{accountId:'bank1',date:'2025-01-10',actualBalance:'90.05',reason:'Reconciliation difference'},
+    reportValidity:() => true,querySelector:() => button};
+  window.confirm = (message) => {confirmation=message;return true;};
+  saveState = () => true; showView = () => {}; showToast = (message) => {lastMessage=message;}; setDriveStatus = () => {};
+  getDriveAccessToken = async () => 'synthetic';
+  findOrCreateDriveFolder = async () => ({id:'folder'}); findDriveFile = async () => ({id:'backup'});
+  loadDriveBackup = async () => hydrateState(JSON.parse(JSON.stringify(remoteData)));
+  uploadDriveFile = async (token,folder,name,contents) => {uploads++;remoteData=JSON.parse(contents);};
+`;
+
+function adjustmentContext() {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key] ?? null; }
+  };
+  vm.runInContext(balanceAdjustmentFixture, context);
+  return context;
+}
+
+test('balance adjustments post precise dated excess, shortage, zero and overdraft balances without rewriting history', async () => {
+  for (const [actual, difference] of [['90.05',205],['80.01',-799],['0',-8800],['-2.15',-9015]]) {
+    const context = adjustmentContext();
+    context.actual = actual;
+    vm.runInContext('form.values.actualBalance = actual',context);
+    assert.equal(await vm.runInContext('submitBookkeeping(form)',context),true,vm.runInContext('lastMessage',context));
+    const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+      const posted = state.bookkeeping.entries.find((entry) => entry.sourceId?.startsWith('balance-adjustment-'));
+      const onDate = bookkeepingData(state,period,'2025-01-10');
+      const before = bookkeepingData(state,period,'2025-01-09');
+      const later = bookkeepingData(state,{preset:'all',start:'',end:''},'2025-02-01');
+      businessReportTab = 'balance-sheet'; businessReportPeriod = {preset:'all',start:'',end:''};
+      return {posted,uploads,confirmation,lastMessage,buttonDisabled:button.disabled,
+        balance:onDate.balances.get('bank1'),before:before.balances.get('bank1'),later:later.balances.get('bank1'),
+        others:[onDate.balances.get('bank2'),onDate.balances.get('cash')],
+        income:onDate.otherIncomeCents,expense:onDate.directExpenseCents,report:renderReports(),
+        preserved:sameJsonData(state.invoices,originalInvoices)
+          && sameJsonData(state.bookkeeping.accounts,originalBook.accounts)
+          && originalBook.entries.every((entry) => state.bookkeeping.entries.some((item) => sameJsonData(item,entry)))};
+    })())`,context));
+    assert.equal(result.posted.type,difference > 0 ? 'income' : 'expense');
+    assert.equal(result.posted.amountCents,Math.abs(difference));
+    assert.equal(result.posted.ledgerAccountName,`Bank/cash adjustment ${result.posted.type}`);
+    assert.match(result.posted.description,/Book 88\.00 -> actual .*Reconciliation difference/);
+    assert.equal(result.balance,8800+difference);
+    assert.equal(result.before,10000);
+    assert.equal(result.later,9500+difference);
+    assert.deepEqual(result.others,[0,500]);
+    assert.equal(result.income,Math.max(difference,0));
+    assert.equal(result.expense,1000+Math.max(-difference,0));
+    assert.equal(result.preserved,true);
+    assert.equal(result.uploads,1);
+    assert.equal(result.buttonDisabled,false);
+    assert.match(result.confirmation,/end of 2025-01-10.*|opening balances and existing transactions stay unchanged/s);
+    assert.match(result.lastMessage,/saved and verified/);
+    assert.match(result.report,/Balanced ✔/);
+    vm.runInContext("voidBookkeepingEntry(state.bookkeeping.entries.find((entry) => entry.sourceId?.startsWith('balance-adjustment-')).id)",context);
+    assert.equal(vm.runInContext("bookkeepingData(state,period,'2025-01-10').balances.get('bank1')",context),8800);
+    assert.match(vm.runInContext('renderReports()',context),/Balanced ✔/);
+  }
+});
+
+test('balance adjustments reject stale postings and receipts, and do not report unverified saves as success', async () => {
+  for (const scenario of ['stale-entry','stale-receipt','stale-ledger','unverified','unrelated']) {
+    const context = adjustmentContext();
+    context.scenario = scenario;
+    vm.runInContext(`
+      if (scenario === 'stale-entry' || scenario === 'unrelated') remoteData.bookkeeping.entries.push(
+        makeEntry('income','concurrent',{accountId:scenario === 'unrelated' ? 'bank2' : 'bank1',amountCents:100,
+          ledgerAccountId:'other-income',ledgerAccountName:'Other income'}));
+      if (scenario === 'stale-receipt') {
+        remoteData.invoices[0].payments.push({id:'concurrent-payment',date:'2025-01-10',amount:1});
+        remoteData.bookkeeping.entries.push(makeEntry('allocation','concurrent-allocation',{
+          accountId:'bank1',invoiceId:'invoice',paymentId:'concurrent-payment'}));
+      }
+      if (scenario === 'stale-ledger') {
+        const ledger=remoteData.settings.expenseCategories.find((entry)=>entry.id==='bank-cash-adjustment-income');
+        ledger.name='Reconciliation excess';ledger.updatedAt='2099-01-01T00:00:00.000Z';
+      }
+      if (scenario === 'unverified') uploadDriveFile = async () => {uploads++;};
+    `,context);
+    const saved = await vm.runInContext('saveBookkeepingBalanceAdjustment(form)',context);
+    assert.equal(saved,scenario === 'unrelated',vm.runInContext('lastMessage',context));
+    if (scenario === 'unrelated') {
+      assert.equal(vm.runInContext("bookkeepingData(state,period,'2025-01-10').balances.get('bank2')",context),100);
+      assert.equal(vm.runInContext("bookkeepingData(state,period,'2025-01-10').balances.get('bank1')",context),9005);
+    } else {
+      assert.equal(vm.runInContext('sameJsonData(state.bookkeeping,originalBook)',context),true);
+      assert.equal(vm.runInContext('uploads',context),scenario === 'unverified' ? 1 : 0);
+      assert.match(vm.runInContext('lastMessage',context),scenario === 'unverified' ? /not confirmed/ : /changed elsewhere/);
+    }
+    assert.equal(vm.runInContext('button.disabled',context),false);
+  }
+});
+
+test('balance adjustments validate account, dates, amounts, reasons, receipts, permissions and confirmation', async () => {
+  for (const [change,message] of [
+    ["form.values.accountId='owner-account'",/business bank or cash/],
+    ["form.values.accountId='missing'",/business bank or cash/],
+    ["form.values.date='2024-12-31'",/opening date and today/],
+    ["form.values.date='2999-01-01'",/opening date and today/],
+    ["state.bookkeeping.accounts[1].openingDate='2025-01-11';form.values.accountId='bank2'",/opening date and today/],
+    ["form.values.actualBalance='1.001'",/two decimal places/],
+    ["form.values.actualBalance='1000000000.01'",/1,000,000,000/],
+    ["form.values.actualBalance='-1';form.values.accountId='cash'",/cash balance cannot be negative/],
+    ["form.values.reason='   '",/adjustment reason/],
+    ["form.values.reason='x'.repeat(361)",/adjustment reason/],
+    ["state.settings.expenseCategories.find((entry)=>entry.id==='bank-cash-adjustment-income').active=false",/Admin must enable/],
+    ["state.invoices[0].payments.push({id:'unassigned',date:'2025-01-10',amount:1})",/received-in accounts and valid dates/],
+    ["state.invoices[0].payments[1].date=''",/received-in accounts and valid dates/],
+    ["hasPermission=()=>false",/connected bookkeeping editor/],
+    ["driveHistoryReady=false",/connected bookkeeping editor/],
+    ["form.values.actualBalance='88'",/Balances match/],
+    ["window.confirm=()=>false",null]
+  ]) {
+    const context = adjustmentContext();
+    vm.runInContext(change,context);
+    await vm.runInContext('saveBookkeepingBalanceAdjustment(form)',context);
+    assert.equal(vm.runInContext('uploads',context),0,change);
+    if (message) assert.match(vm.runInContext('lastMessage',context),message,change);
+  }
+});
+
+test('balance adjustment form previews dated balances and is hidden from read-only users', () => {
+  const context = adjustmentContext();
+  vm.runInContext(`
+    const preview = {textContent:''}, error = {textContent:'',hidden:true}, dateInput = {min:''};
+    form.querySelector = (selector) => selector.includes('preview') ? preview : error;
+    form.elements = {namedItem:() => dateInput};
+    updateBookkeepingBalanceAdjustment(form);
+  `,context);
+  assert.match(vm.runInContext('preview.textContent',context),/Excess \/ adjustment income/);
+  vm.runInContext("form.values.actualBalance='0';updateBookkeepingBalanceAdjustment(form)",context);
+  assert.match(vm.runInContext('preview.textContent',context),/Shortage \/ adjustment expense/);
+  vm.runInContext("form.values.date='2025-01-09';form.values.actualBalance='100';updateBookkeepingBalanceAdjustment(form)",context);
+  assert.match(vm.runInContext('preview.textContent',context),/Balances match/);
+  vm.runInContext("form.values.actualBalance='bad';updateBookkeepingBalanceAdjustment(form)",context);
+  assert.equal(vm.runInContext('error.hidden',context),false);
+  assert.match(vm.runInContext('error.textContent',context),/valid amount/);
+  vm.runInContext("bookkeepingTab='accounts'",context);
+  assert.match(vm.runInContext('renderBookkeeping()',context),/data-bookkeeping-form="balance-adjustment"/);
+  vm.runInContext("hasPermission=(permission)=>permission==='view.accounting'",context);
+  assert.doesNotMatch(vm.runInContext('renderBookkeeping()',context),/data-bookkeeping-form="balance-adjustment"/);
+});
+
+test('balance adjustments reuse existing named ledger accounts and retain renamed ledger snapshots', async () => {
+  for (const existing of [true,false]) {
+    const context = adjustmentContext();
+    context.existing = existing;
+    vm.runInContext(`
+      const ledger=state.settings.expenseCategories.find((entry)=>entry.id==='bank-cash-adjustment-income');
+      if (existing) ledger.id='existing-adjustment-income';
+      else ledger.name='Reconciliation excess';
+      state=hydrateState(state);
+      remoteData=hydrateState(JSON.parse(JSON.stringify(state)));
+    `,context);
+    assert.equal(await vm.runInContext('saveBookkeepingBalanceAdjustment(form)',context),true,vm.runInContext('lastMessage',context));
+    assert.equal(vm.runInContext("state.bookkeeping.entries.find((entry)=>entry.sourceId?.startsWith('balance-adjustment-')).ledgerAccountId",context),
+      existing ? 'existing-adjustment-income' : 'bank-cash-adjustment-income');
+    assert.equal(vm.runInContext("state.bookkeeping.entries.find((entry)=>entry.sourceId?.startsWith('balance-adjustment-')).ledgerAccountName",context),
+      existing ? 'Bank/cash adjustment income' : 'Reconciliation excess');
+    assert.equal(vm.runInContext("state.settings.expenseCategories.filter((entry)=>entry.name==='Bank/cash adjustment income').length",context),
+      existing ? 1 : 0);
+  }
+});
+
+test('both sample generators include dated adjustment income and expense with balanced reports', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const base = makeDefaultState();
+    base.settings.expenseCategories.filter((entry)=>entry.id.startsWith('bank-cash-adjustment-')).forEach((entry)=>{entry.active=false;});
+    const sample = makeSampleHistory(base);
+    const books = makeSampleBooks(sample);
+    return [sample,{...sample,bookkeeping:books.bookkeeping}].map((data) => {
+      state=data; businessReportTab='balance-sheet'; businessReportPeriod={preset:'all',start:'',end:''};
+      const adjustments=data.bookkeeping.entries.filter((entry) => entry.sourceId?.startsWith('balance-adjustment-'));
+      return {types:adjustments.map((entry) => entry.type).sort(),
+        reasons:adjustments.every((entry) => entry.description.includes('-> actual') && entry.description.includes('Fictional')),
+        disabled:data.settings.expenseCategories.filter((entry)=>entry.id.startsWith('bank-cash-adjustment-')).every((entry)=>!entry.active),
+        balanced:renderReports().includes('Balanced ✔')};
+    });
+  })())`,context));
+  for (const sample of result) {
+    assert.deepEqual(sample.types,['expense','income']);
+    assert.equal(sample.reasons,true);
+    assert.equal(sample.disabled,true);
+    assert.equal(sample.balanced,true);
+  }
+});
+
 test('factory inventory keeps precise stock balances and rejects conflicting or negative history', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -145,8 +347,8 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
       unallocated:fullData.unallocated.length});
   })()`, context));
   const { quoteArea, quoteTotals, catalogHtml, materialsHtml, previewHtml, ...summary } = result;
-  assert.deepEqual(summary, {balances:[['bank1',6300000],['bank2',4550000],['cash',500000],['sample-bank',400000]],
-    collections:3000000, spending:1600000, receivables:2000000, advances:3000000, payable:500000,
+  assert.deepEqual(summary, {balances:[['bank1',6300000],['bank2',4552500],['cash',498750],['sample-bank',400000]],
+    collections:3000000, spending:1601250, receivables:2000000, advances:3000000, payable:500000,
     counts:[10,13,10,13,10,16], linked:true, linkedProjects:7, matchedProjects:true, multiPackage:true,
     finishes:true, selectedFinishes:true, titledClients:true, leadStatuses:true, customLeadStage:true, projectTasks:true,
     projectAddresses:true, pieceExample:true, watermarks:true, catalogLinks:true, bookkeepingChart:true, expenseSubheads:true,
@@ -1254,7 +1456,8 @@ test('both sample paths use the configured ledger accounts for expenses, income 
       return {
         accounts:ledger.every((entry) => sample.settings.expenseCategories.some((account) =>
           account.id === entry.ledgerAccountId && account.name === entry.ledgerAccountName && account.type === entry.type.split('-')[0])),
-        custom:ledger.every((entry) => !defaultExpenseCategories().some((account) => account.id === entry.ledgerAccountId)),
+        custom:ledger.filter((entry) => !entry.sourceId?.startsWith('balance-adjustment-'))
+          .every((entry) => !defaultExpenseCategories().some((account) => account.id === entry.ledgerAccountId)),
         kinds:[...new Set(ledger.map((entry) => entry.type))].sort(),
         vendorProjects:sample.bookkeeping.entries.filter((entry) => entry.vendorId)
           .every((entry) => sample.projects.some((project) => project.id === entry.projectId && projectProgressState(project).index === 2)
@@ -1267,7 +1470,7 @@ test('both sample paths use the configured ledger accounts for expenses, income 
   })()`, context));
   for (const result of results) assert.deepEqual(result, {
     accounts:true,custom:true,kinds:['asset-buy','expense','income','liability-in','liability-out'],vendorProjects:true,
-    spending:1600000,otherIncome:150000,liabilities:1500000,pending:500000,unallocated:0,workSplit:true
+    spending:1601250,otherIncome:152500,liabilities:1500000,pending:500000,unallocated:0,workSplit:true
   });
 });
 
@@ -1991,11 +2194,11 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
   assert.match(result.otherType, /Income, Expense, Liability or Asset/);
   assert.equal(result.rollback, true);
   assert.match(result.denied, /Only an Admin/);
-  assert.deepEqual(result.types, ['expense', 'expense', 'expense', 'expense', 'income', 'income', 'liability', 'liability']);
+  assert.deepEqual(result.types, ['expense', 'expense', 'expense', 'expense', 'expense', 'income', 'income', 'income', 'liability', 'liability']);
   assert.deepEqual(result.defaults, [['vendor-expense', 'expense'], ['office-expense', 'expense'], ['salary', 'expense'],
-    ['other-income', 'income'], ['loans', 'liability']]);
+    ['other-income', 'income'], ['loans', 'liability'], ['bank-cash-adjustment-income', 'income'], ['bank-cash-adjustment-expense', 'expense']]);
   assert.deepEqual(result.earlier, [['vendor-expense', 'expense', true], ['rent', 'expense', false], ['payroll', 'expense', true],
-    ['other-income', 'income', true], ['loans', 'liability', true]]);
+    ['other-income', 'income', true], ['loans', 'liability', true], ['bank-cash-adjustment-income', 'income', true], ['bank-cash-adjustment-expense', 'expense', true]]);
   assert.match(result.html, /Rent and utilities<\/strong><\/td>[\s\S]*?status-unpaid">Disabled</);
   assert.match(result.html, /Consultation fees<\/strong><\/td><td data-mobile-label="Type">Income[\s\S]*Bank loan<\/strong><\/td><td data-mobile-label="Type">Liability/);
   assert.doesNotMatch(result.html, /Vendor payment - project required|<option value="equity"/);
@@ -2071,7 +2274,8 @@ test('ledger account sync preserves independent additions and disabled accounts 
     try{mergeExpenseCategories(first.settings.expenseCategories,changed);}catch(error){conflict=error.message;}
     return JSON.stringify({categories:again.settings.expenseCategories,conflict});
   })()`, context));
-  assert.deepEqual(result.categories.map((entry) => [entry.id, entry.type]).sort(), [['fees', 'income'], ['loans', 'liability'],
+  assert.deepEqual(result.categories.map((entry) => [entry.id, entry.type]).sort(), [['bank-cash-adjustment-expense', 'expense'],
+    ['bank-cash-adjustment-income', 'income'], ['fees', 'income'], ['loans', 'liability'],
     ['office-expense', 'expense'], ['other-income', 'income'], ['rent', 'expense'], ['salary', 'expense'], ['vendor-expense', 'expense']]);
   assert.equal(result.categories.find((entry) => entry.id === 'vendor-expense').active, false);
   assert.match(result.conflict, /conflicting changes/);
