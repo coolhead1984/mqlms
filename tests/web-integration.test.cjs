@@ -284,6 +284,30 @@ test('a concurrent demo initialization opens the existing sample workspace inste
   assert.equal(demo.remote.calls.filter((url) => url.endsWith('/quote_studio_reset_demo')).length, 1);
 });
 
+test('cloud Admin sees Delete customer directly in the list but a customer editor does not',async () => {
+  for (const role of ['admin','customer-editor']) {
+    const {context,handlers,remote} = harness(storage(),role);
+    remote.modules = {customers:'edit'};
+    remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+    remote.data.customers = [{id:'list-customer',name:'Fictional customer',phone:'1234567890',address:'Sample area'}];
+    remote.revision = 1;
+    handlers.submit.find((entry)=>entry.capture).handler({
+      target:{id:'webSignInForm',values:{username:'test.user',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+    });
+    await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+    vm.runInContext("currentCustomerId = ''",context);
+    const markup = vm.runInContext('renderCustomers()',context);
+    assert.match(markup,/data-action="open-customer" data-customer-id="list-customer"/);
+    const deletion = /data-action="delete-customer" data-customer-id="list-customer"/;
+    if (role === 'admin') assert.match(markup,deletion);
+    else {
+      assert.doesNotMatch(markup,deletion);
+      await vm.runInContext("removeCustomer('list-customer')",context);
+      assert.equal(vm.runInContext('state.customers.length',context),1);
+    }
+  }
+});
+
 test('factory inventory saves opening stock and movements and rejects stale or excessive issues', async () => {
   const {context,handlers,remote} = harness();
   handlers.submit.find((entry) => entry.capture).handler({
@@ -1108,6 +1132,35 @@ test('DEMO-10 approval and subsequent saves survive PostgreSQL JSONB round trips
   remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0].snapshot.items.reverse();
   remote.data.quotes.find((quote)=>quote.number==='DEMO-10').approvals[0].snapshot.clientName='Conflicting customer';
   await assert.rejects(vm.runInContext('persistDriveHistory()',context),/Quotation DEMO-10 has conflicting approval history/);
+});
+
+test('Admin deletes an unlinked approved cloud quotation after PostgreSQL JSONB round trips',async (t) => {
+  const {PGlite} = require('@electric-sql/pglite');
+  const db = new PGlite();
+  t.after(()=>db.close());
+  const {context,handlers,remote} = harness();
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeSampleHistory(makeDefaultState()))',context));
+  remote.revision = 1;
+  remote.transformData = async(data)=>(await db.query('select $1::jsonb as data',[JSON.stringify(data)])).rows[0].data;
+  handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  context.confirm = ()=>true;
+  vm.runInContext(`
+    var q = state.quotes.find((quote) => !state.invoices.some((invoice) => invoice.quoteId === quote.id));
+    validateForPrint = () => true; sanitizeTermsHtml = (html) => html;
+    approveQuote(q.id);
+  `,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(vm.runInContext("bulkDeletionBlockReason('quotes',state.quotes.find((quote) => quote.id === q.id))",context),'');
+  assert.match(vm.runInContext('renderQuotes()',context),new RegExp(`data-action="delete-quote" data-quote-id="${vm.runInContext('q.id',context)}"`));
+  await vm.runInContext('removeQuote(q.id)',context);
+  const id = vm.runInContext('q.id',context);
+  assert.equal(remote.data.quotes.some((quote)=>quote.id === id),false);
+  assert.equal(remote.data.deletedQuoteIds.includes(id),true);
+  assert.ok(remote.data.approvedQuoteDeletions.some((entry)=>entry.id === id && entry.approvals.length));
+  assert.equal(vm.runInContext('driveHistoryReady',context),true);
 });
 
 test('retrying recovery saves equivalent approval history but cannot replay a bookkeeping reset',async (t) => {

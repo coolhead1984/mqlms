@@ -824,6 +824,39 @@ test('restricted document writes enforce protected tombstones and valid identifi
   await assert.rejects(db.query("select public.quote_studio_save_workspace(2,'{\"deletedCustomerIds\":[\"c\"]}'::jsonb)"),/Only Admin can delete customers/);
 });
 
+test('only Admin can delete unlinked approved quotations and cannot forge deletion history or remove linked quotes',async (t) => {
+  const db = await database();
+  t.after(()=>db.close());
+  const designer = '88888888-8888-4888-8888-888888888888';
+  await db.query('insert into auth.users values ($1)',[designer]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','designer',true)",[designer]);
+  const q = {id:'approved',approvals:[{id:'approval'}]};
+  const linked = {id:'linked',approvals:[{id:'linked-approval'}]};
+  const original = {quotes:[q,linked],invoices:[{id:'invoice',quoteId:'linked'}],projects:[{id:'project',sourceInvoiceId:'invoice'}]};
+  await asUser(db,admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(original)]);
+  const deletion = {...original,quotes:[linked],deletedQuoteIds:[q.id],approvedQuoteDeletions:[{id:q.id,approvals:q.approvals}]};
+  await asUser(db,designer);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({
+    quotes:[linked],deletedQuoteIds:[q.id],approvedQuoteDeletions:deletion.approvedQuoteDeletions
+  })]),/Only Admin/);
+  await asUser(db,admin);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({...deletion,approvedQuoteDeletions:[]})]),/matching approval history/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({
+    ...deletion,approvedQuoteDeletions:[{id:q.id,approvals:[{id:'forged'}]}]
+  })]),/matching approval history/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({
+    ...original,quotes:[],invoices:[],projects:[],deletedQuoteIds:[linked.id],
+    approvedQuoteDeletions:[{id:linked.id,approvals:linked.approvals}]
+  })]),/linked invoices or projects/);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify(deletion)]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data,deletion);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({...deletion,approvedQuoteDeletions:[]})]),/cannot be rewritten/);
+  const {approvedQuoteDeletions,...olderClient} = deletion;
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify(olderClient)]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.approvedQuoteDeletions,approvedQuoteDeletions);
+});
+
 test('factory inventory access is scoped and stock history survives old clients and rejects rewrites', async (t) => {
   const db = await database();
   t.after(() => db.close());

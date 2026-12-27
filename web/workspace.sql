@@ -402,7 +402,7 @@ create or replace function public.quote_studio_scope_fields(access jsonb, writab
 returns text[] language sql immutable set search_path = ''
 as $$ select coalesce(array_agg(distinct field),array[]::text[]) from (
   select unnest(case module
-    when 'quotes' then array['quotes','deletedQuoteIds','nextSequence']
+    when 'quotes' then array['quotes','deletedQuoteIds','approvedQuoteDeletions','nextSequence']
     when 'invoices' then array['invoices','deletedInvoiceIds','nextInvoiceSequence']
     when 'customers' then array['customers','deletedCustomerIds']
     when 'leads' then array['leads','deletedLeadIds']
@@ -480,7 +480,7 @@ begin
            where field.key = any (array[
              'version', 'workspaceResetId', 'sampleData', 'nextSequence', 'nextInvoiceSequence',
              'quotes', 'invoices', 'customers', 'leads', 'projects',
-             'deletedQuoteIds', 'deletedInvoiceIds', 'deletedLeadIds', 'deletedProjectIds',
+             'deletedQuoteIds', 'approvedQuoteDeletions', 'deletedInvoiceIds', 'deletedLeadIds', 'deletedProjectIds',
              'deletedCatalogItemIds'
            ]))
           || jsonb_build_object('settings',
@@ -534,7 +534,7 @@ begin
     end if;
   end if;
   if exists(select 1 from jsonb_each(patch) field where field.key = any(array[
-    'quotes','invoices','customers','leads','projects','ledgerVendors','deletedQuoteIds','deletedInvoiceIds',
+    'quotes','invoices','customers','leads','projects','ledgerVendors','deletedQuoteIds','approvedQuoteDeletions','deletedInvoiceIds',
     'deletedCustomerIds','deletedLeadIds','deletedProjectIds','deletedCatalogItemIds']) and jsonb_typeof(field.value) <> 'array') then
     raise exception 'Workspace collections must be arrays' using errcode = '22023';
   end if;
@@ -546,6 +546,10 @@ begin
     raise exception 'Workspace records require valid IDs' using errcode='22023';
   end if;
   merged := previous || (patch - 'settings');
+  if coalesce(patch->'approvedQuoteDeletions',previous->'approvedQuoteDeletions','[]'::jsonb)
+    is distinct from coalesce(previous->'approvedQuoteDeletions','[]'::jsonb) then
+    raise exception 'Only Admin can change approved quotation deletion history' using errcode='42501';
+  end if;
   foreach counter in array array['nextSequence','nextInvoiceSequence'] loop
     if patch ? counter then
       if jsonb_typeof(patch->counter)<>'number' or patch->>counter !~ '^[1-9][0-9]*$'
@@ -683,6 +687,7 @@ create or replace function public.quote_studio_save_workspace_internal(expected_
 returns bigint language plpgsql security definer set search_path = ''
 as $$
 declare saved_revision bigint; ctx text; old_data jsonb; scoped_data jsonb; provision_invoices boolean := false;
+  deletion jsonb; approved_quote jsonb;
 begin
   ctx := public.quote_studio_context();
   perform pg_catalog.pg_advisory_xact_lock(190014, case when ctx = 'demo' then 2 else 1 end);
@@ -716,6 +721,50 @@ begin
       workspace_data := public.quote_studio_append_sales_leads(old_data,workspace_data);
     else
       workspace_data := scoped_data;
+    end if;
+  end if;
+  if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','') then
+    if old_data ? 'approvedQuoteDeletions' and not workspace_data ? 'approvedQuoteDeletions' then
+      workspace_data := workspace_data || jsonb_build_object('approvedQuoteDeletions',old_data->'approvedQuoteDeletions');
+    end if;
+    if coalesce(workspace_data->'approvedQuoteDeletions','[]'::jsonb) is distinct from coalesce(old_data->'approvedQuoteDeletions','[]'::jsonb) then
+      if jsonb_typeof(workspace_data->'approvedQuoteDeletions') is distinct from 'array' then
+        raise exception 'Approved quotation deletion history is invalid' using errcode='22023';
+      end if;
+      if exists(select 1 from jsonb_array_elements(workspace_data->'approvedQuoteDeletions') entry
+        where jsonb_typeof(entry->'id') is distinct from 'string' or length(entry->>'id') not between 1 and 260
+          or jsonb_typeof(entry->'approvals') is distinct from 'array'
+          or case when jsonb_typeof(entry->'approvals')='array' then jsonb_array_length(entry->'approvals')=0 else true end)
+        or (select count(*)<>count(distinct entry->>'id') from jsonb_array_elements(workspace_data->'approvedQuoteDeletions') entry) then
+        raise exception 'Approved quotation deletion history is invalid' using errcode='22023';
+      end if;
+      if exists(select 1 from jsonb_array_elements(coalesce(old_data->'approvedQuoteDeletions','[]')) old
+        where not exists(select 1 from jsonb_array_elements(workspace_data->'approvedQuoteDeletions') entry where entry=old)) then
+        raise exception 'Approved quotation deletion history cannot be rewritten' using errcode='42501';
+      end if;
+      for deletion in select entry from jsonb_array_elements(workspace_data->'approvedQuoteDeletions') entry
+        where not exists(select 1 from jsonb_array_elements(coalesce(old_data->'approvedQuoteDeletions','[]')) old where old=entry) loop
+        select entry into approved_quote from jsonb_array_elements(coalesce(old_data->'quotes','[]')) entry where entry->>'id'=deletion->>'id';
+        if old_data is not null and (not public.quote_studio_is_admin() or approved_quote is null
+          or jsonb_array_length(coalesce(approved_quote->'approvals','[]'))=0
+          or deletion->'approvals' is distinct from approved_quote->'approvals'
+          or not public.quote_studio_record_removed(workspace_data,'quotes','deletedQuoteIds',deletion->>'id')) then
+          raise exception 'Approved quotation deletion requires matching approval history and Admin access' using errcode='42501';
+        end if;
+      end loop;
+    end if;
+    if old_data->'quotes' is distinct from workspace_data->'quotes' or old_data->'deletedQuoteIds' is distinct from workspace_data->'deletedQuoteIds' then
+      for approved_quote in select entry from jsonb_array_elements(coalesce(old_data->'quotes','[]')) entry
+        where jsonb_array_length(coalesce(entry->'approvals','[]'))>0
+          and public.quote_studio_record_removed(workspace_data,'quotes','deletedQuoteIds',entry->>'id') loop
+        if not public.quote_studio_is_admin()
+          or not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'approvedQuoteDeletions','[]')) entry
+            where entry->>'id'=approved_quote->>'id' and entry->'approvals'=approved_quote->'approvals')
+          or exists(select 1 from jsonb_array_elements(coalesce(old_data->'invoices','[]') || coalesce(workspace_data->'invoices','[]')) invoice
+            where invoice->>'quoteId'=approved_quote->>'id') then
+          raise exception 'Only Admin can delete approved quotations without linked invoices or projects and with matching approval history' using errcode='42501';
+        end if;
+      end loop;
     end if;
   end if;
   if old_data ? 'inventory' and not workspace_data ? 'inventory'

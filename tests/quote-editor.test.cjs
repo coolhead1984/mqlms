@@ -721,7 +721,7 @@ test('related copies have one approved snapshot and revised drafts do not alter 
   assert.equal(vm.runInContext('beginQuoteEdit(approved.id)', context), false);
   assert.match(vm.runInContext('renderApprovedQuote(approved)', context), /read-only/);
   assert.match(vm.runInContext('renderQuotes()', context), /related quotations/);
-  assert.match(vm.runInContext('renderQuotes()', context), /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td>[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Approved quotation history is protected\.<\/span>/);
+  assert.match(vm.runInContext("bulkDeletionBlockReason('quotes',approved)",context),/Resolve local quotation edits/);
   vm.runInContext(`
     state.currentQuoteId = revised.id;
     beginQuoteEdit(revised.id);

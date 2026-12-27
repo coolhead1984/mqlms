@@ -1838,7 +1838,7 @@ function workspaceHasHistory(data) {
   return data.ledgerEnabled === true || data.bookkeeping != null || (data.inventory?.items?.length > 0) || [
     'quotes', 'invoices', 'customers', 'leads', 'projects', 'accountingEntries',
     'ledgerAccounts', 'ledgerJournals', 'ledgerVendors', 'hrEvents', 'activityLog',
-    'deletedQuoteIds', 'deletedInvoiceIds', 'deletedCustomerIds', 'deletedLeadIds', 'deletedProjectIds',
+    'deletedQuoteIds', 'approvedQuoteDeletions', 'deletedInvoiceIds', 'deletedCustomerIds', 'deletedLeadIds', 'deletedProjectIds',
     'deletedAccountingEntryIds', 'deletedActivityIds'
   ].some((key) => Array.isArray(data[key]) && data[key].length);
 }
@@ -1928,9 +1928,23 @@ function mergeDriveData(local, remote) {
     ...(local.deletedQuoteIds || [])
   ])];
   const quotesById = new Map();
+  const approvedQuoteDeletions = new Map();
+  for (const deletion of [...(remote.approvedQuoteDeletions || []), ...(local.approvedQuoteDeletions || [])]) {
+    const previous = approvedQuoteDeletions.get(deletion.id);
+    if (previous && !sameJsonData(previous,deletion)) throw new Error('Approved quotation deletion history has conflicting changes.');
+    approvedQuoteDeletions.set(deletion.id,deletion);
+  }
   for (const quote of [...remote.quotes, ...local.quotes]) {
     if (deletedQuoteIds.includes(quote.id)) {
-      if (quote.approvals?.length) throw new Error(`Quotation ${quote.number} was approved and deleted in different copies. Preserve both copies and resolve the conflict before syncing.`);
+      if (quote.approvals?.length) {
+        const deletion = approvedQuoteDeletions.get(quote.id);
+        if (!deletion || !sameJsonData(deletion.approvals,quote.approvals)) {
+          throw new Error(`Quotation ${quote.number} was approved and deleted in different copies. Preserve both copies and resolve the conflict before syncing.`);
+        }
+        if ([...remote.invoices,...local.invoices].some((invoice) => invoice.quoteId === quote.id)) {
+          throw new Error(`Approved quotation ${quote.number} links to an invoice and cannot be deleted.`);
+        }
+      }
       continue;
     }
     const previous = quotesById.get(quote.id);
@@ -2095,6 +2109,7 @@ function mergeDriveData(local, remote) {
     nextInvoiceSequence: Math.max(local.nextInvoiceSequence || 1, remote.nextInvoiceSequence || 1),
     currentInvoiceId: invoices.some((invoice) => invoice.id === local.currentInvoiceId) ? local.currentInvoiceId : '',
     deletedQuoteIds,
+    approvedQuoteDeletions: [...approvedQuoteDeletions.values()],
     deletedInvoiceIds,
     deletedCustomerIds,
     deletedLeadIds,
@@ -2153,6 +2168,7 @@ function makeDefaultState() {
     projects: [],
     customers: [],
     deletedQuoteIds: [],
+    approvedQuoteDeletions: [],
     deletedInvoiceIds: [],
     deletedCustomerIds: [],
     deletedLeadIds: [],
@@ -2474,6 +2490,19 @@ function normalizeQuoteApprovals(value, number, quoteId) {
     }
     ids.add(approval.id);
     return JSON.parse(JSON.stringify(approval));
+  });
+}
+
+function normalizeApprovedQuoteDeletions(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('Approved quotation deletion history is invalid.');
+  const ids = new Set();
+  return value.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || ids.has(entry.id) || !entry.approvals?.length) {
+      throw new Error('Approved quotation deletion history is invalid.');
+    }
+    ids.add(entry.id);
+    return {id:entry.id,approvals:normalizeQuoteApprovals(entry.approvals,entry.id,entry.id)};
   });
 }
 
@@ -2929,6 +2958,7 @@ function hydrateState(value) {
     deletedQuoteIds: Array.isArray(value.deletedQuoteIds)
       ? value.deletedQuoteIds.filter((id) => typeof id === 'string')
       : [],
+    approvedQuoteDeletions: normalizeApprovedQuoteDeletions(value.approvedQuoteDeletions),
     deletedInvoiceIds,
     deletedCustomerIds: Array.isArray(value.deletedCustomerIds)
       ? value.deletedCustomerIds.filter((id) => typeof id === 'string')
@@ -3176,6 +3206,7 @@ function saveState({ syncDrive = true } = {}) {
           projects: [],
           customers: [],
           deletedQuoteIds: [],
+          approvedQuoteDeletions: [],
           deletedInvoiceIds: [],
           deletedCustomerIds: [],
           deletedLeadIds: [],
@@ -6747,7 +6778,7 @@ function makeSampleHistory(base) {
     ...base, sampleData: true,
     currentQuoteId: '', currentInvoiceId: '', quotes: [], invoices: [], customers: [], leads: [], projects: [],
     accountingEntries: [], bookkeeping: null, inventory: { items: [], movements: [] }, deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
-    deletedQuoteIds: [], deletedInvoiceIds: [], deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
+    deletedQuoteIds: [], approvedQuoteDeletions: [], deletedInvoiceIds: [], deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
   };
   const packages = base.settings.packages;
   const packageId = packages[0].id;
@@ -7163,7 +7194,10 @@ function renderQuoteTableRow(quote) {
 
 function bulkDeletionBlockReason(type, record, data = state) {
   if (type === 'quotes') {
-    if (record.approvals?.length) return 'Approved quotation history is protected.';
+    if (record.approvals?.length) {
+      if (currentRole() !== 'admin' || !hasPermissionForSettings(data.settings,'*')) return 'Approved quotation history is protected. Only Admin can delete an unlinked approved quotation.';
+      if (data.invoices.some((invoice) => invoice.quoteId === record.id)) return 'Approved quotations linked to an invoice or project cannot be deleted.';
+    }
     if (storedQuoteEdits[record.id]) return 'Resolve local quotation edits before deleting.';
   } else {
     if (data.ledgerEnabled) return 'Invoices are protected while the financial ledger is active.';
@@ -7185,7 +7219,7 @@ function renderBulkToolbar(type) {
   return `<div class="bulk-toolbar" data-required-permission="${permission}">
     <span data-bulk-count="${type}" aria-live="polite">0 selected</span>
     <button class="button button-danger" type="button" data-action="bulk-delete-${type}" disabled>Delete selected</button>
-    <span class="field-help">${type === 'quotes' ? 'Selection clears when the search changes. Approved quotations are protected.' : state.ledgerEnabled ? 'Invoices are protected while the financial ledger is active.' : 'Invoices linked to projects are protected.'}</span>
+    <span class="field-help">${type === 'quotes' ? 'Selection clears when the search changes. Only Admin can delete approved quotations without linked invoices or projects.' : state.ledgerEnabled ? 'Invoices are protected while the financial ledger is active.' : 'Invoices linked to projects are protected.'}</span>
   </div>`;
 }
 
@@ -7259,7 +7293,7 @@ function renderQuotes() {
               ? `<button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(state.invoices.find((invoice) => invoice.quoteId === quote.id).id)}">Invoice</button>`
               : `<button class="table-action" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
             <button class="table-action" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Copy</button>
-            ${quote.approvals?.length ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-quote" data-quote-id="${escapeHtml(quote.id)}" aria-label="Delete quotation ${escapeHtml(quote.number)}">Remove</button>`}
+            ${deletionReason ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-quote" data-quote-id="${escapeHtml(quote.id)}" aria-label="Delete quotation ${escapeHtml(quote.number)}">Remove</button>`}
           </div></td>
         </tr>`;
       }).join('')}`;
@@ -7647,6 +7681,7 @@ function renderCustomers() {
   const customer = state.customers.find((entry) => entry.id === currentCustomerId);
   const editing = state.customers.find((entry) => entry.id === editingCustomerId);
   const location = customer ? googleMapsUrl(customer.googleLocation) : '';
+  const canDelete = hasPermission('customers.edit') && hasPermission(ACTION_PERMISSIONS['delete-customer']);
   return `<div class="page-heading"><div><p class="eyebrow">Contacts and sales history</p><h1>Customers</h1><p>Manage customer details and view their sales statement.</p></div>
     <button class="button button-primary" type="button" data-action="new-customer">+ Add customer</button></div>
     ${editingCustomerId ? `<section class="section-card"><div class="section-card-heading"><h2>${editing ? 'Edit customer' : 'New customer'}</h2></div>
@@ -7656,7 +7691,7 @@ function renderCustomers() {
     ${customer ? `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(customer.name || 'Customer')}</h2><p>${escapeHtml(customer.phone)}</p></div><div class="print-actions">
       ${!editingCustomerId && hasPermission('quotes.edit') ? `<button class="button button-primary" type="button" data-action="create-customer-quote" data-customer-id="${escapeHtml(customer.id)}">Create quotation</button>` : ''}
       ${hasPermission('customers.edit') ? `<button class="button" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(customer.id)}">Edit customer</button>
-      ${hasPermission(ACTION_PERMISSIONS['delete-customer']) ? `<button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}` : ''}</div></div>
+      ${canDelete ? `<button class="button button-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(customer.id)}">Delete customer</button>` : ''}` : ''}</div></div>
       <div class="section-card-body"><p>${escapeHtml(customer.email || 'Email not provided')} · ${escapeHtml(customer.address || 'Area not provided')}</p>
         ${location ? `<p><a href="${escapeHtml(location)}" target="_blank" rel="noopener noreferrer">Open Google Maps location</a></p>` : ''}
         <h3>Sales statement</h3><p class="field-help">Quotations are proposals, not charges. Historical invoice versions are snapshots, not additional charges; payments and balances belong to the current invoice. Older documents without a customer link are matched only when their phone number uniquely matches a customer.</p>
@@ -7664,7 +7699,8 @@ function renderCustomers() {
       </div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
       ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
-        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button></td></tr>`
+        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
+          ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
       ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
 }
 
@@ -12991,6 +13027,7 @@ async function bulkDeleteDocuments(type, ids) {
     consequences = hasPermission('view.invoices')
       ? `${linked} linked invoice(s) and their payments will remain; their source quotation will no longer be available.`
       : 'Any linked invoices and their payments will remain; their source quotation will no longer be available.';
+    if (records.some((quote) => quote.approvals?.length)) consequences += ' Approved quotations will be removed; approval snapshots are retained only as deletion history to prevent stale sessions from restoring or overwriting them.';
   } else {
     const payments = records.reduce((sum, invoice) => sum + invoice.payments.length, 0);
     const versions = records.reduce((sum, invoice) => sum + invoice.versions.length, 0);
@@ -13027,8 +13064,8 @@ async function bulkDeleteDocuments(type, ids) {
       const before = snapshot[type].find((entry) => entry.id === id);
       const onDrive = remote[type].find((entry) => entry.id === id);
       const latest = merged[type].find((entry) => entry.id === id);
-      if (!before || !onDrive || !latest || JSON.stringify(before) !== JSON.stringify(onDrive)
-        || JSON.stringify(before) !== JSON.stringify(latest)) {
+      if (!before || !onDrive || !latest || !sameJsonData(before,onDrive)
+        || !sameJsonData(before,latest)) {
         throw new Error(storageCopy('A selected document changed or is not yet saved on Drive. Reconnect and review it before deleting.', 'A selected document changed or is not yet saved in the workspace. Reconnect and review it before deleting.', 'A selected document changed or is not yet saved in this demo tab. Review it before deleting.'));
       }
       const reason = bulkDeletionBlockReason(type, latest, merged);
@@ -13040,6 +13077,11 @@ async function bulkDeleteDocuments(type, ids) {
       if (JSON.stringify(beforeLinks) !== JSON.stringify(latestLinks)) throw new Error('Linked invoices changed. Reconnect and review before deleting.');
     }
     const deletionKey = type === 'quotes' ? 'deletedQuoteIds' : 'deletedInvoiceIds';
+    if (type === 'quotes') {
+      merged.approvedQuoteDeletions = [...merged.approvedQuoteDeletions,
+        ...merged.quotes.filter((entry) => selectedIds.includes(entry.id) && entry.approvals?.length)
+          .map((entry) => ({id:entry.id,approvals:JSON.parse(JSON.stringify(entry.approvals))}))];
+    }
     merged[type] = merged[type].filter((entry) => !selectedIds.includes(entry.id));
     merged[deletionKey] = [...new Set([...merged[deletionKey], ...selectedIds])];
     const now = new Date().toISOString();
@@ -13105,7 +13147,7 @@ async function uploadPdfsToDrive(files) {
 
 function removeQuote(quoteId) {
   const quote = state.quotes.find((entry) => entry.id === quoteId);
-  if (quote?.approvals?.length) return showToast('Approved quotation history cannot be removed. Create a revised draft instead.', true);
+  if (quote?.approvals?.length) return bulkDeleteDocuments('quotes',[quoteId]);
   if (!quote || !window.confirm(`Remove quotation ${quote.number}${quote.clientName ? ` for ${quote.clientName}` : ''}? This cannot be undone.`)) return;
   state.quotes = state.quotes.filter((entry) => entry.id !== quoteId);
   state.deletedQuoteIds = [...new Set([...(state.deletedQuoteIds || []), quoteId])];

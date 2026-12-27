@@ -16,7 +16,7 @@ const QuoteStudioAccess = (() => {
     ['whatsapp', 'WhatsApp', ['view.whatsapp'], ['whatsapp.send']]
   ];
   const fields = {
-    quotes: ['quotes', 'deletedQuoteIds', 'nextSequence'],
+    quotes: ['quotes', 'deletedQuoteIds', 'approvedQuoteDeletions', 'nextSequence'],
     invoices: ['invoices', 'deletedInvoiceIds', 'nextInvoiceSequence'],
     customers: ['customers', 'deletedCustomerIds'],
     leads: ['leads', 'deletedLeadIds'],

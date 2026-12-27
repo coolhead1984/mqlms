@@ -1744,9 +1744,11 @@ test('bulk deletion preserves approved quotations, project-linked invoices and l
     var i = state.invoices[0];
     q.approvals = [{ id: 'approved' }];
     state.projects[0].sourceInvoiceId = i.id;
+    state.settings.roleAssignments = [{ email: driveAccountEmail, role: 'designer' }];
   `, context);
   await vm.runInContext("bulkDeleteDocuments('quotes', [q.id])", context);
   assert.match(vm.runInContext('lastMessage', context), /Approved quotation/);
+  vm.runInContext('state.settings.roleAssignments = []',context);
   await vm.runInContext("bulkDeleteDocuments('invoices', [i.id])", context);
   assert.match(vm.runInContext('lastMessage', context), /linked project/);
   vm.runInContext("state.projects[0].sourceInvoiceId = ''; invoiceEditRecovery[i.id] = { account: driveAccountEmail };", context);
@@ -1868,6 +1870,60 @@ test('deleted quotations cannot erase approval history or recovered edits from a
     var merged = mergeDriveData(state, remote);
   `, context);
   assert.throws(() => vm.runInContext('verifyPendingQuoteDeletions(merged)', context), /local edits was deleted/);
+});
+
+test('Admin can remove an unlinked approved quotation with verified deletion history that survives stale sync',async () => {
+  const context = bulkDeleteContext();
+  vm.runInContext(`
+    var q = state.quotes.find((quote) => !state.invoices.some((invoice) => invoice.quoteId === quote.id));
+    validateForPrint = () => true; sanitizeTermsHtml = (html) => html;
+    approveQuote(q.id);
+    q = state.quotes.find((quote) => quote.id === q.id);
+    storedQuoteEdits = {};
+    confirmations = [];
+    var prior = hydrateState(JSON.parse(JSON.stringify(state)));
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+  `,context);
+  await vm.runInContext('removeQuote(q.id)',context);
+  assert.equal(vm.runInContext('uploads',context),1,vm.runInContext('lastMessage',context));
+  assert.equal(vm.runInContext('state.quotes.some((quote) => quote.id === q.id)',context),false);
+  assert.match(vm.runInContext('confirmations[0]',context),/approval snapshots.*deletion history/);
+  for (const merge of ['mergeDriveData(prior,state)','mergeDriveData(state,prior)']) {
+    assert.equal(vm.runInContext(`${merge}.quotes.some((quote) => quote.id === q.id)`,context),false);
+  }
+  assert.equal(vm.runInContext('state.approvedQuoteDeletions[0].approvals[0].id === q.approvals[0].id',context),true);
+  vm.runInContext("prior.quotes.find((quote) => quote.id === q.id).approvals[0].snapshot.clientName='Changed approval'",context);
+  assert.throws(()=>vm.runInContext('mergeDriveData(prior,state)',context),/approved and deleted/);
+});
+
+test('approved quotation deletion blocks other roles, linked invoices/projects, recovery and concurrent changes',async () => {
+  for (const scenario of ['role','invoice','project','recovery','changed','unverified','cancel']) {
+    const context = bulkDeleteContext();
+    vm.runInContext(`
+      var q = state.quotes.find((quote) => !state.invoices.some((invoice) => invoice.quoteId === quote.id));
+      validateForPrint = () => true; sanitizeTermsHtml = (html) => html;
+      approveQuote(q.id);
+      storedQuoteEdits = {};
+      confirmations = [];
+      remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    `,context);
+    if (scenario === 'invoice' || scenario === 'project') vm.runInContext(`
+      state.invoices[0].quoteId = q.id;
+      ${scenario === 'project' ? 'state.projects[0].sourceInvoiceId = state.invoices[0].id;' : ''}
+    `,context);
+    if (scenario === 'recovery') vm.runInContext('storedQuoteEdits[q.id] = {account:driveAccountEmail}',context);
+    if (scenario === 'role') vm.runInContext("state.settings.roleAssignments = [{email:driveAccountEmail,role:'designer'}]",context);
+    if (scenario === 'changed') vm.runInContext("remoteData.quotes.find((quote) => quote.id === q.id).approvals[0].snapshot.clientName='New approval content'",context);
+    if (scenario === 'cancel') vm.runInContext('window.confirm = () => false',context);
+    if (scenario === 'unverified') vm.runInContext(`
+      var originalLoad = loadDriveBackup, loads = 0;
+      loadDriveBackup = async (...args) => { if (++loads === 2) throw new Error('verification failed'); return originalLoad(...args); };
+    `,context);
+    await vm.runInContext('removeQuote(q.id)',context);
+    assert.equal(vm.runInContext('state.quotes.some((quote) => quote.id === q.id)',context),true,scenario);
+    assert.equal(vm.runInContext('uploads',context),scenario === 'unverified' ? 1 : 0,scenario);
+    if (scenario === 'unverified') assert.match(vm.runInContext('lastMessage',context),/not confirmed/);
+  }
 });
 
 function syncContext() {
