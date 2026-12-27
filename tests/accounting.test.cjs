@@ -1488,7 +1488,7 @@ test('WhatsApp payment posts are read into drafts, booked once with their messag
   assert.deepEqual(pasted[1].map(({body}) => body), ['PAID 1 A', 'MOVE 2 Bank 1 TO Cash']);
 });
 
-test('dashboard reports recorded bank balances and accepted order values without adding linked invoices twice', () => {
+test('dashboard reports total, remaining work and unpaid accepted orders without double counting', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     ${bookkeepingFixture}
@@ -1497,24 +1497,50 @@ test('dashboard reports recorded bank balances and accepted order values without
     state.invoices[0].snapshot.companyDetails.currency='USD';
     state.invoices[0].snapshot.items[0].rate=50;
     state.invoices[0].snapshot.items[0].rates[state.invoices[0].snapshot.presentationPackageId]=50;
-    state.invoices[0].payments=[];
+    state.invoices[0].payments=[{amount:20}];
     const project=(id,milestoneId,workPercent,budget)=>({id,name:id,status:'active',budget,payments:[],
       progress:{deletedIds:[],history:milestoneId?[{id:'update-'+id,date:'2025-01-02',at:'',milestoneId,milestoneLabel:milestoneId,workPercent,note:''}]:[]}});
-    state.projects=[project('bidding','',0,100),project('accepted','P1',10,200),project('complete','P4',100,300),
+    state.projects=[project('bidding','',0,100),{...project('accepted','P1',10,200),payments:[{amount:50}]},
+      {...project('complete','P4',100,300),payments:[{amount:80}]},
+      {...project('overpaid','P2',40,100),payments:[{amount:150}]},
       {...project('linked','P2',40,999),sourceInvoiceId:'invoice'}];
     const visible=renderDashboardOrderBook();
     hasPermission=(permission)=>permission!=='view.invoices';
     const restricted=renderDashboardOrderBook();
-    return JSON.stringify({visible,restricted,balances});
+    hasPermission=()=>true;
+    state.projects.push({...project('duplicate','P2',40,999),sourceInvoiceId:'invoice'});
+    const duplicated=renderDashboardOrderBook();
+    state.projects=state.projects.filter((entry)=>!entry.sourceInvoiceId);
+    state.projects[1].payments=[{amount:200}];
+    state.projects[2].payments=[{amount:300}];
+    const settled=renderDashboardOrderBook();
+    return JSON.stringify({visible,restricted,duplicated,settled,balances});
   })()`, context));
-  assert.match(result.visible, /₹500\.00/);
-  assert.match(result.visible, /\$50\.00/);
-  assert.doesNotMatch(result.visible, /₹600\.00|999\.00/);
+  assert.match(result.visible, /3 accepted orders \/ INR[\s\S]*<dt>Total order book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>₹370\.00<\/dd>/);
+  assert.match(result.visible, /1 accepted order \/ USD[\s\S]*<dt>Total order book<\/dt><dd>\$50\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>\$30\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>\$30\.00<\/dd>/);
+  assert.doesNotMatch(result.visible, /999\.00/);
   assert.match(result.restricted, /1 projects excluded/);
-  assert.doesNotMatch(result.restricted, /\$50\.00/);
+  assert.doesNotMatch(result.restricted, /\$30\.00|\$50\.00/);
+  assert.match(result.duplicated, /2 projects excluded/);
+  assert.doesNotMatch(result.duplicated, /\$30\.00|\$50\.00/);
+  assert.match(result.settled, /<dt>Total order book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>₹0\.00<\/dd>/);
   assert.match(result.balances, /Bank 1/);
   assert.match(result.balances, /Cash/);
   assert.match(result.balances, /unallocated invoice payments/);
+});
+
+test('dashboard remaining work rounds completed project work to currency precision', () => {
+  const context = appContext();
+  const html = vm.runInContext(`(() => {
+    state = makeDefaultState();
+    hasPermission = () => true;
+    state.projects = [{id:'fraction', budget:100.01, payments:[], progress:{history:[
+      {id:'progress', milestoneId:'P1', milestoneLabel:'P1', workPercent:33.33}
+    ]}}];
+    return renderDashboardOrderBook();
+  })()`, context);
+  assert.match(html, /<dt>Remaining work<\/dt><dd>₹66\.68<\/dd>/);
+  assert.match(html, /<dt>Payment pending<\/dt><dd>₹100\.01<\/dd>/);
 });
 
 test('dashboard financial explanations are in closed help disclosures while exclusions remain visible', () => {
@@ -1525,9 +1551,9 @@ test('dashboard financial explanations are in closed help disclosures while excl
     state.projects=[];
     return JSON.stringify({orders:renderDashboardOrderBook(),balances:renderDashboardBalances()});
   })()`, context));
-  assert.match(result.orders, /<details class="dashboard-help" data-dashboard-help><summary aria-label="About total order book value">/);
-  assert.match(result.orders, /<div class="dashboard-help-content">[\s\S]*No available accepted order values\.[\s\S]*Invoice-linked contracts are counted once[\s\S]*<\/details>/);
-  assert.match(result.orders, /aria-label="No available accepted order values">—/);
+  assert.match(result.orders, /<details class="dashboard-help" data-dashboard-help><summary aria-label="About the order book">/);
+  assert.match(result.orders, /<div class="dashboard-help-content">[\s\S]*No available accepted order balances\.[\s\S]*Invoice-linked contracts are counted once[\s\S]*<\/details>/);
+  assert.match(result.orders, /aria-label="No available accepted order balances">—/);
   assert.match(result.balances, /<div class="dashboard-help-content">[\s\S]*Recorded balances, not live bank balances/);
   assert.match(result.balances, /<\/details>[\s\S]*role="status">Balances may be incomplete/);
 });

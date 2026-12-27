@@ -1214,6 +1214,12 @@ select:focus-visible {
   overflow-x: auto;
 }
 
+@media screen and (min-width: 821px) {
+  #quoteListTable .list-table :is(th, td)[data-required-permission="quotes.edit"] {
+    width: 1%;
+  }
+}
+
 .list-table {
   width: 100%;
   border-collapse: collapse;
@@ -6684,6 +6690,10 @@ td > span.field-help,
 .financial-summary-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 12px 0; }
 .financial-summary-values dt { color: var(--ink-soft); font-size: 11px; }
 .financial-summary-values dd { margin: 5px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.order-book-values { display: grid; gap: 4px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.order-book-values > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: baseline; }
+.order-book-values dt { color: var(--ink-soft); font-size: 11px; }
+.order-book-values dd { margin: 0; text-align: right; font-weight: 700; overflow-wrap: anywhere; }
 @media (min-width: 900px) {
   .dashboard-financial-grid:has(> .dashboard-balances-card + .dashboard-chart-card) {
     grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);

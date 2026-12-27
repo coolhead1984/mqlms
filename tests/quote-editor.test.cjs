@@ -721,6 +721,7 @@ test('related copies have one approved snapshot and revised drafts do not alter 
   assert.equal(vm.runInContext('beginQuoteEdit(approved.id)', context), false);
   assert.match(vm.runInContext('renderApprovedQuote(approved)', context), /read-only/);
   assert.match(vm.runInContext('renderQuotes()', context), /related quotations/);
+  assert.match(vm.runInContext('renderQuotes()', context), /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td>[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Approved quotation history is protected\.<\/span>/);
   vm.runInContext(`
     state.currentQuoteId = revised.id;
     beginQuoteEdit(revised.id);
@@ -729,6 +730,17 @@ test('related copies have one approved snapshot and revised drafts do not alter 
   assert.equal(vm.runInContext('quotePageStatus(state.quotes.find((entry) => entry.id === revised.id))', context), 'Final / Approved');
   assert.equal(vm.runInContext('quotePageStatus(approved)', context), 'Superseded');
   assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).quotes.find((entry) => entry.id === approved.id).approvals.length', context), 1);
+});
+
+test('quotation selection keeps protected reasons beside client details', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.quotes = [state.quotes[0]];
+    storedQuoteEdits[state.quotes[0].id] = {};
+  `, context);
+  const markup = vm.runInContext('renderQuotes()', context);
+  assert.match(markup, /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td>[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Resolve local quotation edits before deleting\.<\/span>/);
 });
 
 test('a later edit from an older installation conflicts with the approved snapshot', () => {

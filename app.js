@@ -6713,15 +6713,17 @@ function renderDashboardBalances() {
 }
 
 function renderDashboardOrderBook() {
-  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Total order book value</h2></div>${renderDashboardHelp('About total order book value', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order values.</p>' : ''}<p>Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately; this is contract value, not cash or remaining work.</p>`)}</div>`;
+  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Order book</h2></div>${renderDashboardHelp('About the order book', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order balances.</p>' : ''}<p>Total order book is the contract value. Remaining work is the contract value less the value of work completed. Payment pending is each contract value less recorded payments, with overpayments not offsetting other orders. Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately.</p>`)}</div>`;
   try {
     const labels = projectMilestoneLabels();
     const accepted = state.projects.filter((project) => projectProgressState(project, labels).index !== 0);
     const { groups, unavailable } = projectFinancialGroups(accepted);
     return `<article class="dashboard-chart-card">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
-      if (!Number.isSafeInteger(group.budget)) throw new Error('Order book value exceeds supported precision.');
-      return `<div class="financial-total">${money(group.budget / 100, currency)}<span>${group.count} accepted orders / ${escapeHtml(currency)}</span></div>`;
-    }).join('') || '<div class="financial-total" aria-label="No available accepted order values">—</div>'}
+      const remainingWork = group.budget - group.workValue;
+      if (![group.budget, group.workValue, group.due, remainingWork].every(Number.isSafeInteger)) throw new Error('Order book amounts exceed supported precision.');
+      return `<div><span class="field-help">${group.count} accepted order${group.count === 1 ? '' : 's'} / ${escapeHtml(currency)}</span>
+        <dl class="order-book-values"><div><dt>Total order book</dt><dd>${money(group.budget / 100, currency)}</dd></div><div><dt>Remaining work</dt><dd>${money(remainingWork / 100, currency)}</dd></div><div><dt>Payment pending</dt><dd>${money(group.due / 100, currency)}</dd></div></dl></div>`;
+    }).join('') || '<div class="financial-total" aria-label="No available accepted order balances">—</div>'}
       ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
@@ -6765,7 +6767,7 @@ function renderBulkCheckbox(type, record) {
   const reason = bulkDeletionBlockReason(type, record);
   const permission = type === 'quotes' ? 'quotes.edit' : 'invoices.edit';
   const label = reason ? `${record.number}: ${reason}` : `Select ${type === 'quotes' ? 'quotation' : 'invoice'} ${record.number}`;
-  return `<td data-required-permission="${permission}"><input type="checkbox" data-bulk-select="${type}" value="${escapeHtml(record.id)}" aria-label="${escapeHtml(label)}" ${reason ? `disabled title="${escapeHtml(reason)}"` : ''}>${reason ? `<span class="field-help">${escapeHtml(reason)}</span>` : ''}</td>`;
+  return `<td data-required-permission="${permission}"><input type="checkbox" data-bulk-select="${type}" value="${escapeHtml(record.id)}" aria-label="${escapeHtml(label)}" ${reason ? `disabled title="${escapeHtml(reason)}"` : ''}>${reason && type !== 'quotes' ? `<span class="field-help">${escapeHtml(reason)}</span>` : ''}</td>`;
 }
 
 function renderBulkToolbar(type) {
@@ -6832,9 +6834,10 @@ function renderQuotes() {
         const finalQuote = approval.current && state.quotes.find((entry) => entry.id === approval.current.quoteId);
         const summary = approval.conflict ? 'Conflicting approvals — review required' : finalQuote ? `Final: ${finalQuote.number}` : 'No final quotation selected';
         return `<tr class="quote-group-row"><th colspan="${7 + state.settings.packages.length}">${escapeHtml(first.clientName || 'New client')} · ${escapeHtml(first.projectName || 'Project not specified')} · ${total} related quotation${total === 1 ? '' : 's'} · ${escapeHtml(summary)}</th></tr>${group.map((quote) => {
+        const deletionReason = bulkDeletionBlockReason('quotes', quote);
         return `<tr>
           ${renderBulkCheckbox('quotes', quote)}
-          <td>${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}</td>
+            <td>${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}${deletionReason ? `<span class="field-help" data-required-permission="quotes.edit">${escapeHtml(deletionReason)}</span>` : ''}</td>
           <td>${escapeHtml(quote.number)}</td>
           <td>${formatDate(quote.issueDate)}</td>
           <td>${escapeHtml(quote.createdBy || quote.updatedBy || 'Unknown')}${quote.createdByEmail ? `<span class="field-help">${escapeHtml(quote.createdByEmail)}</span>` : ''}</td>
