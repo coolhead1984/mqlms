@@ -487,6 +487,7 @@ const ACTION_PERMISSIONS = {
   'replace-with-sample-data': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
   'clear-workspace-history': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
   'reset-bookkeeping': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
+  'fill-bookkeeping-sample': window.quoteStudioWebEnabled ? 'workspace.reset' : 'settings.edit',
   'change-drive-account': 'settings.edit',
   'upload-drive-pdf': 'settings.edit',
   'settings-section': 'settings.edit',
@@ -4796,6 +4797,51 @@ function renderBookkeeping() {
   return `${heading}${tabBar}${warning}${content}`;
 }
 
+function renderBookChartBars(rows, format, tone = '') {
+  if (!rows.length) return '<p class="dashboard-chart-empty">Nothing to show for this period.</p>';
+  const max = Math.max(0, ...rows.map(([, cents]) => Math.abs(cents)));
+  return `<div class="book-chart-bars">${rows.map(([label, cents, rowTone = tone], index) => `<div class="book-chart-bar-row">
+    <span class="book-chart-bar-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+    <span class="book-chart-bar-track" aria-hidden="true"><span class="book-chart-bar-fill dashboard-palette-${index % 5}${cents < 0 ? ' is-negative' : rowTone ? ` is-${rowTone}` : ''}" style="width:${max ? Math.abs(cents) / max * 100 : 0}%"></span></span>
+    <strong>${escapeHtml(format(cents))}</strong></div>`).join('')}</div>`;
+}
+
+function renderBookChartStack(label, parts, total, scale, format) {
+  const visible = parts.filter(([, cents]) => cents > 0);
+  return `<div class="book-chart-stack-row"><header><span>${escapeHtml(label)}</span><strong>${escapeHtml(format(total))}</strong></header>
+    <div class="book-chart-stack" role="img" aria-label="${escapeHtml(`${label}: ${visible.map(([name, cents]) => `${name} ${format(cents)}`).join(', ')}`)}">${visible.map(([name, cents], index) =>
+      `<span class="dashboard-palette-${index % 5}" style="width:${scale ? cents / scale * 100 : 0}%" title="${escapeHtml(`${name}: ${format(cents)}`)}"></span>`).join('')}</div>
+    <div class="book-chart-stack-key">${parts.map(([name, cents], index) => `<span><i class="dashboard-palette-${index % 5}"></i>${escapeHtml(name)} ${escapeHtml(format(cents))}</span>`).join('')}</div></div>`;
+}
+
+// Income and expenses month by month (latest 12 months of the selected period), on the same basis as the P&L.
+function bookkeepingMonthlyProfit(data, period, through) {
+  const opening = normalizeBookkeeping(data.bookkeeping).openingDate;
+  const start = period.preset === 'all' || !validAccountingDate(period.start) || period.start < opening ? opening : period.start;
+  const months = [];
+  for (let cursor = new Date(`${start.slice(0, 7)}-01T00:00:00`); localDateString(cursor) <= through; cursor.setMonth(cursor.getMonth() + 1)) {
+    const first = localDateString(cursor);
+    const last = localDateString(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0));
+    months.push([first < start ? start : first, last > through ? through : last, cursor.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })]);
+  }
+  return months.slice(-12).map(([monthStart, monthEnd, label]) => {
+    const month = bookkeepingData(data, { preset: 'custom', start: monthStart, end: monthEnd }, monthEnd);
+    const income = month.customerIncomeCents + month.otherIncomeCents;
+    const expenses = month.billExpenseCents + month.directExpenseCents;
+    return { label, income, expenses, net: income - expenses };
+  });
+}
+
+function renderBookChartTrend(months, format) {
+  if (!months.length) return '<p class="dashboard-chart-empty">No months in this period.</p>';
+  const max = Math.max(0, ...months.flatMap((month) => [month.income, month.expenses]));
+  const compact = (cents) => new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 }).format(cents / 100);
+  return `<div class="book-chart-trend">${months.map((month) => `<div class="book-chart-month" title="${escapeHtml(`${month.label} · Income ${format(month.income)} · Expenses ${format(month.expenses)} · Net ${format(month.net)}`)}">
+      <div class="book-chart-month-plot" aria-hidden="true"><span class="book-chart-income" style="height:${max ? month.income / max * 100 : 0}%"></span><span class="book-chart-expense" style="height:${max ? month.expenses / max * 100 : 0}%"></span></div>
+      <span>${escapeHtml(month.label)}</span><span class="book-chart-month-net${month.net < 0 ? ' is-negative' : ''}">${escapeHtml(compact(month.net))}</span></div>`).join('')}</div>
+    <div class="book-chart-legend"><span class="is-income">Income</span><span class="is-expense">Expenses</span><span>Bottom figure: net profit / loss</span></div>`;
+}
+
 function renderBookkeepingReport(tab, period) {
   if (!state.bookkeeping) return `<section class="section-card"><div class="section-card-body"><p>Set up bookkeeping before viewing this report.</p><button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></div></section>`;
   const through = period.preset === 'all' ? localDateString() : period.end;
@@ -4910,7 +4956,15 @@ function renderBookkeepingReport(tab, period) {
         line('Total expenses', expenses, true),
         line(income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, true)
       ].join('');
+      const monthly = bookkeepingMonthlyProfit(state, period, through);
+      const expenseBars = [['Vendor bills', data.billExpenseCents], ...groups].filter(([, cents]) => cents).sort((a, b) => b[1] - a[1]);
+      const charts = `<div class="book-chart-grid">
+        <article class="dashboard-chart-card"><h3>Income vs expenses</h3><p>Selected period</p>${renderBookChartBars([['Income', income, 'income'], ['Expenses', expenses, 'expense'], [income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, 'income']], format)}</article>
+        <article class="dashboard-chart-card"><h3>Monthly profit trend</h3><p>Latest ${monthly.length} month${monthly.length === 1 ? '' : 's'} of the period</p>${renderBookChartTrend(monthly, format)}</article>
+        <article class="dashboard-chart-card"><h3>Where the money went</h3><p>Expenses by ledger account</p>${renderBookChartBars(expenseBars, format, 'expense')}</article>
+      </div>`;
       content = `<p>Income is counted when work is completed, not when money arrives. Vendor bills are costs on their bill date; paying a bill only reduces vendor dues. Other expenses are counted when paid. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is a management report, not a statutory or tax statement.</p>
+        ${charts}
         <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="field-help">Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
     } else if (tab === 'owners') {
@@ -4946,8 +5000,21 @@ function renderBookkeepingReport(tab, period) {
           line(`Profit / loss since ${escapeHtml(book.openingDate)}`, profit), line('Total equity', equity, true)]),
         line('Total liabilities and equity', liabilities + equity, true)
       ].join('');
+      const assetParts = [...book.accounts.map((account) => [account.name, all.balances.get(account.id)]), ['Due from customers', all.workDue]];
+      const fundingParts = [['Vendor bills due', allPayable], ['Customer advances', all.customerAdvances],
+        ...all.liabilities.map((entry) => [entry.name, entry.balanceCents]), ['Owner equity', equity]];
+      const positive = (parts) => parts.reduce((total, [, cents]) => total + Math.max(0, cents), 0);
+      const scale = Math.max(positive(assetParts), positive(fundingParts));
+      const charts = `<div class="book-chart-grid">
+        <article class="dashboard-chart-card"><h3>Assets = Liabilities + Equity</h3><p>As of ${escapeHtml(through)}</p>
+          ${renderBookChartStack('What the business owns (assets)', assetParts, assets, scale, format)}
+          ${renderBookChartStack('How it is funded (liabilities + equity)', fundingParts, liabilities + equity, scale, format)}</article>
+        <article class="dashboard-chart-card"><h3>Financial position</h3><p>Totals compared</p>${renderBookChartBars([['Total assets', assets], ['Total liabilities', liabilities, 'expense'], ['Owner equity', equity, 'income']], format)}</article>
+        <article class="dashboard-chart-card"><h3>What the business owes</h3><p>Liabilities by type</p>${renderBookChartBars(fundingParts.slice(0, -1).filter(([, cents]) => cents), format, 'expense')}</article>
+      </div>`;
       content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from the opening account balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
         <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; assign them to an account in Bookkeeping > Collections.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
+        ${charts}
         <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="field-help">Invoice balance still to be received (payment pending): ${format(all.receivables)}. This includes work not yet done, so it is not an asset yet.</p>`;
     }
@@ -5106,6 +5173,127 @@ function addSampleBookkeeping(sample) {
       create('owner-out', { accountId: 'cash', party: 'Sample Owner', description: 'Fictional owner withdrawal', amountCents: 100000 })
     ]
   });
+}
+
+const SAMPLE_BOOK_LEDGERS = [
+  ['vendor-expense', 'Vendor payment', 'expense'], ['office-expense', 'Office expense', 'expense'], ['salary', 'Salary expense', 'expense'],
+  ['sample-book-labour', 'Site labour', 'expense'], ['sample-book-rent', 'Office rent', 'expense'],
+  ['sample-book-utilities', 'Electricity and internet', 'expense'], ['sample-book-travel', 'Travel and conveyance', 'expense'],
+  ['sample-book-marketing', 'Marketing and advertising', 'expense'], ['sample-book-professional', 'Professional fees', 'expense'],
+  ['sample-book-repairs', 'Repairs and maintenance', 'expense'],
+  ['other-income', 'Other income', 'income'], ['sample-book-contract', 'Contract work income', 'income'], ['sample-book-consulting', 'Design consultation fees', 'income'],
+  ['sample-book-interest', 'Interest income', 'income'], ['sample-book-scrap', 'Scrap sales', 'income'],
+  ['loans', 'Loans and borrowings', 'liability'], ['sample-book-director-loan', 'Director loan', 'liability']
+];
+
+// Builds fictional books (banks, ledger accounts, vendors and every entry type) for the demo workspace.
+function makeSampleBooks(data, today = localDateString()) {
+  const offsetDate = (base, days) => {
+    const value = new Date(`${base}T00:00:00`);
+    value.setDate(value.getDate() + days);
+    return localDateString(value);
+  };
+  const opening = offsetDate(today, -150);
+  const day = (offset) => {
+    const value = offsetDate(opening, offset);
+    return value > today ? today : value;
+  };
+  const stamp = new Date().toISOString();
+  const categories = normalizeExpenseCategories(data.settings.expenseCategories).map((entry) => ({ ...entry }));
+  const ledgers = new Map();
+  for (const [id, name, type] of SAMPLE_BOOK_LEDGERS) {
+    let account = categories.find((entry) => entry.id === id && entry.type === type)
+      || categories.find((entry) => entry.type === type && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (!account) {
+      const taken = (value) => categories.some((entry) => entry.id === value.id || entry.name.toLocaleLowerCase() === value.name.toLocaleLowerCase());
+      account = { id, name, type, active: true, updatedAt: stamp };
+      if (taken(account)) account = { ...account, id: `sample-book-${id}-${type}`, name: `${name} (sample)` };
+      if (!taken(account)) categories.push(account);
+    }
+    ledgers.set(id, account);
+  }
+  const vendorNames = ['Sample Timbers', 'Sample Hardware Mart', 'Sample Glass and Glaze'];
+  const vendors = normalizeLedgerVendors(data.ledgerVendors || []).map((entry) => ({ ...entry }));
+  vendorNames.forEach((name, index) => {
+    if (!vendors.some((entry) => entry.id === `sample-book-vendor-${index}`)) {
+      vendors.push({ id: `sample-book-vendor-${index}`, name: vendors.some((entry) => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase()) ? `${name} (sample)` : name,
+        phone: '', email: '', address: 'Fictional vendor address', updatedAt: stamp });
+    }
+  });
+  const vendor = (index) => vendors.find((entry) => entry.id === `sample-book-vendor-${index}`);
+  const projects = (data.projects || []).slice(0, 3);
+  if (!projects.length) throw new Error('Add at least one project before filling bookkeeping sample data.');
+  const projectLink = (index) => ({ projectId: projects[index % projects.length].id, projectName: projects[index % projects.length].name });
+  const entries = [];
+  const add = (type, offset, fields) => {
+    const entry = bookkeepingEntry(type, { date: typeof offset === 'string' ? offset : day(offset), ...fields });
+    entries.push(entry);
+    return entry;
+  };
+  const ledger = (type, id, offset, fields) => add(type, offset, { ...fields, ledgerAccountId: ledgers.get(id).id, ledgerAccountName: ledgers.get(id).name });
+  const bill = (vendorIndex, link, date, amountCents, description) =>
+    add('bill', date, { vendorId: vendor(vendorIndex).id, ...link, party: vendor(vendorIndex).name, description, amountCents });
+  const pay = (target, offset, accountId, amountCents, description) => add('vendor-payment', offset, { vendorId: target.vendorId,
+    projectId: target.projectId, projectName: target.projectName, accountId, billId: target.id, party: target.party, description, amountCents });
+  const currency = data.bookkeeping?.currency || data.settings.currency;
+  for (const invoice of (data.invoices || []).filter((entry) => entry.snapshot.companyDetails.currency === currency)) {
+    invoice.payments.forEach((payment, index) => add('allocation', today, {
+      accountId: index % 2 ? 'bank2' : 'bank1', invoiceId: invoice.id, paymentId: payment.id }));
+  }
+  const oldDues = bill(0, { projectId: OLD_DUES_PROJECT.id, projectName: OLD_DUES_PROJECT.name }, offsetDate(opening, -200), 205000000, 'Old project timber dues');
+  pay(oldDues, 10, 'bank1', 50000000, 'Old dues instalment 1');
+  pay(oldDues, 70, 'bank1', 50000000, 'Old dues instalment 2');
+  pay(oldDues, 130, 'bank2', 30000000, 'Old dues instalment 3');
+  const openingBill = bill(1, projectLink(0), offsetDate(opening, -15), 30000000, 'Hardware owed at opening');
+  pay(openingBill, 20, 'bank1', 30000000, 'Settled opening hardware bill');
+  [42000000, 36000000, 51000000, 28000000, 45000000].forEach((amountCents, month) => {
+    const target = bill(month % 3, projectLink(month), day(month * 30 + 5), amountCents, `Fictional materials – month ${month + 1}`);
+    if (month < 4) pay(target, month * 30 + 18, month % 2 ? 'bank2' : 'bank1', amountCents * 7 / 10, 'Part payment');
+  });
+  for (let month = 0; month < 5; month += 1) {
+    const at = (offset) => month * 30 + offset;
+    add('transfer', at(2), { accountId: 'bank1', toAccountId: 'cash', description: 'Cash for site expenses', amountCents: 7500000 });
+    ledger('expense', 'sample-book-rent', at(3), { accountId: 'bank1', party: 'Sample Landlord', description: 'Monthly office rent', amountCents: 3500000 });
+    ledger('expense', 'sample-book-utilities', at(12), { accountId: 'cash', party: 'Sample Utilities', description: 'Electricity and internet bill', amountCents: 600000 });
+    ledger('expense', 'sample-book-labour', at(15), { accountId: 'cash', party: 'Sample Labour Team', ...projectLink(month),
+      description: 'Carpentry labour', amountCents: 4500000 });
+    ledger('expense', 'sample-book-travel', at(22), { accountId: 'cash', party: 'Sample Cabs', description: 'Site visits', amountCents: 800000 });
+    ledger('expense', 'salary', at(28), { accountId: 'bank1', party: 'Sample Employees', description: 'Monthly salaries', amountCents: 12000000 });
+    ledger('income', 'sample-book-contract', at(25), { accountId: month % 2 ? 'bank2' : 'bank1', party: `Sample Contract Client ${month + 1}`,
+      description: 'Turnkey work billed and received', amountCents: [70000000, 82000000, 76000000, 90000000, 68000000][month] });
+    if (month) ledger('liability-out', 'loans', at(8), { accountId: 'bank1', party: 'Sample Bank', description: 'Loan EMI', amountCents: 5000000 });
+  }
+  ledger('liability-in', 'loans', 8, { accountId: 'bank1', party: 'Sample Bank', description: 'Business loan received', amountCents: 100000000 });
+  ledger('liability-in', 'sample-book-director-loan', 55, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan received', amountCents: 30000000 });
+  ledger('liability-out', 'sample-book-director-loan', 115, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan repaid', amountCents: 10000000 });
+  ledger('expense', 'sample-book-marketing', 45, { accountId: 'bank2', party: 'Sample Media', description: 'Social media campaign', amountCents: 4000000 });
+  ledger('expense', 'sample-book-professional', 95, { accountId: 'bank2', party: 'Sample Auditor', description: 'Accounting fees', amountCents: 2500000 });
+  ledger('expense', 'sample-book-repairs', 110, { accountId: 'cash', party: 'Sample Repairs', description: 'Office AC service', amountCents: 1200000 });
+  ledger('expense', 'office-expense', 50, { accountId: 'cash', party: 'Sample Stationers', description: 'Stationery and printing', amountCents: 900000 });
+  ledger('expense', 'vendor-expense', 80, { vendorId: vendor(1).id, ...projectLink(1), accountId: 'cash', party: vendor(1).name,
+    description: 'Hinges bought at the counter', amountCents: 1800000 });
+  const duplicate = ledger('expense', 'sample-book-rent', 34, { accountId: 'bank1', party: 'Sample Landlord', description: 'Duplicate rent entry (reversed)', amountCents: 3500000 });
+  add('void', 35, { targetId: duplicate.id, description: 'Reversed duplicate rent entry' });
+  ledger('income', 'sample-book-consulting', 40, { accountId: 'bank2', party: 'Sample Client', description: 'Design consultation', amountCents: 2500000 });
+  ledger('income', 'sample-book-consulting', 100, { accountId: 'bank2', party: 'Sample Client', description: 'Design consultation', amountCents: 2500000 });
+  ledger('income', 'sample-book-interest', 89, { accountId: 'bank1', party: 'Sample Bank', description: 'Savings interest', amountCents: 320000 });
+  ledger('income', 'sample-book-scrap', 120, { accountId: 'cash', party: 'Sample Scrap Dealer', description: 'Offcut sale', amountCents: 750000 });
+  ledger('income', 'other-income', 60, { accountId: 'cash', party: 'Sample Customer', description: 'Site visit charges', amountCents: 500000 });
+  add('transfer', 65, { accountId: 'bank1', toAccountId: 'savings', description: 'Move surplus to savings', amountCents: 10000000 });
+  add('owner-in', 25, { accountId: 'bank1', party: 'Sample Owner', description: 'Owner capital introduced', amountCents: 50000000 });
+  add('owner-out', 59, { accountId: 'cash', party: 'Sample Owner', description: 'Owner drawings', amountCents: 6000000 });
+  add('owner-out', 119, { accountId: 'cash', party: 'Sample Owner', description: 'Owner drawings', amountCents: 6000000 });
+  const bookkeeping = normalizeBookkeeping({
+    version: 1, openingDate: opening, currency,
+    accounts: [
+      { id: 'bank1', name: 'Sample Current Account', openingCents: 250000000 },
+      { id: 'bank2', name: 'Sample Business Account', openingCents: 80000000 },
+      { id: 'cash', name: 'Cash locker', openingCents: 15000000 },
+      { id: 'savings', name: 'Sample Savings Account', openingCents: 20000000, openingDate: day(60) }
+    ],
+    entries
+  });
+  return { bookkeeping, ledgerVendors: normalizeLedgerVendors(vendors), expenseCategories: normalizeExpenseCategories(categories) };
 }
 
 function makeSampleHistory(base) {
@@ -8370,7 +8558,7 @@ function renderSettings() {
     ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
     ${settingsPage === 'invoice-team' ? renderInvoiceTeamSettings() : ''}
     ${settingsPage === 'invoice-team' ? renderInvoiceProcessSettings() : ''}
-    ${settingsPage === 'bookkeeping' ? renderBookkeepingOpeningBalances() : ''}
+    ${settingsPage === 'bookkeeping' ? renderBookkeepingOpeningBalances() + renderBookkeepingSampleCard() : ''}
     ${settingsPage === 'vendors' ? renderVendorSettings() : ''}
     ${settingsPage === 'expense-categories' ? renderExpenseCategorySettings() : ''}
     <div class="settings-layout">
@@ -11205,17 +11393,34 @@ async function clearWorkspaceHistory() {
   showToast('Business history cleared and verified. Settings and the line item library were kept.');
 }
 
-async function resetBookkeeping() {
+function bookkeepingSampleAllowed() {
+  return Boolean(window.quoteStudioDemoEnabled || window.quoteStudioCloudDemo);
+}
+
+function renderBookkeepingSampleCard() {
+  if (!bookkeepingSampleAllowed() || !hasPermission('settings.edit')) return '';
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Bookkeeping sample data</h2><p>Demo workspace only · replaces the demo books</p></div></div>
+    <div class="section-card-body"><p>Resets the demo bank accounts and book entries, then creates sample bank and cash balances, every ledger account, sample vendors and entries of every type: vendor bills and payments, old project dues, expenses, other income, loans, transfers, owner money, a reversed entry and invoice payment assignments. The Profit &amp; loss and Balance sheet reports then show complete figures.</p>
+    <p class="field-help">Invoices, projects and payments are kept. Your real workspace is never affected.</p>
+    ${driveHistoryReady && navigator.onLine ? '<button class="button button-secondary" type="button" data-action="fill-bookkeeping-sample">Fill bookkeeping sample data</button>' : '<p class="field-help">Connect to the demo workspace to use this option.</p>'}</div></section>`;
+}
+
+async function resetBookkeeping(sample = false) {
+  if (sample && !bookkeepingSampleAllowed()) return showToast('Bookkeeping sample data is available only in the demo workspace.', true);
   if (replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine || !hasPermission('settings.edit')) {
-    return showToast('Connect as an Admin and wait for sync before resetting bookkeeping.', true);
+    return showToast(`Connect as an Admin and wait for sync before ${sample ? 'filling sample data' : 'resetting bookkeeping'}.`, true);
   }
-  if (!state.bookkeeping) return showToast('Bookkeeping is not set up.', true);
-  if (!window.confirm('Reset bookkeeping for the entire workspace? Opening balances, assignments, bills and entries will be removed. Invoices, payments and legacy accounting records will remain. Back up the workspace and close other sessions first.')) return;
-  if (!window.confirm('Final confirmation: reset bookkeeping? This cannot be undone in the app.')) return;
+  if (!sample && !state.bookkeeping) return showToast('Bookkeeping is not set up.', true);
+  if (sample) {
+    if (!window.confirm('Replace the demo bank accounts and book entries with bookkeeping sample data? Invoices, projects and payments are kept. Your real workspace is not affected.')) return;
+  } else {
+    if (!window.confirm('Reset bookkeeping for the entire workspace? Opening balances, assignments, bills and entries will be removed. Invoices, payments and legacy accounting records will remain. Back up the workspace and close other sessions first.')) return;
+    if (!window.confirm('Final confirmation: reset bookkeeping? This cannot be undone in the app.')) return;
+  }
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  pageContent.innerHTML = '<div class="cloud-gate"><div class="cloud-gate-card"><h1>Resetting bookkeeping…</h1><p>Keep this window open until the reset is verified.</p></div></div>';
+  pageContent.innerHTML = `<div class="cloud-gate"><div class="cloud-gate-card"><h1>${sample ? 'Filling bookkeeping sample data…' : 'Resetting bookkeeping…'}</h1><p>Keep this window open until the ${sample ? 'sample data is' : 'reset is'} verified.</p></div></div>`;
   let uploaded = false;
   let failure = '';
   try {
@@ -11233,7 +11438,11 @@ async function resetBookkeeping() {
     if (JSON.stringify(snapshot.bookkeeping) !== JSON.stringify(remote.bookkeeping)) {
       throw new Error('Bookkeeping changed in another session. Reconnect and review it before resetting.');
     }
-    const replacement = hydrateState({ ...merged, bookkeeping: null, bookkeepingResetId: makeId('book-reset') });
+    const books = sample ? makeSampleBooks(merged) : null;
+    const replacement = hydrateState(books
+      ? { ...merged, bookkeeping: books.bookkeeping, ledgerVendors: books.ledgerVendors,
+        settings: { ...merged.settings, expenseCategories: books.expenseCategories }, bookkeepingResetId: makeId('book-reset') }
+      : { ...merged, bookkeeping: null, bookkeepingResetId: makeId('book-reset') });
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', file.id);
     const verified = await loadDriveBackup(token, file);
@@ -11253,9 +11462,10 @@ async function resetBookkeeping() {
     showView(currentView, { syncDrive: false });
     return showToast(`${uploaded ? 'Reset was not confirmed; the workspace may have changed.' : 'No reset was uploaded.'} Reconnect and inspect before retrying. ${failure}`, true);
   }
-  setDriveStatus('Saved in Google Drive');
+  setDriveStatus(storageCopy('Saved in Google Drive', 'Saved to the cloud workspace', 'Saved in this demo tab'));
   showView('settings', { syncDrive: false });
-  showToast('Bookkeeping reset and verified. Invoices and payments were kept.');
+  showToast(sample ? 'Bookkeeping sample data filled and verified. Open Reports > Profit & loss or Balance sheet to review it.'
+    : 'Bookkeeping reset and verified. Invoices and payments were kept.');
 }
 
 async function bulkDeleteDocuments(type, ids) {
@@ -12026,6 +12236,7 @@ function handleAction(button) {
   if (action === 'replace-with-sample-data') return replaceWithSampleData();
   if (action === 'clear-workspace-history') return void clearWorkspaceHistory();
   if (action === 'reset-bookkeeping') return void resetBookkeeping();
+  if (action === 'fill-bookkeeping-sample') return void resetBookkeeping(true);
   if (action === 'bulk-delete-quotes' || action === 'bulk-delete-invoices') {
     const type = action === 'bulk-delete-quotes' ? 'quotes' : 'invoices';
     const ids = [...pageContent.querySelectorAll(`[data-bulk-select="${type}"]:checked:not(:disabled)`)].map((input) => input.value);

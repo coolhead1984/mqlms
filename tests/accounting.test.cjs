@@ -132,6 +132,58 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
   assert.match(previewHtml, /SAMPLE-001/);
 });
 
+test('demo bookkeeping sample fill creates every ledger account and entry type with balanced reports and graphs', async () => {
+  const context = appContext();
+  const storage = new Map();
+  context.window.sessionStorage = {
+    getItem: (key) => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key)
+  };
+  context.document.body = { prepend() {} };
+  context.document.createElement = () => ({});
+  context.document.querySelector = () => null;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
+  vm.runInContext('window.installQuoteStudioWeb(); var toasts = []; showView = () => {}; showToast = (message, error) => toasts.push([message, Boolean(error)]);', context);
+  assert.match(vm.runInContext('renderBookkeepingSampleCard()', context), /data-action="fill-bookkeeping-sample"/);
+  await vm.runInContext('resetBookkeeping(true)', context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(toasts)', context)).map(([, error]) => error), [false]);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const ledgers = state.settings.expenseCategories;
+    const reports = {};
+    for (const tab of ['profit-loss', 'balance-sheet']) {
+      businessReportTab = tab;
+      businessReportPeriod = {preset:'all', start:'', end:''};
+      reports[tab] = renderReports();
+    }
+    const data = bookkeepingData(state, {preset:'all', start:'', end:''}, localDateString());
+    return JSON.stringify({ reports,
+      ledgers: SAMPLE_BOOK_LEDGERS.every(([, name, type]) => ledgers.some((entry) => entry.type === type && entry.name.startsWith(name))),
+      types: [...new Set(state.bookkeeping.entries.map((entry) => entry.type))].sort(),
+      accounts: state.bookkeeping.accounts.length,
+      oldDues: state.bookkeeping.entries.some((entry) => entry.type === 'bill' && entry.projectId === OLD_DUES_PROJECT.id),
+      negative: [...data.balances.values()].some((value) => value < 0),
+      unallocated: data.unallocated.length,
+      months: bookkeepingMonthlyProfit(state, {preset:'all', start:'', end:''}, localDateString()).length,
+      realBlocked: (() => { window.quoteStudioDemoEnabled = false; const card = renderBookkeepingSampleCard(); window.quoteStudioDemoEnabled = true; return card; })() });
+  })()`, context));
+  assert.equal(result.ledgers, true);
+  assert.deepEqual(result.types, ['allocation', 'bill', 'expense', 'income', 'liability-in', 'liability-out',
+    'owner-in', 'owner-out', 'transfer', 'vendor-payment', 'void']);
+  assert.equal(result.accounts, 4);
+  assert.equal(result.oldDues, true);
+  assert.equal(result.negative, false);
+  assert.equal(result.unallocated, 0);
+  assert.ok(result.months >= 5 && result.months <= 6);
+  assert.equal(result.realBlocked, '');
+  assert.match(result.reports['balance-sheet'], /Balanced ✔/);
+  assert.match(result.reports['balance-sheet'], /Assets = Liabilities \+ Equity/);
+  assert.match(result.reports['balance-sheet'], /Director loan/);
+  assert.match(result.reports['profit-loss'], /Monthly profit trend/);
+  assert.match(result.reports['profit-loss'], /Where the money went/);
+  assert.match(result.reports['profit-loss'], /Design consultation fees|Site labour/);
+});
+
 test('demo reset and sample reload affect only demo storage and persist an empty restart', () => {
   const context = appContext();
   const storage = new Map([['unrelated-workspace', 'keep']]);
