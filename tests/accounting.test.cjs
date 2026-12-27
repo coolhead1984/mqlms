@@ -1183,6 +1183,38 @@ test('one entry form records expenses, income and liabilities against ledger acc
   assert.match(result.html, /Expense: Salary expense/);
 });
 
+test('old project dues can be billed and paid without a project, customer or invoice', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    driveHistoryReady=true;
+    saveState=()=>true;
+    showView=()=>{};
+    showToast=()=>{};
+    state.ledgerVendors=[{id:'vendor',name:'Shankar Timbers',phone:'',email:'',address:'',updatedAt:'2025-01-01T00:00:00.000Z'}];
+    const projects=state.projects.length;
+    const form=(type,fields)=>({dataset:{bookkeepingForm:type},reportValidity:()=>true,
+      values:{date:'2025-01-20',accountId:'cash',...fields}});
+    saveVendorBill(form('bill',{vendorId:'vendor',oldDues:'on',amount:'50'}));
+    const bill=state.bookkeeping.entries.at(-1);
+    submitBookkeeping(form('vendor-payment',{billId:bill.id,amount:'20'}));
+    const payment=state.bookkeeping.entries.at(-1);
+    const data=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
+    const report=bookkeepingVendorReportData(data,{preset:'all',start:'',end:''},'2025-01-31');
+    return JSON.stringify({bill:[bill.type,bill.projectId,bill.projectName],payment:[payment.type,payment.projectId],
+      projectsUnchanged:projects===state.projects.length,
+      group:report.groups.find((group)=>group.vendor==='Shankar Timbers')});
+  })()`, context));
+  assert.deepEqual(result.bill, ['bill', 'old-project-dues', 'Old projects – pending dues']);
+  assert.deepEqual(result.payment, ['vendor-payment', 'old-project-dues']);
+  assert.equal(result.projectsUnchanged, true);
+  assert.deepEqual(result.group, { vendor: 'Shankar Timbers', project: 'Old projects – pending dues', billed: 5000, paid: 2000, pending: 3000, periodPaid: 2000 });
+});
+
 test('dashboard reports recorded bank balances and accepted order values without adding linked invoices twice', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

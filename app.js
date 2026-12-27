@@ -4419,11 +4419,15 @@ function bookkeepingEntry(type, values = {}) {
   };
 }
 
+// Reserved bucket for vendor debts from projects that predate the app, so no dummy customer/invoice/project is needed.
+const OLD_DUES_PROJECT = { id: 'old-project-dues', name: 'Old projects – pending dues' };
+
 function bookkeepingVendorProject(read, bill = null) {
   const vendorId = bill?.vendorId || read('vendorId');
-  const projectId = bill?.projectId || read('projectId');
+  const oldDues = !bill && read('oldDues') === 'on';
+  const projectId = bill?.projectId || (oldDues ? OLD_DUES_PROJECT.id : read('projectId'));
   const vendor = state.ledgerVendors.find((entry) => entry.id === vendorId);
-  const project = state.projects.find((entry) => entry.id === projectId);
+  const project = oldDues ? OLD_DUES_PROJECT : state.projects.find((entry) => entry.id === projectId);
   if (!vendor) throw new Error('Choose a vendor from Settings before recording a vendor bill or payment.');
   if (!project && !bill?.projectId) throw new Error('Choose a project for this vendor bill or payment. Use Office expense for office costs.');
   return { vendorId, projectId, projectName: bill?.projectName || project?.name || 'Removed project', party: bill?.vendorId ? bill.party : vendor.name };
@@ -4761,6 +4765,7 @@ function renderBookkeeping() {
     content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><h2>Add vendor bill</h2></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
       ${bookkeepingVendorProjectFields()}
+      <div class="field-group"><span class="field-label">Old dues</span><label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label></div>
       <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
       <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label></div><p class="field-help">For bills dated before the opening date, enter only the amount still owed at opening.</p><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save bill</button></div></form></div></section>` : ''}
       ${data.billRows.map((bill) => `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(bill.party)}</h2><p>${escapeHtml(bill.date)} · ${escapeHtml(bill.description || 'Vendor bill')} · Project: ${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')} · Paid ${money(bill.paidCents / 100, book.currency)} · Due ${money(bill.dueCents / 100, book.currency)}</p></div></div><div class="section-card-body">
@@ -12533,6 +12538,15 @@ document.addEventListener('change', (event) => {
   const target = event.target;
   if (target instanceof HTMLSelectElement && target.dataset?.salesLeadStatus !== undefined) {
     updateSalesLeadStatus(target.dataset.leadId, target.value);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset?.oldDuesToggle !== undefined) {
+    const project = target.closest('form')?.querySelector('select[name="projectId"]');
+    if (project) {
+      project.disabled = target.checked;
+      project.required = !target.checked;
+      if (target.checked) project.value = '';
+    }
     return;
   }
   if (target instanceof HTMLSelectElement && target.name === 'entryKind') {
