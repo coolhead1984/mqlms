@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
 
 function storage() {
   const data = new Map();
@@ -78,6 +79,18 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
         body = remote.data === null ? [] : [{ revision: remote.revision,
           data: structuredClone(remote.projectRead ? remote.projectRead(remote.data) : remote.data) }];
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_restore_workspace')) {
+        const request=JSON.parse(options.body);
+        if (![true,'admin'].includes(authorized) || request.expected_actor!==remote.user.id || request.expected_workspace!==workspace) {
+          status=403;body={code:'42501'};
+        } else if(request.expected_revision!==remote.revision) {
+          status=409;body={code:'40001'};
+        } else {
+          remote.data={...structuredClone(request.workspace_data),workspaceResetId:'restore-new',bookkeepingResetId:'restore-new',
+            settings:{...structuredClone(request.workspace_data.settings),
+              roleAssignments:remote.data.settings.roleAssignments,googleDriveClientId:remote.data.settings.googleDriveClientId}};
+          body=++remote.revision;
+        }
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_save_workspace') || url.endsWith('/rest/v1/rpc/quote_studio_reset_demo')) {
         const request = JSON.parse(options.body);
         remote.lastWrite = structuredClone(request.workspace_data);
@@ -103,7 +116,9 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
-  for (const file of ['web/access.js','web/client.js','web/users.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/whatsapp.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
+  for (const file of ['web/access.js','web/client.js','web/users.js','web/backups.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/whatsapp.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
+    if (file==='app.js') vm.runInContext(`const backupInstaller=window.installQuoteStudioBackups;
+      window.installQuoteStudioBackups=(options)=>{const api=backupInstaller(options);window.testBackups=api;return api;};`,context);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context, { filename: file });
   }
   return { context, handlers, remote, sessionStorage };
@@ -116,6 +131,37 @@ async function waitFor(condition) {
   }
   throw new Error('The web operation did not complete.');
 }
+
+test('cloud business restore refreshes revision/reset state so subsequent saves cannot replay the old workspace', async () => {
+  const {context,handlers,remote}=harness();
+  const blobs=[];
+  context.crypto=webcrypto;context.TextEncoder=TextEncoder;context.Blob=Blob;
+  context.URL=class extends URL {static createObjectURL(blob){blobs.push(blob);return 'blob:backup';}static revokeObjectURL(){}};
+  context.document.createElement=()=>({click(){}});
+  context.confirm=()=>true;
+  handlers.submit.find((entry)=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  assert.equal(await vm.runInContext('testBackups.backupNow()',context),true,vm.runInContext('toast.textContent',context));
+  const contents=await blobs[0].text();
+  context.file={name:'backup.json',size:Buffer.byteLength(contents),text:async()=>contents};
+  vm.runInContext("state.customers.push({id:'newer',name:'Newer customer',phone:'2025550101',email:'',address:'',googleLocation:'',createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z'});saveState()",context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.data.customers.length,1);
+  assert.equal(await vm.runInContext('testBackups.prepareRestore(file)',context),true,vm.runInContext('toast.textContent',context));
+  assert.equal(await vm.runInContext('testBackups.downloadBeforeRestore()',context),true);
+  assert.equal(await vm.runInContext("testBackups.restoreBackup({values:{savedBackup:'on',confirmation:'RESTORE'}})",context),true,vm.runInContext('toast.textContent',context));
+  assert.equal(remote.data.customers.length,0);
+  assert.equal(vm.runInContext('state.customers.length',context),0);
+  assert.equal(remote.data.workspaceResetId,'restore-new');
+  const revision=remote.revision;
+  vm.runInContext("state.customers.push({id:'after-restore',name:'After restore',phone:'2025550102',email:'',address:'',googleLocation:'',createdAt:'2026-01-02T00:00:00.000Z',updatedAt:'2026-01-02T00:00:00.000Z'});saveState()",context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.revision,revision+1);
+  assert.deepEqual(remote.data.customers.map((customer)=>customer.id),['after-restore']);
+});
 
 test('Site Engineers enter Site work without receiving the shared project workspace', async () => {
   const {context, handlers, remote} = harness(storage(), 'site_engineer');

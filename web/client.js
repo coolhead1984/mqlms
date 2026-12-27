@@ -106,6 +106,8 @@ class QuoteStudioWebClient {
         && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
       if (path === '/rest/v1/rpc/quote_studio_invoice_portal_link'
         && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
+      if (path === '/rest/v1/rpc/quote_studio_restore_workspace'
+        && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
       if (['/rest/v1/rpc/quote_studio_portal_update_post','/rest/v1/rpc/quote_studio_portal_update_delete'].includes(path)
         && detail?.code === '22023' && typeof detail.message === 'string') throw new Error(detail.message);
       if (path === manageUsersPath) {
@@ -199,6 +201,21 @@ class QuoteStudioWebClient {
 
   async resetDemo(revision, data) {
     return this.writeWorkspace('quote_studio_reset_demo', revision, data);
+  }
+
+  async restoreWorkspace(revision, data, actor, workspace) {
+    if (!Number.isSafeInteger(revision) || revision < 1 || !data || typeof data !== 'object' || Array.isArray(data)
+      || typeof actor !== 'string' || !actor || !['real','demo'].includes(workspace) || this.role !== 'admin') {
+      throw new Error('A verified Admin and a valid workspace backup are required.');
+    }
+    const saved = await this.request('/rest/v1/rpc/quote_studio_restore_workspace', {
+      method:'POST',token:await this.accessToken(),
+      body:{expected_revision:revision,workspace_data:data,expected_actor:actor,expected_workspace:workspace}
+    });
+    if (!Number.isSafeInteger(Number(saved)) || Number(saved) !== revision+1) {
+      throw new Error('The restored workspace revision could not be verified.');
+    }
+    return Number(saved);
   }
 
   async writeWorkspace(rpc, revision, data) {

@@ -538,6 +538,20 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
   };
   window.installQuoteStudioUsers({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
+  window.installQuoteStudioBackups({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
+    sessionVersion:() => accessEpoch,isAdmin:() => driveHistoryReady && webRole === 'admin',
+    hasPendingChanges:() => saveGeneration > savedGeneration || quoteEditIsDirty() || Boolean(editingInvoiceId)
+      || Object.keys(storedQuoteEdits).length > 0 || Object.keys(invoiceEditRecovery).length > 0 || !!appStorage.getItem(recoveryKey),
+    onRestored:(data,revision) => {
+      accessEpoch += 1;
+      observedRevision = revision;
+      state = hydrateWorkspace(data);
+      savedWorkspace = writeSnapshot(state);
+      currentView = 'settings';
+      settingsPage = 'sample';
+      if (!saveState({syncDrive:false})) throw new Error('Business data was restored, but local settings could not be saved. Reload the app.');
+      setDriveStatus('Saved in cloud workspace');
+    }});
   window.installQuoteStudioSitePhotos({client,userId:() => verifiedUserId,workspace:() => webWorkspace,isAdmin:() => driveHistoryReady && webRole === 'admin'});
   window.installQuoteStudioSiteWork({client,userId:() => verifiedUserId,workspace:() => webWorkspace,
     sessionVersion:() => accessEpoch,role:() => webRole,isAdmin:() => driveHistoryReady && webRole === 'admin'});

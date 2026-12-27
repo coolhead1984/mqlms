@@ -852,6 +852,70 @@ revoke all on function public.quote_studio_read_workspace(), public.quote_studio
 grant execute on function public.quote_studio_read_workspace(), public.quote_studio_save_workspace(bigint, jsonb),
   public.quote_studio_reset_demo(bigint, jsonb) to authenticated;
 
+create or replace function public.quote_studio_restore_workspace(expected_revision bigint, workspace_data jsonb,
+  expected_actor uuid, expected_workspace text)
+returns bigint language plpgsql security definer set search_path = ''
+as $$
+declare ctx text; previous jsonb; reset_id text; collection text; preserved_settings jsonb;
+begin
+  ctx := public.quote_studio_context();
+  if not public.quote_studio_is_admin() or expected_actor is distinct from auth.uid()
+    or expected_workspace is distinct from ctx or ctx is null then
+    raise exception 'Verified Admin access to the expected workspace is required' using errcode='42501';
+  end if;
+  perform pg_catalog.pg_advisory_xact_lock(190014,case when ctx='demo' then 2 else 1 end);
+  if workspace_data is null or jsonb_typeof(workspace_data) is distinct from 'object'
+    or workspace_data->'version' is distinct from '1'::jsonb
+    or jsonb_typeof(workspace_data->'settings') is distinct from 'object'
+    or jsonb_typeof(workspace_data->'settings'->'packages') is distinct from 'array'
+    or jsonb_typeof(workspace_data->'settings'->'items') is distinct from 'array'
+    or jsonb_typeof(workspace_data->'ledgerEnabled') is distinct from 'boolean'
+    or jsonb_typeof(workspace_data->'sampleData') is distinct from 'boolean'
+    or jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
+    or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
+    or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
+    or jsonb_typeof(workspace_data->'bookkeeping') not in ('object','null')
+    or not workspace_data ? 'bookkeeping'
+    or jsonb_typeof(workspace_data->'nextSequence') is distinct from 'number'
+    or jsonb_typeof(workspace_data->'nextInvoiceSequence') is distinct from 'number'
+    or (case when coalesce(workspace_data->>'nextSequence','') ~ '^[1-9][0-9]{0,15}$'
+      then (workspace_data->>'nextSequence')::numeric>9007199254740991 else true end)
+    or (case when coalesce(workspace_data->>'nextInvoiceSequence','') ~ '^[1-9][0-9]{0,15}$'
+      then (workspace_data->>'nextInvoiceSequence')::numeric>9007199254740991 else true end)
+    or pg_catalog.octet_length(workspace_data::text)>104857600
+    or expected_revision is null or expected_revision<1 then
+    raise exception 'A complete compatible business backup and current revision are required' using errcode='22023';
+  end if;
+  if exists(select 1 from jsonb_object_keys(workspace_data) key where not key=any(array[
+    'version','settings','sampleData','nextSequence','nextInvoiceSequence','bookkeeping','inventory','ledgerEnabled',
+    'quotes','invoices','customers','leads','projects','accountingEntries','ledgerAccounts','ledgerJournals','ledgerVendors',
+    'hrEvents','activityLog','deletedQuoteIds','approvedQuoteDeletions','deletedInvoiceIds','deletedCustomerIds',
+    'deletedLeadIds','deletedProjectIds','deletedAccountingEntryIds','deletedActivityIds','deletedCatalogItemIds'])) then
+    raise exception 'The backup contains unsupported workspace fields' using errcode='22023';
+  end if;
+  foreach collection in array array[
+    'quotes','invoices','customers','leads','projects','accountingEntries','ledgerAccounts','ledgerJournals','ledgerVendors',
+    'hrEvents','activityLog','deletedQuoteIds','approvedQuoteDeletions','deletedInvoiceIds','deletedCustomerIds',
+    'deletedLeadIds','deletedProjectIds','deletedAccountingEntryIds','deletedActivityIds','deletedCatalogItemIds'] loop
+    if jsonb_typeof(workspace_data->collection) is distinct from 'array' then
+      raise exception 'The backup is missing a business collection' using errcode='22023';
+    end if;
+  end loop;
+  if ctx='real' then select w.data into previous from public.quote_studio_workspace w where w.id and w.revision=expected_revision;
+  else select w.data into previous from public.quote_studio_demo_workspace w where w.id and w.revision=expected_revision; end if;
+  if previous is null then raise exception 'Workspace changed; reload before restoring' using errcode='40001'; end if;
+  select coalesce(jsonb_object_agg(setting.key,setting.value),'{}'::jsonb) into preserved_settings
+    from jsonb_each(coalesce(previous->'settings','{}'::jsonb)) setting
+    where setting.key=any(array['roleAssignments','googleDriveClientId']);
+  reset_id := 'restore-' || pg_catalog.gen_random_uuid()::text;
+  workspace_data := workspace_data || jsonb_build_object('workspaceResetId',reset_id,'bookkeepingResetId',reset_id,
+    'settings',((workspace_data->'settings') - array['roleAssignments','googleDriveClientId']) || preserved_settings);
+  return public.quote_studio_save_workspace_internal(expected_revision,workspace_data,true);
+end;
+$$;
+revoke all on function public.quote_studio_restore_workspace(bigint,jsonb,uuid,text) from public,anon;
+grant execute on function public.quote_studio_restore_workspace(bigint,jsonb,uuid,text) to authenticated;
+
 create or replace function public.quote_studio_list_roles()
 returns table(id text,name text,modules jsonb)
 language plpgsql security definer set search_path = '' as $$
@@ -1034,7 +1098,9 @@ begin
     delete from public.quote_studio_portal_projects where project_id is not null;
     return old;
   end if;
-  if coalesce(old.data->>'workspaceResetId', '') is distinct from coalesce(new.data->>'workspaceResetId', '') then
+  -- Business restores retain separate portal history for projects that still exist.
+  if coalesce(old.data->>'workspaceResetId', '') is distinct from coalesce(new.data->>'workspaceResetId', '')
+    and coalesce(new.data->>'workspaceResetId','') not like 'restore-%' then
     delete from public.quote_studio_portal_projects where project_id is not null;
   elsif old.data->'projects' is not distinct from new.data->'projects' then
     return new;

@@ -39,7 +39,7 @@ for (const name of ['favicon-32.png', 'favicon-48.png', 'apple-touch-icon.png', 
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
 fs.copyFileSync(path.join(root, 'node_modules', 'qrcode-generator', 'qrcode.js'), path.join(output, 'assets', 'qrcode.js'));
-const webScripts = ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js', 'whatsapp.js', 'update-check.js'];
+const webScripts = ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'backups.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js', 'whatsapp.js', 'update-check.js'];
 for (const name of webScripts) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
@@ -96,6 +96,7 @@ const html = original
     '  <script src="web/access.js"></script>',
     '  <script src="web/client.js"></script>',
     '  <script src="web/users.js"></script>',
+    '  <script src="web/backups.js"></script>',
     '  <script src="web/site-photos.js"></script>',
     '  <script src="web/site-work.js"></script>',
     '  <script src="web/utility-tools.js"></script>',

@@ -39,6 +39,60 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('business restore is atomic, Admin-only and scoped, retaining accounts, messages and surviving portal records', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const arrays = ['quotes','invoices','customers','leads','projects','accountingEntries','ledgerAccounts','ledgerJournals',
+    'ledgerVendors','hrEvents','activityLog','deletedQuoteIds','approvedQuoteDeletions','deletedInvoiceIds','deletedCustomerIds',
+    'deletedLeadIds','deletedProjectIds','deletedAccountingEntryIds','deletedActivityIds','deletedCatalogItemIds'];
+  const backup = {version:1,sampleData:false,ledgerEnabled:false,nextSequence:1,nextInvoiceSequence:1,bookkeeping:null,
+    inventory:{items:[],movements:[]},settings:{packages:[],items:[],companyName:'Earlier business'},
+    ...Object.fromEntries(arrays.map((key) => [key,[]]))};
+  backup.projects=[{id:'kept',name:'Restored project'}];
+  backup.quotes=[{id:'approved',approvals:[{id:'earlier-approval'}]}];
+  const current = {...backup,workspaceResetId:'old',bookkeepingResetId:'old',quotes:[{id:'approved',approvals:[{id:'newer-approval'}]}],
+    projects:[...backup.projects,{id:'removed',name:'Newer project'}],
+    settings:{...backup.settings,companyName:'Current business',roleAssignments:[{email:'preserved@example.test',role:'admin'}],
+      googleDriveClientId:'preserved-client'}};
+  await db.query('insert into public.quote_studio_workspace(id,revision,data) values(true,4,$1)',[JSON.stringify(current)]);
+  await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values('kept',1),('removed',1)");
+  await db.query("insert into public.quote_studio_portal_updates(project_id,author_id,message) values('kept',$1,'Keep this separate history')",[admin]);
+  await db.exec("insert into public.quote_studio_whatsapp_messages(direction,contact,kind,body,status) values('in','12025550123','text','Retain message','received')");
+  const usersBefore = (await db.query('select id from auth.users order by id')).rows;
+  const messagesBefore = (await db.query('select * from public.quote_studio_whatsapp_messages')).rows;
+  const restore = (revision,data=backup,actor=admin,workspace='real') => db.query(
+    'select public.quote_studio_restore_workspace($1,$2::jsonb,$3,$4) revision',[revision,JSON.stringify(data),actor,workspace]);
+  await asUser(db,viewer);
+  await assert.rejects(restore(4),/Verified Admin/);
+  await asUser(db,admin);
+  await assert.rejects(restore(4,backup,viewer),/Verified Admin/);
+  await assert.rejects(restore(4,backup,admin,'demo'),/Verified Admin/);
+  await assert.rejects(restore(3),/changed/);
+  await assert.rejects(restore(4,{...backup,invoices:undefined}),/missing a business collection/);
+  await assert.rejects(restore(4,{...backup,version:2}),/compatible business backup/);
+  await assert.rejects(restore(4,{...backup,inventory:{}}),/compatible business backup/);
+  await assert.rejects(restore(4,{...backup,users:[]}),/unsupported workspace fields/);
+  assert.equal((await restore(4)).rows[0].revision,5);
+  const restored = (await db.query('select data from public.quote_studio_workspace')).rows[0].data;
+  assert.match(restored.workspaceResetId,/^restore-/);
+  assert.equal(restored.bookkeepingResetId,restored.workspaceResetId);
+  assert.deepEqual(restored.quotes,backup.quotes);
+  assert.equal(restored.settings.companyName,'Earlier business');
+  assert.deepEqual(restored.settings.roleAssignments,current.settings.roleAssignments);
+  assert.equal(restored.settings.googleDriveClientId,'preserved-client');
+  await assert.rejects(restore(4),/changed/);
+  await db.exec('reset role');
+  assert.deepEqual((await db.query('select id from auth.users order by id')).rows,usersBefore);
+  assert.deepEqual((await db.query('select * from public.quote_studio_whatsapp_messages')).rows,messagesBefore);
+  assert.deepEqual((await db.query('select project_id from public.quote_studio_portal_projects')).rows,[{project_id:'kept'}]);
+  assert.equal((await db.query('select message from public.quote_studio_portal_updates')).rows[0].message,'Keep this separate history');
+  await db.query('insert into public.quote_studio_demo_workspace(id,revision,data) values(true,2,$1)',[JSON.stringify(current)]);
+  await asUser(db,demoAdmin);
+  assert.equal((await restore(2,backup,demoAdmin,'demo')).rows[0].revision,3);
+  await db.exec('reset role');
+  assert.equal((await db.query('select revision from public.quote_studio_workspace')).rows[0].revision,5);
+});
+
 test('user deletion is workspace-scoped, protects the actor, revokes access and retains business history', async (t) => {
   const db = await database();
   t.after(() => db.close());

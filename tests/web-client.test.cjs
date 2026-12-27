@@ -47,6 +47,23 @@ test('signs in, verifies authorization and saves a revision using the signed-in 
   assert.deepEqual(JSON.parse(calls[6].options.body), { expected_revision: 1, workspace_data: { quotes: ['new'] } });
 });
 
+test('business restore binds the signed-in actor, workspace and current revision to the Admin RPC', async () => {
+  const {client,calls} = createClient([
+    {status:200,body:session()},{status:200,body:'admin'},{status:200,body:'real'},
+    {status:200,body:{}},{status:200,body:{id:'admin-id',email:'admin@example.test'}},{status:200,body:5}
+  ]);
+  await client.signIn('admin@example.test','password');
+  await client.verifyAccess();
+  assert.equal(await client.restoreWorkspace(4,{version:1},'admin-id','real'),5);
+  assert.match(calls[5].url,/quote_studio_restore_workspace$/);
+  assert.deepEqual(JSON.parse(calls[5].options.body),{
+    expected_revision:4,workspace_data:{version:1},expected_actor:'admin-id',expected_workspace:'real'
+  });
+  client.role='accountant';
+  await assert.rejects(client.restoreWorkspace(4,{version:1},'admin-id','real'),/verified Admin/);
+  assert.equal(calls.length,6);
+});
+
 test('uses the verified server identity rather than locally stored session metadata', async () => {
   const { client } = createClient([
     { status: 200, body: session() },
