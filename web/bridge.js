@@ -119,6 +119,24 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     && ['admin', 'designer', 'site_engineer'].includes(webRole);
   window.quoteStudioUtilityToolsAvailable = () => driveHistoryReady && webWorkspace === 'real' && webRole === 'admin';
   window.quoteStudioWhatsAppAvailable = () => driveHistoryReady && webWorkspace === 'real' && hasPermission('view.whatsapp');
+  // WhatsApp group payment posts for the bookkeeping inbox (status is shared by all editors on the server).
+  window.quoteStudioPaymentInbox = {
+    available: () => driveHistoryReady && webWorkspace === 'real' && hasPermission('view.accounting'),
+    key: () => `${webWorkspace}:${verifiedUserId}:${accessEpoch}`,
+    list: () => client.whatsApp({action:'payments-list'}),
+    set: (id, status, extra = {}) => client.whatsApp({action:'payments-set', id, status, ...extra})
+  };
+  // Resolves true once every change made so far is saved to the cloud workspace, false on timeout or disconnect.
+  window.quoteStudioWaitForCloudSave = async (timeout = 60000) => {
+    const target = saveGeneration;
+    const epoch = accessEpoch;
+    const deadline = Date.now() + timeout;
+    while (savedGeneration < target) {
+      if (!driveHistoryReady || epoch !== accessEpoch || Date.now() > deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    return driveHistoryReady && epoch === accessEpoch;
+  };
   window.quoteStudioInvoiceProjectEnabled = () => window.quoteStudioSiteWorkAvailable()
     && ['admin', 'designer'].includes(webRole);
   window.quoteStudioInvoicePortalLink = async (invoice) => {

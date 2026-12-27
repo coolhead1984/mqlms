@@ -1414,6 +1414,80 @@ test('old project dues can be billed and paid without a project, customer or inv
   assert.match(result.reports['balance-sheet'], /Old project dues recorded after opening[^<]*<\/td><td>-₹50\.00/);
 });
 
+test('WhatsApp payment posts are read into drafts, booked once with their message id and flagged as possible duplicates', async () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  vm.runInContext(`
+    ${bookkeepingFixture}
+    driveHistoryReady = true; saveState = () => true; showView = () => {};
+    var toasts = []; showToast = (text, error) => toasts.push([text, Boolean(error)]);
+    state.ledgerVendors = [{id:'vendor',name:'Shankar Timbers',phone:'',email:'',address:'',updatedAt:'2025-01-01T00:00:00.000Z'}];
+    const project = state.projects[0];
+    state.bookkeeping = normalizeBookkeeping({...book, entries:[...book.entries,
+      makeEntry('bill','bill2',{party:'Shankar Timbers',vendorId:'vendor',projectId:project.id,projectName:project.name,amountCents:3000000,date:'2025-01-05'})]});
+    var book2 = state.bookkeeping;
+    var data2 = bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
+    var read = (body) => parsePaymentPost(body, {date:'2025-01-20', book:book2, data:data2});
+    var form = (id, values) => ({dataset:{messageId:id}, reportValidity:() => true, querySelectorAll:() => [], values});
+    paymentInboxLocal.push({id:'m1',sourceId:'text:one',body:'x',from:'Ravi',at:'2025-01-20T10:00:00.000Z',status:'new',remote:false},
+      {id:'m2',sourceId:'text:two',body:'x',from:'Owner',at:'2025-01-20T11:00:00.000Z',status:'new',remote:false});
+  `, context);
+  const drafts = JSON.parse(vm.runInContext(`JSON.stringify([
+    read('PAID 25k Shankar Timbers HDFC Bank 1 UTR: 412345678 on 15/01'),
+    read('EXP 2.5L Office expense printer ink Cash'),
+    read('RECD 5 INV-PRIVATE UPI REF 98765 Bank 2'),
+    read('MOVE 1,000 Bank 1 TO Cash'),
+    read('paid carpenter advance today'),
+    read('hello there')
+  ].map((d) => ({kind:d.kind, amount:d.amountCents, date:d.date, ref:d.reference, account:d.accountId, to:d.toAccountId, bill:d.billId,
+    vendor:d.vendorId, ledger:d.ledgerAccountId, invoice:d.invoiceId, mode:d.mode, note:d.description, problems:d.problems.length})))`, context));
+  assert.deepEqual(drafts[0], {kind:'paid', amount:2500000, date:'2025-01-15', ref:'412345678', account:'bank1', to:'', bill:'bill2',
+    vendor:'vendor', ledger:'', invoice:'', mode:'', note:'HDFC', problems:0});
+  assert.deepEqual([drafts[1].amount, drafts[1].account, drafts[1].ledger, drafts[1].note, drafts[1].problems], [25000000, 'cash', 'office-expense', 'printer ink', 0]);
+  assert.deepEqual([drafts[2].kind, drafts[2].invoice, drafts[2].mode, drafts[2].ref, drafts[2].account, drafts[2].problems], ['recd', 'invoice', 'UPI', '98765', 'bank2', 0]);
+  assert.deepEqual([drafts[3].amount, drafts[3].account, drafts[3].to, drafts[3].problems], [100000, 'bank1', 'cash', 0]);
+  assert.equal(drafts[4].kind, 'paid');
+  assert.ok(drafts[4].problems > 0);
+  assert.equal(drafts[5].kind, '');
+
+  await vm.runInContext(`approvePaymentPost(form('m1', {kind:'paid', date:'2025-01-15', amount:'25000', accountId:'bank1', billId:'bill2', reference:'412345678', description:''}))`, context);
+  await vm.runInContext(`approvePaymentPost(form('m1', {kind:'paid', date:'2025-01-15', amount:'25000', accountId:'bank1', billId:'bill2', reference:'412345678', description:''}))`, context);
+  await vm.runInContext(`approvePaymentPost(form('m2', {kind:'recd', date:'2025-01-20', amount:'5', accountId:'bank2', invoiceId:'invoice', mode:'UPI', reference:'', description:''}))`, context);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const paid = state.bookkeeping.entries.find((entry) => entry.sourceId === 'text:one');
+    const count = state.bookkeeping.entries.filter((entry) => entry.sourceId === 'text:one').length;
+    const receipt = invoice.payments.at(-1);
+    // Correcting the receipt account keeps the message booked.
+    state.bookkeeping = bookWithInvoicePaymentAccount(invoice, receipt, 'cash');
+    const corrected = bookkeepingSourceEntry(normalizeBookkeeping(state.bookkeeping), 'text:two');
+    const warnings = paymentPostWarnings(parsePaymentPost('PAID 25000 Shankar Timbers Bank 1 UTR 412345678', {date:'2025-01-16', book:normalizeBookkeeping(state.bookkeeping),
+      data:bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31')}), normalizeBookkeeping(state.bookkeeping));
+    bookkeepingTab = 'inbox';
+    return JSON.stringify({paid:[paid.type, paid.billId, paid.amountCents, paid.description, paid.vendorId], count, toasts,
+      receipt:[receipt.amount, receipt.mode, receipt.note], corrected:[corrected.type, corrected.accountId], warnings, html:renderBookkeeping()});
+  })()`, context));
+  assert.deepEqual(result.paid, ['vendor-payment', 'bill2', 2500000, 'Ref 412345678', 'vendor']);
+  assert.equal(result.count, 1);
+  assert.deepEqual(result.toasts.map(([, error]) => error), [false, true, false]);
+  assert.match(result.toasts[1][0], /already booked/);
+  assert.deepEqual(result.receipt, [5, 'UPI', 'via WhatsApp']);
+  assert.deepEqual(result.corrected, ['allocation', 'cash']);
+  assert.equal(result.warnings.length, 2);
+  assert.match(result.warnings[0], /Reference 412345678 is already in the books/);
+  assert.match(result.html, /data-book-tab="inbox"/);
+  assert.match(result.html, /Booked/);
+
+  const pasted = JSON.parse(vm.runInContext(`JSON.stringify([
+    parsePastedPaymentPosts('[20/01/25, 10:15:03\\u202fAM] Ravi: PAID 100 Shankar\\nTimbers Cash\\n20/01/2025, 11:00 am - Owner: thanks\\n21/01/25, 9:00 pm - Owner: EXP 50 Cash'),
+    parsePastedPaymentPosts('PAID 1 A\\nMOVE 2 Bank 1 TO Cash')
+  ])`, context));
+  assert.deepEqual(pasted[0].map(({from, date, body}) => [from, date, body]), [['Ravi', '2025-01-20', 'PAID 100 Shankar Timbers Cash'], ['Owner', '2025-01-21', 'EXP 50 Cash']]);
+  assert.deepEqual(pasted[1].map(({body}) => body), ['PAID 1 A', 'MOVE 2 Bank 1 TO Cash']);
+});
+
 test('dashboard reports recorded bank balances and accepted order values without adding linked invoices twice', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

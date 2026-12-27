@@ -101,7 +101,8 @@ export function createWhatsAppHandler({url, publicKey, serviceKey, origin, phone
       });
       const isAdmin = role === 'admin';
       const access = isAdmin ? 'edit' : modules?.whatsapp;
-      if (workspace !== 'real' || !['view','edit'].includes(access)) {
+      const bookAccess = isAdmin ? 'edit' : modules?.bookkeeping;
+      if (workspace !== 'real' || (!['view','edit'].includes(access) && !['view','edit'].includes(bookAccess))) {
         throw new RequestError(403, 'Your role does not have WhatsApp access in the real workspace.');
       }
       const actor = cleanText(String(user?.email || '').split('@')[0] || String(user?.id || ''), 200) || null;
@@ -117,9 +118,52 @@ export function createWhatsAppHandler({url, publicKey, serviceKey, origin, phone
       } else {
         try { body = await request.json(); } catch { throw new RequestError(400, 'Invalid WhatsApp request.'); }
       }
-      if (!body || typeof body !== 'object' || !['status','config-save','list','send','reply'].includes(body.action)) {
+      if (!body || typeof body !== 'object' || !['status','config-save','list','send','reply','payments-list','payments-set'].includes(body.action)) {
         throw new RequestError(400, 'Choose a WhatsApp action.');
       }
+      if (body.action.startsWith('payments-')) {
+        if (file !== null) throw new RequestError(400, 'Payment inbox requests do not accept files.');
+        if (!['view','edit'].includes(bookAccess)) throw new RequestError(403, 'Your role does not have Bookkeeping access.');
+        if (body.action === 'payments-list') {
+          const since = new Date(now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+          const rows = await database('/rest/v1/rpc/quote_studio_payment_inbox_list', {method:'POST', body:{p_since:since}});
+          return reply(200, {messages:Array.isArray(rows) ? rows : [], userId:String(user?.id || '')});
+        }
+        if (bookAccess !== 'edit') throw new RequestError(403, 'Your role cannot book payments.');
+        const id = typeof body.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(body.id) ? body.id : '';
+        const status = ['new','booking','booked','ignored'].includes(body.status) ? body.status : '';
+        const entryRef = body.entryRef == null ? null : cleanText(body.entryRef, 300) || null;
+        if (!id || !status || typeof user?.id !== 'string' || !user.id) throw new RequestError(400, 'Choose a payment message and status.');
+        const result = await database('/rest/v1/rpc/quote_studio_payment_inbox_set', {method:'POST',
+          body:{p_message:id, p_status:status, p_actor_id:user.id, p_actor:actor, p_entry_ref:entryRef}});
+        if (!result?.ok) {
+          const who = cleanText(result?.actor, 200);
+          throw new RequestError(409, result?.status === 'missing' ? 'This WhatsApp message is no longer available.'
+            : result?.status === 'booked' ? `This payment is already booked${who ? ` by ${who}` : ''}.`
+              : result?.status === 'booking' ? `${who || 'Someone'} is booking this payment now. Refresh in a few minutes.`
+                : result?.status === 'ignored' ? `This payment was ignored${who ? ` by ${who}` : ''}. Reopen it first.`
+                  : 'This payment changed elsewhere. Refresh the inbox.');
+        }
+        let replied = false;
+        const confirmation = typeof body.confirmation === 'string' ? body.confirmation.replace(/\s+/g, ' ').trim().slice(0, 1000) : '';
+        if (status === 'booked' && confirmation && configured) {
+          try {
+            const message = (await database(`/rest/v1/quote_studio_whatsapp_messages?select=group_id,wa_message_id&id=eq.${id}`))?.[0];
+            if (message?.group_id) {
+              const sent = await graph(`${phoneId}/messages`, {method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({messaging_product:'whatsapp', recipient_type:'group', to:message.group_id, type:'text',
+                  ...(message.wa_message_id ? {context:{message_id:message.wa_message_id}} : {}),
+                  text:{body:`✅ ${confirmation}`, preview_url:false}})});
+              replied = sent.response.ok && typeof sent.result?.messages?.[0]?.id === 'string';
+              if (replied) {
+                await database(`/rest/v1/quote_studio_payment_inbox?message_id=eq.${id}`, {method:'PATCH', body:{replied:true}, prefer:'return=minimal'});
+              }
+            }
+          } catch { replied = false; }
+        }
+        return reply(200, {ok:true, status, replied});
+      }
+      if (!['view','edit'].includes(access)) throw new RequestError(403, 'Your role does not have WhatsApp access in the real workspace.');
       if (['send','reply'].includes(body.action) && access !== 'edit') throw new RequestError(403, 'Your role cannot send WhatsApp messages.');
       if (body.action === 'config-save' && !isAdmin) throw new RequestError(403, 'Only an Admin can change WhatsApp templates.');
       if (file !== null && body.action !== 'send') throw new RequestError(400, 'Only document messages accept a PDF.');
@@ -156,7 +200,7 @@ export function createWhatsAppHandler({url, publicKey, serviceKey, origin, phone
       }
 
       if (body.action === 'list') {
-        const messages = await database('/rest/v1/quote_studio_whatsapp_messages?select=id,direction,contact,contact_name,kind,record_type,record_id,body,status,error,created_by,created_at&order=created_at.desc&limit=500');
+        const messages = await database('/rest/v1/quote_studio_whatsapp_messages?select=id,direction,contact,contact_name,kind,record_type,record_id,body,status,error,created_by,created_at&group_id=is.null&order=created_at.desc&limit=500');
         return reply(200, {messages:Array.isArray(messages) ? messages : []});
       }
 

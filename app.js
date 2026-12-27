@@ -504,6 +504,10 @@ const ACTION_PERMISSIONS = {
   'bookkeeping-void': 'accounting.edit',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
+  'payment-inbox-review': 'accounting.edit',
+  'payment-inbox-status': 'accounting.edit',
+  'payment-inbox-filter': 'view.accounting',
+  'payment-inbox-refresh': 'view.accounting',
   'settings-edit-record': 'settings.edit',
   'ledger-open': 'view.accounting',
   'cashbook-open': 'view.accounting',
@@ -527,7 +531,7 @@ function permissionForInput(target) {
   if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
-  if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]')) return 'accounting.edit';
+  if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]') || target.closest('[data-payment-inbox-form]') || target.closest('[data-payment-inbox-paste]')) return 'accounting.edit';
   if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
   if (target.closest('#accountingForm') || target.closest('#ledgerJournalForm')) return 'accounting.edit';
   if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
@@ -1027,9 +1031,9 @@ function normalizeBookkeeping(value) {
     if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
     if (entry.type === 'void' && !entry.targetId) invalid();
     const links = {};
-    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName', 'assetId']) {
+    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName', 'assetId', 'sourceId']) {
       if (entry[key] === undefined) continue;
-      const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80, assetId: 200 }[key] || 260;
+      const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80, assetId: 200, sourceId: 300 }[key] || 260;
       if (typeof entry[key] !== 'string' || entry[key].length > limit) invalid();
       links[key] = entry[key];
     }
@@ -4488,7 +4492,7 @@ function invoicePaymentAccountField(invoice, selected = '') {
 }
 
 // Returns the bookkeeping to save with the payment, or null when the account is unchanged or not tracked.
-function bookWithInvoicePaymentAccount(invoice, payment, accountId) {
+function bookWithInvoicePaymentAccount(invoice, payment, accountId, sourceId = '') {
   const book = invoicePaymentBook(invoice);
   if (!book || !hasPermission('accounting.edit') || !validAccountingDate(payment.date) || payment.date < book.openingDate) return null;
   const account = book.accounts.find((item) => item.id === accountId);
@@ -4496,10 +4500,13 @@ function bookWithInvoicePaymentAccount(invoice, payment, accountId) {
   if (payment.date < (account.openingDate || book.openingDate)) throw new Error(`The payment date cannot be before the ${account.name} opening date.`);
   if (invoicePaymentAccountId(book, invoice.id, payment.id) === accountId) return null;
   const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
-  const replaced = book.entries.filter((entry) => entry.type === 'allocation' && !voided.has(entry.id)
-    && entry.invoiceId === invoice.id && entry.paymentId === payment.id).map((entry) => bookkeepingEntry('void', { targetId: entry.id }));
+  const previous = book.entries.filter((entry) => entry.type === 'allocation' && !voided.has(entry.id)
+    && entry.invoiceId === invoice.id && entry.paymentId === payment.id);
+  const replaced = previous.map((entry) => bookkeepingEntry('void', { targetId: entry.id }));
+  // Keep the WhatsApp source link when the account is corrected, so the message still shows as booked.
+  const source = sourceId || previous.map((entry) => entry.sourceId).find(Boolean) || '';
   return normalizeBookkeeping({ ...book, entries: [...book.entries, ...replaced,
-    bookkeepingEntry('allocation', { accountId, invoiceId: invoice.id, paymentId: payment.id })] });
+    bookkeepingEntry('allocation', { accountId, invoiceId: invoice.id, paymentId: payment.id, sourceId: source })] });
 }
 
 async function saveBankConfiguration(form) {
@@ -4560,7 +4567,8 @@ function bookkeepingEntry(type, values = {}) {
     ...(values.expenseCategoryId !== undefined ? { expenseCategoryId: values.expenseCategoryId, expenseCategoryName: values.expenseCategoryName } : {}),
     ...(values.ledgerAccountId !== undefined ? { ledgerAccountId: values.ledgerAccountId, ledgerAccountName: values.ledgerAccountName } : {}),
     ...(values.lifeMonths !== undefined ? { lifeMonths: values.lifeMonths } : {}),
-    ...(values.assetId !== undefined ? { assetId: values.assetId } : {})
+    ...(values.assetId !== undefined ? { assetId: values.assetId } : {}),
+    ...(values.sourceId ? { sourceId: values.sourceId } : {})
   };
 }
 
@@ -4655,6 +4663,59 @@ function saveBookkeeping(next, message) {
   return true;
 }
 
+// Builds a validated money entry (transfer, vendor bill payment, ledger entry or owner money) from form-style values.
+function bookkeepingEntryFromValues(book, type, read) {
+  const accountId = read('accountId');
+  const account = book.accounts.find((item) => item.id === accountId);
+  if (!account) throw new Error('Choose a valid account.');
+  let entry;
+  const date = read('date');
+  if (!validAccountingDate(date) || date < book.openingDate) throw new Error('Choose a valid date on or after the opening date.');
+  if (date < (account.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the selected account opening date.');
+  const amountCents = bookkeepingAmount(read('amount'));
+  const party = read('party');
+  const description = read('description');
+  if (party.length > 160 || description.length > 500) throw new Error('The name or description is too long.');
+  if (type === 'transfer') {
+    const toAccountId = read('toAccountId');
+    const destination = book.accounts.find((item) => item.id === toAccountId);
+    if (!destination || accountId === toAccountId) throw new Error('Choose two different accounts.');
+    if (date < (destination.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the destination account opening date.');
+    entry = bookkeepingEntry(type, { date, amountCents, accountId, toAccountId, description });
+  } else if (type === 'vendor-payment') {
+    const billId = read('billId');
+    const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+    const bill = book.entries.find((item) => item.id === billId && item.type === 'bill' && !voided.has(item.id));
+    if (!bill || date < bill.date) throw new Error('Choose an existing bill and a payment date on or after its date.');
+    const paid = book.entries.filter((item) => item.type === 'vendor-payment' && item.billId === billId && !voided.has(item.id))
+      .reduce((sum, item) => sum + item.amountCents, 0);
+    if (!Number.isSafeInteger(paid) || amountCents > bill.amountCents - paid) throw new Error('The payment exceeds the unpaid bill amount.');
+    entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, description, ...bookkeepingVendorProject(read, bill) });
+  } else if (type === 'entry') {
+    // One simple form records any expense, income or liability against a configured ledger account.
+    const kind = read('entryKind');
+    const ledger = normalizeExpenseCategories(state.settings.expenseCategories)
+      .find((item) => item.id === read('ledgerAccountId') && item.active);
+    if (!BOOK_LEDGER_ENTRY_TYPES.includes(kind) || !ledger || ledger.type !== kind.split('-')[0]) {
+      throw new Error('Choose an available ledger account of this type. An Admin adds ledger accounts in Settings.');
+    }
+    const vendor = kind === 'expense' ? state.ledgerVendors.find((item) => item.id === read('vendorId')) : null;
+    const project = kind === 'expense' ? state.projects.find((item) => item.id === read('projectId')) : null;
+    if (kind === 'expense' && ((read('vendorId') && !vendor) || (read('projectId') && !project))) {
+      throw new Error('The selected vendor or project is unavailable.');
+    }
+    entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
+      ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
+      ...(vendor ? { vendorId: vendor.id } : {}), ...(project ? { projectId: project.id, projectName: project.name } : {}) });
+  } else if (['owner-in', 'owner-out'].includes(type)) {
+    if (!party) throw new Error('Enter the owner name.');
+    entry = bookkeepingEntry(type, { date, amountCents, accountId, party, description });
+  } else {
+    throw new Error('This bookkeeping entry is not supported.');
+  }
+  return entry;
+}
+
 function submitBookkeeping(form) {
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
     return showToast('A connected bookkeeping editor is required.', true);
@@ -4697,50 +4758,7 @@ function submitBookkeeping(form) {
         && item.paymentId === paymentId && !voided.has(item.id)).map((item) => bookkeepingEntry('void', { targetId: item.id }));
       entry = bookkeepingEntry('allocation', { accountId, invoiceId, paymentId });
     } else {
-      const date = read('date');
-      if (!validAccountingDate(date) || date < book.openingDate) throw new Error('Choose a valid date on or after the opening date.');
-      if (date < (account.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the selected account opening date.');
-      const amountCents = bookkeepingAmount(read('amount'));
-      const party = read('party');
-      const description = read('description');
-      if (party.length > 160 || description.length > 500) throw new Error('The name or description is too long.');
-      if (type === 'transfer') {
-        const toAccountId = read('toAccountId');
-        const destination = book.accounts.find((item) => item.id === toAccountId);
-        if (!destination || accountId === toAccountId) throw new Error('Choose two different accounts.');
-        if (date < (destination.openingDate || book.openingDate)) throw new Error('The transaction date cannot be before the destination account opening date.');
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, toAccountId, description });
-      } else if (type === 'vendor-payment') {
-        const billId = read('billId');
-        const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
-        const bill = book.entries.find((item) => item.id === billId && item.type === 'bill' && !voided.has(item.id));
-        if (!bill || date < bill.date) throw new Error('Choose an existing bill and a payment date on or after its date.');
-        const paid = book.entries.filter((item) => item.type === 'vendor-payment' && item.billId === billId && !voided.has(item.id))
-          .reduce((sum, item) => sum + item.amountCents, 0);
-        if (!Number.isSafeInteger(paid) || amountCents > bill.amountCents - paid) throw new Error('The payment exceeds the unpaid bill amount.');
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, billId, description, ...bookkeepingVendorProject(read, bill) });
-      } else if (type === 'entry') {
-        // One simple form records any expense, income or liability against a configured ledger account.
-        const kind = read('entryKind');
-        const ledger = normalizeExpenseCategories(state.settings.expenseCategories)
-          .find((item) => item.id === read('ledgerAccountId') && item.active);
-        if (!BOOK_LEDGER_ENTRY_TYPES.includes(kind) || !ledger || ledger.type !== kind.split('-')[0]) {
-          throw new Error('Choose an available ledger account of this type. An Admin adds ledger accounts in Settings.');
-        }
-        const vendor = kind === 'expense' ? state.ledgerVendors.find((item) => item.id === read('vendorId')) : null;
-        const project = kind === 'expense' ? state.projects.find((item) => item.id === read('projectId')) : null;
-        if (kind === 'expense' && ((read('vendorId') && !vendor) || (read('projectId') && !project))) {
-          throw new Error('The selected vendor or project is unavailable.');
-        }
-        entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
-          ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
-          ...(vendor ? { vendorId: vendor.id } : {}), ...(project ? { projectId: project.id, projectName: project.name } : {}) });
-      } else if (['owner-in', 'owner-out'].includes(type)) {
-        if (!party) throw new Error('Enter the owner name.');
-        entry = bookkeepingEntry(type, { date, amountCents, accountId, party, description });
-      } else {
-        throw new Error('This bookkeeping entry is not supported.');
-      }
+      entry = bookkeepingEntryFromValues(book, type, read);
     }
     const pendingPayBill = bookkeepingPayBillId;
     if (type === 'vendor-payment') bookkeepingPayBillId = '';
@@ -4976,6 +4994,688 @@ function renderVendorBillsTable(book, data) {
       <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
+// ---- WhatsApp payment inbox ----
+// Staff post payments in a WhatsApp group using a short format. Each post becomes a draft that a bookkeeping editor
+// reviews and approves. The entry keeps the message id (sourceId) and, in the cloud workspace, the server keeps one
+// shared status per message, so a payment cannot be booked twice.
+const PAYMENT_POST_KEYWORDS = { paid: 'paid', pay: 'paid', exp: 'exp', expense: 'exp', recd: 'recd', rcvd: 'recd', received: 'recd', move: 'move', transfer: 'move' };
+const PAYMENT_POST_LABELS = { paid: 'Vendor bill payment', exp: 'Expense', recd: 'Customer receipt', move: 'Bank / cash transfer' };
+const PAYMENT_POST_MODES = [[/^(upi|gpay|googlepay|phonepe|paytm)$/, 'UPI'], [/^cash$/, 'Cash'], [/^card$/, 'Card'],
+  [/^(cheque|chq|check)$/, 'Cheque'], [/^(neft|rtgs|imps|banktransfer)$/, 'Bank Transfer'], [/^online$/, 'Online']];
+const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|-|:|@)$/i;
+const PAYMENT_INVOICE_MODES = ['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque'];
+
+const paymentPostKey = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function paymentPostAmount(text) {
+  const match = /^(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(k|l|lakhs?|lacs?|cr|crores?)?(?:\/-)?(?=\s|$)/i.exec(text);
+  if (!match) return null;
+  let cents;
+  try {
+    cents = bookkeepingAmount(match[1].replace(/,/g, ''));
+  } catch {
+    return null;
+  }
+  const unit = (match[2] || '').toLowerCase();
+  cents *= unit === 'k' ? 1000 : /^(l|lakhs?|lacs?)$/.test(unit) ? 100000 : /^(cr|crores?)$/.test(unit) ? 10000000 : 1;
+  return Number.isSafeInteger(cents) && cents <= ACCOUNTING_MAX_CENTS ? { cents, rest: text.slice(match[0].length) } : null;
+}
+
+// Picks the item whose name is spelled by a run of unused words (spaces and punctuation ignored). With `prefix`, a run
+// of 4+ characters that starts a name also counts (for example "HDFC" for "HDFC Bank"). Ties return nothing.
+function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix = true } = {}) {
+  const stop = /^(pvt|private|ltd|limited|llp|co|company|and|the|m\/s|ms)$/i;
+  let best = null;
+  let tie = false;
+  for (const item of items) {
+    const name = String(nameOf(item) || '');
+    const keys = [...new Set([paymentPostKey(name), name.split(/\s+/).filter((word) => !stop.test(word)).map(paymentPostKey).join('')])]
+      .filter((key) => key.length >= 2);
+    if (!keys.length) continue;
+    for (let size = Math.min(6, words.length); size >= 1; size -= 1) {
+      for (let start = 0; start + size <= words.length; start += 1) {
+        const run = words.slice(start, start + size);
+        if (run.some((word) => word.used) || run[0].filler || run.at(-1).filler) continue;
+        const key = run.map((word) => word.key).join('');
+        const score = keys.includes(key) ? 1000 + key.length : prefix && key.length >= 4 && keys.some((value) => value.startsWith(key)) ? key.length : 0;
+        if (!score || (best && score < best.score)) continue;
+        if (best && score === best.score) {
+          if (best.item !== item) tie = true;
+          continue;
+        }
+        best = { item, start, size, score };
+        tie = false;
+      }
+    }
+  }
+  if (!best || tie) return null;
+  words.slice(best.start, best.start + best.size).forEach((word) => { word.used = true; });
+  return best.item;
+}
+
+// Reads a payment post such as "PAID 25,000 Shankar Timbers Bank 1 UTR 412345678" into a draft with any problems found.
+function parsePaymentPost(body, { date = localDateString(), book, data, kind: forcedKind = '' } = {}) {
+  const draft = { kind: '', amountCents: 0, date, reference: '', mode: '', accountId: '', toAccountId: '', billId: '', vendorId: '',
+    projectId: '', ledgerAccountId: '', invoiceId: '', party: '', description: '', attachment: '', problems: [], notes: [] };
+  let text = String(body || '').replace(/\s+/g, ' ').trim();
+  const media = /^\[([a-z_]+)\]\s*/i.exec(text);
+  if (media) {
+    draft.attachment = media[1].toLowerCase();
+    text = text.slice(media[0].length);
+  }
+  const keyword = /^([a-z]+)[\s:.-]*/i.exec(text);
+  draft.kind = PAYMENT_POST_KEYWORDS[keyword?.[1].toLowerCase()] || '';
+  if (draft.kind) text = text.slice(keyword[0].length);
+  if (PAYMENT_POST_LABELS[forcedKind]) draft.kind = forcedKind;
+  if (!draft.kind) {
+    draft.problems.push('Start the message with PAID, EXP, RECD or MOVE.');
+    return draft;
+  }
+  const amount = paymentPostAmount(text);
+  if (amount) {
+    draft.amountCents = amount.cents;
+    text = amount.rest;
+  } else {
+    draft.problems.push('Write the amount right after the first word, for example PAID 25000.');
+  }
+  const reference = /\b(utr|ref|txn|trn|rrn|chq|cheque|upi\s*ref)(?=[\s:#.-]|\d)\.?\s*(?:no\.?|number|id)?\s*[:#-]?\s*([a-z0-9][a-z0-9/-]{3,39})/i.exec(text);
+  if (reference) {
+    draft.reference = reference[2];
+    if (/^(chq|cheque)$/i.test(reference[1])) draft.mode = 'Cheque';
+    if (/^upi/i.test(reference[1])) draft.mode = 'UPI';
+    text = `${text.slice(0, reference.index)} ${text.slice(reference.index + reference[0].length)}`;
+  }
+  const dated = /\b(?:on\s+)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/i.exec(text);
+  if (dated) {
+    const messageYear = Number(date.slice(0, 4));
+    let year = dated[3] ? Number(dated[3].length === 2 ? `20${dated[3]}` : dated[3]) : messageYear;
+    const make = (value) => `${value}-${dated[2].padStart(2, '0')}-${dated[1].padStart(2, '0')}`;
+    if (!dated[3] && make(year) > date) year -= 1;
+    if (validAccountingDate(make(year))) {
+      draft.date = make(year);
+      text = `${text.slice(0, dated.index)} ${text.slice(dated.index + dated[0].length)}`;
+    }
+  }
+  const words = text.split(/\s+/).filter(Boolean).map((value) => ({ text: value, key: paymentPostKey(value), used: false, filler: PAYMENT_POST_FILLER.test(value) }));
+  const accounts = book?.accounts || [];
+  const findAccount = (list) => paymentPostMatch(list, accounts) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
+  if (draft.kind === 'move') {
+    const split = words.findIndex((word) => word.key === 'to');
+    const from = findAccount(split >= 0 ? words.slice(0, split) : words);
+    const to = split >= 0 ? findAccount(words.slice(split + 1)) : findAccount(words);
+    draft.accountId = from?.id || '';
+    draft.toAccountId = to?.id || '';
+    if (!from || !to || from.id === to.id) draft.problems.push('Write both accounts, for example MOVE 10000 Bank 1 TO Cash.');
+  } else {
+    draft.accountId = findAccount(words)?.id || '';
+  }
+  for (const word of words) {
+    const mode = !word.used && PAYMENT_POST_MODES.find(([pattern]) => pattern.test(word.key));
+    if (mode) {
+      draft.mode = draft.mode || mode[1];
+      word.used = true;
+    }
+  }
+  if (!draft.accountId && draft.kind !== 'move' && draft.mode === 'Cash') {
+    draft.accountId = accounts.find((account) => paymentPostKey(account.name) === 'cash' || account.id === 'cash')?.id || '';
+  }
+  if (draft.kind !== 'move' && !draft.accountId) draft.problems.push('Name the bank or cash account, for example Bank 1 or Cash.');
+  const voided = new Set((book?.entries || []).filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const projects = state.projects.filter((project) => project.name);
+  if (draft.kind === 'paid') {
+    const openBills = (data?.billRows || []).filter((bill) => bill.dueCents > 0 && !voided.has(bill.id));
+    const vendor = paymentPostMatch(words, state.ledgerVendors.filter((item) => openBills.some((bill) => bill.vendorId === item.id)))
+      || paymentPostMatch(words, state.ledgerVendors);
+    const project = paymentPostMatch(words, [...projects, OLD_DUES_PROJECT]);
+    if (!vendor) {
+      draft.problems.push('Vendor not found. Use the vendor name saved in Settings.');
+    } else {
+      draft.vendorId = vendor.id;
+      draft.party = vendor.name;
+      const bills = openBills.filter((bill) => bill.vendorId === vendor.id && (!project || bill.projectId === project.id))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      const bill = bills.find((item) => item.dueCents === draft.amountCents) || bills.find((item) => item.dueCents >= draft.amountCents) || bills[0];
+      if (!bill) draft.problems.push(`${vendor.name} has no unpaid bill${project ? ` for ${project.name}` : ''}. Add the bill first, or book it as EXP.`);
+      else {
+        draft.billId = bill.id;
+        if (draft.amountCents > bill.dueCents) draft.problems.push(`The amount is more than the ${money(bill.dueCents / 100, book.currency)} due on this bill.`);
+      }
+    }
+  } else if (draft.kind === 'exp') {
+    const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
+    const ledger = paymentPostMatch(words, ledgers);
+    const project = paymentPostMatch(words, projects);
+    const vendor = paymentPostMatch(words, state.ledgerVendors);
+    const fallback = project || vendor ? ledgers.find((item) => item.id === 'vendor-expense') : null;
+    draft.ledgerAccountId = (ledger || fallback)?.id || '';
+    draft.projectId = project?.id || '';
+    draft.vendorId = vendor?.id || '';
+    draft.party = vendor?.name || '';
+    if (!draft.ledgerAccountId) draft.problems.push('Choose the expense ledger account (for example Office expense).');
+  } else if (draft.kind === 'recd') {
+    const currency = book?.currency;
+    const invoices = state.invoices.filter((invoice) => invoice.snapshot?.companyDetails?.currency === currency);
+    let invoice = paymentPostMatch(words, invoices, (item) => item.number, { prefix: false });
+    if (!invoice) {
+      const digits = (value) => String(value || '').replace(/\D/g, '').replace(/^0+/, '');
+      const word = words.find((item) => !item.used && /\d/.test(item.key) && /^(inv)?\d+$/.test(item.key));
+      const matches = word ? invoices.filter((item) => digits(item.number) && digits(item.number) === digits(word.key)) : [];
+      if (matches.length === 1) {
+        invoice = matches[0];
+        word.used = true;
+      }
+    }
+    if (!invoice) {
+      const open = invoices.filter((item) => invoicePaymentTotals(item).due > 0)
+        .sort((a, b) => String(a.snapshot.issueDate || '').localeCompare(String(b.snapshot.issueDate || '')));
+      const customer = paymentPostMatch(words, [...new Set(open.map((item) => item.clientName).filter(Boolean))].map((name) => ({ name })));
+      invoice = customer ? open.find((item) => item.clientName === customer.name) : null;
+    }
+    if (!invoice) draft.problems.push('Invoice not found. Write the invoice number (for example INV-045) or the customer name.');
+    else {
+      draft.invoiceId = invoice.id;
+      draft.party = invoice.clientName || '';
+      const due = Math.round(invoicePaymentTotals(invoice).due * 100);
+      if (draft.amountCents > due) draft.notes.push(`More than the ${money(due / 100, currency)} due on ${invoice.number}; the extra becomes customer credit.`);
+    }
+    const account = accounts.find((item) => item.id === draft.accountId);
+    draft.mode = draft.mode || (account && paymentPostKey(account.name) === 'cash' ? 'Cash' : 'Bank Transfer');
+  }
+  draft.description = words.filter((word) => !word.used).map((word) => word.text).join(' ')
+    .replace(/^(?:(?:from|to|in|for|by|via|-|:)\s+)+/i, '').trim().slice(0, 300);
+  if (book && draft.date < book.openingDate) draft.problems.push(`The date is before the bookkeeping opening date (${book.openingDate}).`);
+  if (draft.date > localDateString()) draft.problems.push('The date is in the future.');
+  return draft;
+}
+
+// The active entry booked from a message, if any. A receipt stays booked while its invoice payment exists,
+// even if its account was corrected later.
+function bookkeepingSourceEntry(book, sourceId) {
+  if (!book || !sourceId) return null;
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  return book.entries.find((entry) => entry.sourceId === sourceId && !voided.has(entry.id) && (entry.type !== 'allocation'
+    || state.invoices.some((invoice) => invoice.id === entry.invoiceId && invoice.payments.some((payment) => payment.id === entry.paymentId)))) || null;
+}
+
+// Possible duplicates: the same reference number already in the books, or the same amount for the same party
+// within three days (including entries typed by hand).
+function paymentPostWarnings(draft, book) {
+  const warnings = [];
+  if (!book || !draft.amountCents) return warnings;
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const active = book.entries.filter((entry) => entry.type !== 'void' && !voided.has(entry.id));
+  const near = (date) => validAccountingDate(date) && Math.abs(Date.parse(`${date}T00:00:00Z`) - Date.parse(`${draft.date}T00:00:00Z`)) <= 3 * 86400000;
+  const amount = money(draft.amountCents / 100, book.currency);
+  if (draft.reference) {
+    const ref = draft.reference.toLowerCase();
+    const entry = active.find((item) => item.description.toLowerCase().includes(ref));
+    const invoice = state.invoices.find((item) => item.payments.some((payment) => String(payment.note || '').toLowerCase().includes(ref)));
+    if (entry) warnings.push(`Reference ${draft.reference} is already in the books (${entry.date}${entry.party ? `, ${entry.party}` : ''}).`);
+    else if (invoice) warnings.push(`Reference ${draft.reference} is already on a payment of invoice ${invoice.number}.`);
+  }
+  let similar = null;
+  if (draft.kind === 'paid') similar = active.find((item) => item.type === 'vendor-payment' && item.amountCents === draft.amountCents && near(item.date) && (item.vendorId === draft.vendorId || item.billId === draft.billId));
+  if (draft.kind === 'exp') similar = active.find((item) => BOOK_EXPENSE_TYPES.includes(item.type) && item.type !== 'vendor-payment' && item.amountCents === draft.amountCents && near(item.date));
+  if (draft.kind === 'move') similar = active.find((item) => item.type === 'transfer' && item.amountCents === draft.amountCents && near(item.date) && item.accountId === draft.accountId && item.toAccountId === draft.toAccountId);
+  if (similar) warnings.push(`A ${amount} entry on ${similar.date}${similar.party ? ` for ${similar.party}` : ''} is already in the books.`);
+  if (draft.kind === 'recd' && draft.invoiceId) {
+    const invoice = state.invoices.find((item) => item.id === draft.invoiceId);
+    const payment = invoice?.payments.find((item) => Math.round(Number(item.amount) * 100) === draft.amountCents && near(item.date));
+    if (payment) warnings.push(`A ${amount} payment on ${payment.date} is already recorded on invoice ${invoice.number}.`);
+  }
+  return warnings;
+}
+
+let paymentInboxRemote = { key: '', loading: null, loaded: false, error: '', messages: [], userId: '' };
+let paymentInboxLocal = [];
+let paymentInboxSeeded = false;
+let paymentInboxOpen = '';
+let paymentInboxKinds = {};
+let paymentInboxFilter = 'pending';
+let paymentInboxBusy = false;
+
+const paymentInboxSource = () => window.quoteStudioPaymentInbox?.available?.() ? window.quoteStudioPaymentInbox : null;
+
+function paymentPostHash(value) {
+  let hash = 0x811c9dc5;
+  for (const character of String(value)) hash = Math.imul(hash ^ character.codePointAt(0), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, '0');
+}
+
+// Demo workspace: fictional group posts built from the demo books, so the whole flow can be tried without WhatsApp.
+function seedPaymentInboxSamples() {
+  if (paymentInboxSeeded) return;
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (!book) return;
+  paymentInboxSeeded = true;
+  let data;
+  try {
+    data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+  } catch {
+    return;
+  }
+  const [first, second, third] = book.accounts;
+  const plain = (cents) => String(Math.round(cents / 100));
+  const bill = data.billRows.find((item) => item.dueCents >= 200 && item.vendorId);
+  const vendor = state.ledgerVendors.find((item) => item.id === bill?.vendorId);
+  const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((item) => item.active && item.type === 'expense' && item.id === 'office-expense');
+  const invoice = state.invoices.find((item) => item.snapshot?.companyDetails?.currency === book.currency && invoicePaymentTotals(item).due >= 1);
+  const posts = [];
+  if (bill && vendor) {
+    const pay = plain(Math.min(bill.dueCents, Math.max(100, Math.round(bill.dueCents / 200) * 100)));
+    posts.push(['Ravi (Site)', `PAID ${pay} ${vendor.name} ${first.name} UTR 41${paymentPostHash(bill.id).slice(0, 8).replace(/\D/g, '7')}`, 5]);
+    posts.push(['Accounts desk', `[image] PAID ${pay} ${vendor.name} ${first.name}`, 4]);
+  }
+  if (ledger) posts.push(['Ravi (Site)', `EXP 1850 ${ledger.name} printer ink ${third.name}`, 3]);
+  if (invoice) posts.push(['Owner', `RECD ${plain(Math.min(Math.round(invoicePaymentTotals(invoice).due * 100), 2500000))} ${invoice.number} UPI REF 98${paymentPostHash(invoice.id).slice(0, 6).replace(/\D/g, '3')} ${second.name}`, 2]);
+  posts.push(['Owner', `MOVE 10000 ${first.name} TO ${third.name}`, 1]);
+  posts.push(['Ravi (Site)', 'paid carpenter advance today', 0]);
+  const now = Date.now();
+  paymentInboxLocal.push(...posts.map(([from, body, hoursAgo], index) => ({ id: `demo-${index}`, sourceId: `demo:${paymentPostHash(`${index}:${body}`)}`,
+    body, from, at: new Date(now - hoursAgo * 3600000).toISOString(), status: 'new', actor: '', remote: false, sample: true })));
+}
+
+function paymentInboxMessages() {
+  const source = paymentInboxSource();
+  if (!source && bookkeepingSampleAllowed()) seedPaymentInboxSamples();
+  return [...(source && paymentInboxRemote.key === source.key() ? paymentInboxRemote.messages : []), ...paymentInboxLocal]
+    .sort((a, b) => b.at.localeCompare(a.at));
+}
+
+function loadPaymentInbox(force = false) {
+  const source = paymentInboxSource();
+  if (!source) return Promise.resolve();
+  const key = source.key();
+  if (paymentInboxRemote.key !== key) paymentInboxRemote = { key, loading: null, loaded: false, error: '', messages: [], userId: '' };
+  if (paymentInboxRemote.loading) return paymentInboxRemote.loading;
+  if (paymentInboxRemote.loaded && !force) return Promise.resolve();
+  const target = paymentInboxRemote;
+  const request = (async () => {
+    try {
+      const result = await source.list();
+      if (paymentInboxRemote !== target) return;
+      target.messages = (Array.isArray(result?.messages) ? result.messages : [])
+        .filter((item) => item && typeof item.id === 'string' && typeof item.wa_message_id === 'string' && typeof item.body === 'string'
+          && Number.isFinite(Date.parse(item.created_at)) && ['new', 'booking', 'booked', 'ignored'].includes(item.status))
+        .map((item) => ({ id: item.id, sourceId: `wa:${item.wa_message_id}`, body: item.body, from: item.contact_name || `+${item.contact}`,
+          at: new Date(item.created_at).toISOString(), status: item.status, actor: item.actor || '', actorId: item.actor_id || '',
+          updatedAt: item.updated_at || '', remote: true, replied: item.replied === true }));
+      target.userId = String(result?.userId || '');
+      target.loaded = true;
+      target.error = '';
+      await reconcilePaymentInbox(source, target);
+    } catch (error) {
+      if (paymentInboxRemote === target) target.error = error instanceof Error ? error.message : 'The WhatsApp payment inbox could not be loaded.';
+    } finally {
+      target.loading = null;
+      if (currentView === 'bookkeeping' && bookkeepingTab === 'inbox' && paymentInboxRemote === target && !paymentInboxOpen) showView('bookkeeping', { syncDrive: false });
+    }
+  })();
+  target.loading = request;
+  return request;
+}
+
+// Messages whose entry is already in the (shared) books but not marked booked on the server — for example when the
+// cloud save finished after the page was closed — are marked booked here.
+async function reconcilePaymentInbox(source, target) {
+  if (!hasPermission('accounting.edit')) return;
+  const book = normalizeBookkeeping(state.bookkeeping);
+  for (const message of target.messages) {
+    if (message.status === 'booked') continue;
+    const entry = bookkeepingSourceEntry(book, message.sourceId);
+    if (!entry) continue;
+    try {
+      await source.set(message.id, 'booked', { entryRef: entry.id });
+      message.status = 'booked';
+    } catch {
+      // Another editor holds the message; the next refresh shows its status.
+    }
+  }
+}
+
+function paymentPostSummary(kind, values, book) {
+  const account = (id) => book.accounts.find((item) => item.id === id)?.name || 'account';
+  const amount = money(values.amountCents / 100, book.currency);
+  const ref = values.reference ? ` · Ref ${values.reference}` : '';
+  if (kind === 'paid') return `${amount} paid to ${values.party} from ${account(values.accountId)}${ref}`;
+  if (kind === 'exp') return `${amount} ${values.ledgerName || 'expense'}${values.projectName ? ` (${values.projectName})` : ''} from ${account(values.accountId)}${ref}`;
+  if (kind === 'recd') return `${amount} received for ${values.invoiceNumber}${values.party ? ` (${values.party})` : ''} in ${account(values.accountId)}${ref}`;
+  return `${amount} moved ${account(values.accountId)} → ${account(values.toAccountId)}`;
+}
+
+// Validates the reviewed values and returns what to save; nothing is saved until commit() runs.
+function paymentPostPlan(kind, read, message) {
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (!book) throw new Error('Set up opening balances first.');
+  if (!PAYMENT_POST_LABELS[kind]) throw new Error('Choose what this payment is.');
+  const reference = read('reference');
+  const note = read('description');
+  if (reference.length > 60 || note.length > 400) throw new Error('The reference or note is too long.');
+  const description = [note, reference ? `Ref ${reference}` : ''].filter(Boolean).join(' · ');
+  const amountCents = bookkeepingAmount(read('amount'));
+  if (read('date') > localDateString()) throw new Error('The payment date cannot be in the future.');
+  if (kind === 'recd') {
+    if (!hasPermission('invoices.edit')) throw new Error('Your role cannot add invoice payments. Ask an Admin to book this receipt.');
+    const invoice = state.invoices.find((item) => item.id === read('invoiceId'));
+    if (!invoice || invoice.snapshot.companyDetails.currency !== book.currency) throw new Error('Choose an invoice in the bookkeeping currency.');
+    const date = read('date');
+    const mode = read('mode');
+    if (!validAccountingDate(date) || !PAYMENT_INVOICE_MODES.includes(mode)) throw new Error('Choose a valid date and payment mode.');
+    const payment = { id: makeId('payment'), amount: amountCents / 100, date, mode, note: description ? `${description} · via WhatsApp` : 'via WhatsApp' };
+    const nextBook = bookWithInvoicePaymentAccount(invoice, payment, read('accountId'), message.sourceId);
+    if (!nextBook) throw new Error(`Receipts dated before the bookkeeping opening date (${book.openingDate}) cannot be booked here.`);
+    const summary = paymentPostSummary(kind, { amountCents, accountId: read('accountId'), invoiceNumber: invoice.number, party: invoice.clientName, reference }, book);
+    return { summary, entryRef: payment.id, commit: () => {
+      const previousPayments = invoice.payments.slice();
+      const previousUpdatedAt = invoice.updatedAt;
+      const previousActivity = state.activityLog;
+      const previousBook = state.bookkeeping;
+      invoice.payments.push(payment);
+      invoice.updatedAt = new Date().toISOString();
+      state.bookkeeping = nextBook;
+      addActivity('payment-recorded', 'invoice', invoice.id, `Payment recorded for invoice ${invoice.number} from WhatsApp`);
+      if (!saveState() || !driveHistoryReady) {
+        invoice.payments = previousPayments;
+        invoice.updatedAt = previousUpdatedAt;
+        state.activityLog = previousActivity;
+        state.bookkeeping = previousBook;
+        return false;
+      }
+      return true;
+    } };
+  }
+  const type = kind === 'paid' ? 'vendor-payment' : kind === 'move' ? 'transfer' : 'entry';
+  const entry = bookkeepingEntryFromValues(book, type, (key) => key === 'entryKind' ? 'expense' : key === 'description' ? description : read(key));
+  entry.sourceId = message.sourceId;
+  const summary = paymentPostSummary(kind, { ...entry, reference, ledgerName: entry.ledgerAccountName, projectName: entry.projectName }, book);
+  return { summary, entryRef: entry.id, commit: () => {
+    const previous = state.bookkeeping;
+    state.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, entry] });
+    if (!saveState() || !driveHistoryReady) {
+      state.bookkeeping = previous;
+      return false;
+    }
+    return true;
+  } };
+}
+
+async function approvePaymentPost(form) {
+  if (paymentInboxBusy) return;
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) return showToast('A connected bookkeeping editor is required.', true);
+  if (!form.reportValidity()) return;
+  const message = paymentInboxMessages().find((item) => item.id === form.dataset.messageId);
+  if (!message) return showToast('This WhatsApp message is no longer available. Refresh the inbox.', true);
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  const kind = read('kind');
+  let plan;
+  try {
+    if (bookkeepingSourceEntry(normalizeBookkeeping(state.bookkeeping), message.sourceId)) throw new Error('This WhatsApp message is already booked.');
+    plan = paymentPostPlan(kind, read, message);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The payment could not be booked.', true);
+  }
+  const source = message.remote ? paymentInboxSource() : null;
+  if (message.remote && !source) return showToast('Reconnect to the cloud workspace before booking WhatsApp payments.', true);
+  paymentInboxBusy = true;
+  form.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+  let refresh = true;
+  try {
+    if (source) {
+      // Claim the message first: if someone else is booking or has booked it, stop here.
+      await source.set(message.id, 'booking');
+      message.status = 'booking';
+      message.actorId = paymentInboxRemote.userId;
+      if (bookkeepingSourceEntry(normalizeBookkeeping(state.bookkeeping), message.sourceId)) throw new Error('This WhatsApp message is already booked.');
+      plan = paymentPostPlan(kind, read, message);
+    }
+    if (!plan.commit()) {
+      if (source) await source.set(message.id, 'new').then(() => { message.status = 'new'; }, () => {});
+      return;
+    }
+    paymentInboxOpen = '';
+    delete paymentInboxKinds[message.id];
+    if (!source) {
+      message.status = 'booked';
+      return showToast(`Booked: ${plan.summary}. ${storageCopy('Google Drive is syncing the change.', 'Waiting for the cloud save.', 'Changes are saved in this demo tab.')}`);
+    }
+    const saved = window.quoteStudioWaitForCloudSave ? await window.quoteStudioWaitForCloudSave(60000) : true;
+    if (!saved) return showToast('Booked in this window. The WhatsApp status updates after the cloud save finishes; keep this tab open.', true);
+    const result = await source.set(message.id, 'booked', { entryRef: plan.entryRef, confirmation: `Booked in accounts: ${plan.summary}` });
+    message.status = 'booked';
+    message.replied = result?.replied === true;
+    showToast(`Booked: ${plan.summary}.${message.replied ? ' Confirmation sent to the WhatsApp group.' : ''}`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The payment could not be booked.', true);
+    refresh = false;
+    void loadPaymentInbox(true);
+  } finally {
+    paymentInboxBusy = false;
+    if (refresh && currentView === 'bookkeeping') showView('bookkeeping', { syncDrive: false });
+  }
+}
+
+async function setPaymentInboxStatus(id, status) {
+  if (paymentInboxBusy) return;
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) return showToast('A connected bookkeeping editor is required.', true);
+  const message = paymentInboxMessages().find((item) => item.id === id);
+  if (!message || !['new', 'ignored'].includes(status)) return showToast('This WhatsApp message is no longer available.', true);
+  if (status === 'ignored' && !window.confirm('Ignore this message? It will not be booked. You can reopen it later.')) return;
+  const source = message.remote ? paymentInboxSource() : null;
+  if (message.remote && !source) return showToast('Reconnect to the cloud workspace first.', true);
+  paymentInboxBusy = true;
+  try {
+    if (source) await source.set(message.id, status);
+    message.status = status;
+    if (paymentInboxOpen === id) paymentInboxOpen = '';
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The message status could not be changed.', true);
+    void loadPaymentInbox(true);
+  } finally {
+    paymentInboxBusy = false;
+    showView('bookkeeping', { syncDrive: false });
+  }
+}
+
+// Reads text copied or exported from a WhatsApp chat. Lines that start with a WhatsApp timestamp begin a new message.
+function parsePastedPaymentPosts(text) {
+  const stamp = /^\[?(\d{1,2})[/.](\d{1,2})[/.](\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?)\]?\s*-?\s*([^:]{1,80}):\s?(.*)$/i;
+  const startsPost = (value) => Object.hasOwn(PAYMENT_POST_KEYWORDS, (/^(?:\[[a-z_]+\]\s*)?([a-z]+)/i.exec(value)?.[1] || '').toLowerCase());
+  const posts = [];
+  for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+    const clean = line.replace(/[\u200e\u200f\u202f]/g, ' ').trim();
+    if (!clean) continue;
+    const match = stamp.exec(clean);
+    if (match) {
+      const year = match[3].length === 2 ? `20${match[3]}` : match[3];
+      const date = `${year}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`;
+      posts.push({ from: match[5].trim(), date: validAccountingDate(date) ? date : '', stamp: `${date} ${match[4]}`, body: match[6] });
+    } else if (posts.length && (posts.at(-1).stamp || !startsPost(clean))) {
+      // Lines without a timestamp continue the previous message (multi-line messages in a chat export).
+      posts.at(-1).body += ` ${clean}`;
+    } else {
+      posts.push({ from: 'Pasted message', date: '', stamp: '', body: clean });
+    }
+  }
+  return posts.map((post) => ({ ...post, body: post.body.replace(/\s+/g, ' ').trim() })).filter((post) => post.body && startsPost(post.body));
+}
+
+function addPastedPaymentPosts(form) {
+  if (!hasPermission('accounting.edit')) return showToast('Your role cannot book payments.', true);
+  const text = String(new FormData(form).get('text') || '');
+  if (text.length > 20000) return showToast('Paste up to 20,000 characters at a time.', true);
+  const posts = parsePastedPaymentPosts(text);
+  if (!posts.length) return showToast('No payment messages found. Each one must start with PAID, EXP, RECD or MOVE.', true);
+  const book = normalizeBookkeeping(state.bookkeeping);
+  const known = new Set(paymentInboxMessages().map((item) => item.sourceId));
+  let added = 0;
+  let skipped = 0;
+  for (const post of posts) {
+    const sourceId = `text:${paymentPostHash(`${post.stamp}|${post.from}|${post.body.toLowerCase()}`)}`;
+    if (known.has(sourceId) || bookkeepingSourceEntry(book, sourceId)) {
+      skipped += 1;
+      continue;
+    }
+    known.add(sourceId);
+    const at = post.date ? new Date(`${post.date}T12:00:00`).toISOString() : new Date().toISOString();
+    paymentInboxLocal.push({ id: `paste-${sourceId.slice(5)}`, sourceId, body: post.body.slice(0, 4096), from: post.from, at, status: 'new', actor: '', remote: false });
+    added += 1;
+  }
+  paymentInboxFilter = 'pending';
+  showView('bookkeeping', { syncDrive: false });
+  showToast(`${added} message${added === 1 ? '' : 's'} added to the inbox.${skipped ? ` ${skipped} already in the inbox or booked ${skipped === 1 ? 'was' : 'were'} skipped.` : ''}`);
+}
+
+function paymentInboxRow(message, book, data) {
+  const local = bookkeepingSourceEntry(book, message.sourceId);
+  const reversed = !local && book.entries.some((entry) => entry.sourceId === message.sourceId);
+  const mine = message.actorId && message.actorId === paymentInboxRemote.userId;
+  const stale = message.status === 'booking' && Date.parse(message.updatedAt || '') < Date.now() - 10 * 60000;
+  const status = local ? 'booked' : message.status === 'booked' && reversed ? 'reversed'
+    : message.status === 'booking' && (mine || stale) ? 'new' : message.status;
+  const date = localDateString(new Date(message.at));
+  const draft = parsePaymentPost(message.body, { date: validAccountingDate(date) ? date : localDateString(), book, data, kind: paymentInboxKinds[message.id] || '' });
+  const warnings = status === 'new' ? paymentPostWarnings(draft, book) : [];
+  return { message, status, draft, warnings, entry: local };
+}
+
+function renderPaymentInbox(book, data) {
+  const source = paymentInboxSource();
+  if (source) void loadPaymentInbox();
+  const canEdit = hasPermission('accounting.edit');
+  const amount = (cents) => money(cents / 100, book.currency);
+  const rows = paymentInboxMessages().map((message) => paymentInboxRow(message, book, data));
+  // Posts that repeat another pending post (same type, amount and party, or same reference) are flagged too.
+  for (const row of rows) {
+    if (row.status !== 'new' || !row.draft.amountCents) continue;
+    const twin = rows.find((other) => other !== row && ['new', 'booking', 'booked'].includes(other.status) && other.message.at <= row.message.at
+      && other.draft.kind === row.draft.kind && other.draft.amountCents === row.draft.amountCents
+      && ((row.draft.reference && other.draft.reference === row.draft.reference)
+        || (other.draft.vendorId === row.draft.vendorId && other.draft.invoiceId === row.draft.invoiceId
+          && other.draft.accountId === row.draft.accountId && other.draft.toAccountId === row.draft.toAccountId)));
+    if (twin) row.warnings.unshift(`Looks like the same payment as ${twin.message.from}'s message of ${new Date(twin.message.at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${twin.status === 'booked' ? ' (already booked)' : ''}.`);
+  }
+  const pending = rows.filter((row) => ['new', 'booking', 'reversed'].includes(row.status));
+  const groups = { pending, booked: rows.filter((row) => row.status === 'booked'), ignored: rows.filter((row) => row.status === 'ignored') };
+  if (!groups[paymentInboxFilter]) paymentInboxFilter = 'pending';
+  const shown = groups[paymentInboxFilter];
+  if (paymentInboxOpen && !shown.some((row) => row.message.id === paymentInboxOpen && row.status === 'new')) paymentInboxOpen = '';
+  const accountName = (id) => book.accounts.find((account) => account.id === id)?.name || '';
+  const when = (value) => new Date(value).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const readsAs = ({ draft }) => {
+    if (!draft.kind) return '<span class="record-due">Not a payment format</span>';
+    const bill = data.billRows.find((item) => item.id === draft.billId);
+    const invoice = state.invoices.find((item) => item.id === draft.invoiceId);
+    const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((item) => item.id === draft.ledgerAccountId);
+    const project = state.projects.find((item) => item.id === draft.projectId);
+    const parts = draft.kind === 'paid' ? [draft.party, bill ? `bill of ${bill.date}${bill.projectName ? ` · ${bill.projectName}` : ''}` : '', accountName(draft.accountId)]
+      : draft.kind === 'exp' ? [ledger?.name, project?.name, draft.party, accountName(draft.accountId)]
+        : draft.kind === 'recd' ? [invoice ? `${invoice.number} · ${invoice.clientName || ''}` : '', draft.mode, accountName(draft.accountId)]
+          : [`${accountName(draft.accountId) || '?'} → ${accountName(draft.toAccountId) || '?'}`];
+    return `<strong>${escapeHtml(PAYMENT_POST_LABELS[draft.kind])}</strong><div class="field-help">${escapeHtml(parts.filter(Boolean).join(' · ') || '—')}${draft.reference ? ` · Ref ${escapeHtml(draft.reference)}` : ''}</div>`;
+  };
+  const statusPill = (row) => {
+    if (row.status === 'booked') return `<span class="status-pill status-paid">Booked${row.message.actor ? ` · ${escapeHtml(row.message.actor)}` : ''}</span>${row.message.replied ? '<div class="field-help">✅ Confirmed in group</div>' : ''}`;
+    if (row.status === 'ignored') return `<span class="status-pill">Ignored${row.message.actor ? ` · ${escapeHtml(row.message.actor)}` : ''}</span>`;
+    if (row.status === 'reversed') return '<span class="status-pill status-unpaid">Entry reversed</span>';
+    if (row.status === 'booking') return `<span class="status-pill status-partial">Being booked · ${escapeHtml(row.message.actor || 'another user')}</span>`;
+    if (row.draft.problems.length) return '<span class="status-pill status-unpaid">Needs attention</span>';
+    if (row.warnings.length) return '<span class="status-pill status-partial">Possible duplicate</span>';
+    return '<span class="status-pill status-paid">Ready</span>';
+  };
+  const actions = (row) => {
+    if (!canEdit) return '';
+    const id = escapeHtml(row.message.id);
+    const open = paymentInboxOpen === row.message.id;
+    if (row.status === 'new') {
+      return `<div class="table-actions"><button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="payment-inbox-review" data-message-id="${id}" aria-expanded="${open}">${open ? 'Close' : 'Review'}</button>
+        <button class="table-action table-action-danger" type="button" data-action="payment-inbox-status" data-status="ignored" data-message-id="${id}">Ignore</button></div>`;
+    }
+    if (['ignored', 'reversed'].includes(row.status)) return `<div class="table-actions"><button class="table-action" type="button" data-action="payment-inbox-status" data-status="new" data-message-id="${id}">Reopen</button></div>`;
+    return '';
+  };
+  const columns = canEdit ? 7 : 6;
+  const options = (items, selected, label, empty = 'Choose') => `<option value="">${empty} ${label}</option>${items.map(([value, text]) =>
+    `<option value="${escapeHtml(value)}" ${value === selected ? 'selected' : ''}>${escapeHtml(text)}</option>`).join('')}`;
+  const reviewForm = (row) => {
+    const { draft, message } = row;
+    const kind = draft.kind || 'paid';
+    const field = (label, control) => `<label class="field-group"><span class="field-label">${label}</span>${control}</label>`;
+    const accountSelect = (name, selected) => `<select class="form-control" name="${name}" required>${bookkeepingAccountOptions(book, selected)}</select>`;
+    let specific = '';
+    if (kind === 'paid') {
+      const bills = data.billRows.filter((bill) => bill.dueCents > 0 && bill.vendorId && bill.projectId && (!draft.vendorId || bill.vendorId === draft.vendorId));
+      specific = field('Vendor bill', `<select class="form-control" name="billId" required>${options(bills.map((bill) =>
+        [bill.id, `${bill.party} · ${bill.projectName || 'No project'} · ${bill.date} · due ${amount(bill.dueCents)}`]), draft.billId, 'bill')}</select>`);
+    } else if (kind === 'exp') {
+      const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
+      specific = field('Expense ledger account', `<select class="form-control" name="ledgerAccountId" required>${options(ledgers.map((item) => [item.id, item.name]), draft.ledgerAccountId, 'account')}</select>`)
+        + field('Project (optional)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
+        + field('Vendor (optional)', `<select class="form-control" name="vendorId">${options(state.ledgerVendors.map((item) => [item.id, item.name]), draft.vendorId, '', 'None')}</select>`)
+        + field('Paid to (optional)', `<input class="form-control" name="party" maxlength="160" value="${escapeHtml(draft.party)}">`);
+    } else if (kind === 'recd') {
+      const invoices = state.invoices.filter((invoice) => invoice.snapshot?.companyDetails?.currency === book.currency
+        && (invoice.id === draft.invoiceId || invoicePaymentTotals(invoice).due > 0));
+      specific = field('Invoice', `<select class="form-control" name="invoiceId" required>${options(invoices.map((invoice) =>
+        [invoice.id, `${invoice.number} · ${invoice.clientName || ''} · due ${money(invoicePaymentTotals(invoice).due, book.currency)}`]), draft.invoiceId, 'invoice')}</select>`)
+        + field('Payment mode', `<select class="form-control" name="mode" required>${options(PAYMENT_INVOICE_MODES.map((mode) => [mode, mode]), draft.mode, 'mode', 'Select')}</select>`);
+    } else {
+      specific = field('To account', accountSelect('toAccountId', draft.toAccountId));
+    }
+    const notices = [...draft.problems.map((text) => ['record-due', text]), ...row.warnings.map((text) => ['record-due', text]), ...draft.notes.map((text) => ['', text])];
+    return `<tr class="record-form-row"><td colspan="${columns}"><form data-payment-inbox-form data-message-id="${escapeHtml(message.id)}">
+      <p class="record-form-title">${escapeHtml(message.from)}: “${escapeHtml(message.body)}”${draft.attachment ? ` <span class="field-help">(${escapeHtml(draft.attachment)} in WhatsApp — check it there)</span>` : ''}</p>
+      ${notices.length ? `<ul class="payment-inbox-notes">${notices.map(([tone, text]) => `<li class="${tone}">${escapeHtml(text)}</li>`).join('')}</ul>` : ''}
+      <div class="form-grid form-grid-three">
+        ${field('This is a', `<select class="form-control" name="kind" data-payment-inbox-kind data-message-id="${escapeHtml(message.id)}">${Object.entries(PAYMENT_POST_LABELS).map(([value, label]) =>
+          `<option value="${value}" ${value === kind ? 'selected' : ''}>${label}</option>`).join('')}</select>`)}
+        ${field('Date', `<input class="form-control" type="date" name="date" value="${escapeHtml(draft.date)}" min="${escapeHtml(book.openingDate)}" max="${localDateString()}" required>`)}
+        ${field(`Amount (${escapeHtml(book.currency)})`, `<input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="1000000000" value="${draft.amountCents ? (draft.amountCents / 100).toFixed(2) : ''}" required>`)}
+        ${field(kind === 'move' ? 'From account' : kind === 'recd' ? 'Received in account' : 'Paid from account', accountSelect('accountId', draft.accountId))}
+        ${specific}
+        ${field('Reference / UTR (optional)', `<input class="form-control" name="reference" maxlength="60" value="${escapeHtml(draft.reference)}">`)}
+        ${field('Note (optional)', `<input class="form-control" name="description" maxlength="400" value="${escapeHtml(draft.description)}">`)}
+      </div>
+      ${row.warnings.length ? '<label class="package-share-tax"><input type="checkbox" name="notDuplicate" required><span>I checked: this is a new payment, not a duplicate.</span></label>' : ''}
+      <div class="accounting-form-actions"><button class="button button-primary" type="submit">Approve &amp; book</button><button class="button button-secondary" type="button" data-action="payment-inbox-review" data-message-id="${escapeHtml(message.id)}">Cancel</button></div>
+    </form></td></tr>`;
+  };
+  const body = shown.map((row) => {
+    const open = paymentInboxOpen === row.message.id && row.status === 'new';
+    return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Received">${escapeHtml(when(row.message.at))}</td>
+      <td data-mobile-label="From"><strong>${escapeHtml(row.message.from)}</strong>${row.message.remote ? '' : `<div class="field-help">${row.message.sample ? 'Sample' : 'Pasted'}</div>`}</td>
+      <td data-mobile-label="Message"><span class="payment-inbox-text">${escapeHtml(row.message.body)}</span></td>
+      <td data-mobile-label="Reads as">${readsAs(row)}${row.draft.problems.length && row.status === 'new' ? `<div class="field-help record-due">${escapeHtml(row.draft.problems[0])}</div>` : ''}</td>
+      <td data-mobile-label="Amount" class="record-money">${row.draft.amountCents ? `<strong>${amount(row.draft.amountCents)}</strong>` : '—'}</td>
+      <td data-mobile-label="Status">${statusPill(row)}</td>
+      ${canEdit ? `<td>${actions(row)}</td>` : ''}</tr>${open && canEdit ? reviewForm(row) : ''}`;
+  }).join('');
+  const pendingTotal = pending.filter((row) => row.status === 'new').reduce((sum, row) => sum + row.draft.amountCents, 0);
+  const filterBar = `<nav class="accounting-tabs" aria-label="Inbox filter">${[['pending', 'To book'], ['booked', 'Booked'], ['ignored', 'Ignored']].map(([id, label]) =>
+    `<button class="button ${paymentInboxFilter === id ? 'button-primary' : 'button-secondary'} button-small" type="button" data-action="payment-inbox-filter" data-filter="${id}" aria-pressed="${paymentInboxFilter === id}">${label} (${groups[id].length})</button>`).join('')}
+    ${source ? `<button class="button button-secondary button-small" type="button" data-action="payment-inbox-refresh" ${paymentInboxRemote.loading ? 'disabled' : ''}>${paymentInboxRemote.loading ? 'Loading…' : 'Refresh'}</button>` : ''}</nav>`;
+  const connection = source
+    ? paymentInboxRemote.error ? `<p class="report-notice" role="alert">${escapeHtml(paymentInboxRemote.error)}</p>`
+      : !paymentInboxRemote.loaded ? '<p class="field-help">Loading WhatsApp group messages…</p>' : ''
+    : `<p class="report-notice">${bookkeepingSampleAllowed() ? 'Demo workspace: the messages below are fictional samples. In the real workspace, posts in your WhatsApp Business groups appear here automatically.' : 'WhatsApp group messages appear here automatically in the real cloud workspace once WhatsApp Business groups are set up. Until then, paste messages copied from WhatsApp below.'}</p>`;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>WhatsApp payments · To book <strong class="record-due">${amount(pendingTotal)}</strong></h2>
+      <p>Payments posted in WhatsApp groups appear here. Click <strong>Review</strong>, check the details and <strong>Approve &amp; book</strong>. Each message can be booked only once${source ? ', and the group gets a ✅ reply' : ''}.</p></div></div>
+    <div class="section-card-body">${connection}${filterBar}
+      <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Received</th><th>From</th><th>Message</th><th>Reads as</th><th class="record-money">Amount</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+      <tbody>${body || `<tr><td colspan="${columns}">${paymentInboxFilter === 'pending' ? 'Nothing to book. New WhatsApp payment posts will appear here.' : 'No messages.'}</td></tr>`}</tbody></table></div>
+    </div></section>
+    <section class="section-card"><div class="section-card-heading"><div><h2>How to post a payment in WhatsApp</h2><p>Start with the type and the amount. Add the account, and the UTR / reference when there is one.</p></div></div>
+      <div class="section-card-body"><ul class="payment-inbox-formats">
+        <li><code>PAID 25000 Shankar Timbers Bank 1 UTR 412345678</code> — pays that vendor's open bill</li>
+        <li><code>EXP 3500 Office expense printer ink Cash</code> — expense; add a project name for site costs</li>
+        <li><code>RECD 50000 INV-045 UPI Bank 1 REF 98765</code> — customer payment against an invoice</li>
+        <li><code>MOVE 10000 Bank 1 TO Cash</code> — money moved between your accounts</li></ul>
+        <p class="field-help">Amounts like 25,000, 25k or 2.5L work. Add a date like 27/12 if the payment was not today. A screenshot can be sent with the text as its caption. Post each payment once; the ✅ reply shows it is in the books.</p>
+        ${canEdit ? `<form data-payment-inbox-paste class="payment-inbox-paste"><label class="field-group"><span class="field-label">Paste messages copied from WhatsApp</span>
+          <textarea class="form-control" name="text" rows="3" maxlength="20000" placeholder="[27/12/26, 10:15 am] Ravi: PAID 25000 Shankar Timbers Bank 1 UTR 412345678" required></textarea></label>
+          <div class="accounting-form-actions"><button class="button button-secondary" type="submit">Add to inbox</button></div></form>` : ''}</div></section>`;
+}
+
 function renderBookkeepingAssets(book, data) {
   const canEdit = hasPermission('accounting.edit');
   const amount = (cents) => money(cents / 100, book.currency);
@@ -5054,7 +5754,10 @@ function renderBookkeeping() {
   } catch (error) {
     return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
   }
-  const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners']];
+  if (paymentInboxSource()) void loadPaymentInbox();
+  const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !bookkeepingSourceEntry(book, message.sourceId)).length;
+  const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners'],
+    ['inbox', `WhatsApp payments${inboxCount ? ` <span class="tab-count">${inboxCount}</span>` : ''}`]];
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
     `<button class="button ${bookkeepingTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="bookkeeping-tab" data-book-tab="${id}" aria-pressed="${bookkeepingTab === id}">${label}</button>`
   ).join('')}</nav>`;
@@ -5123,6 +5826,8 @@ function renderBookkeeping() {
     content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
       ${bookkeepingEntryForm(book, 'owner-out', 'Owner withdrawal', { partyLabel: 'Owner' })}
       ${recordSection('Owner transactions', data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}`;
+  } else if (bookkeepingTab === 'inbox') {
+    content = renderPaymentInbox(book, data);
   }
   return `${heading}${tabBar}${warning}${content}`;
 }
@@ -12574,9 +13279,28 @@ function handleAction(button) {
   }
 
   if (action === 'bookkeeping-tab') {
-    if (!['accounts', 'entries', 'vendors', 'assets', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
+    if (!['accounts', 'entries', 'vendors', 'assets', 'owners', 'inbox'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
     bookkeepingTab = button.dataset.bookTab;
+    if (bookkeepingTab === 'inbox' && paymentInboxSource()) void loadPaymentInbox(true);
     return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'payment-inbox-review') {
+    paymentInboxOpen = paymentInboxOpen === button.dataset.messageId ? '' : String(button.dataset.messageId || '');
+    showView('bookkeeping', { syncDrive: false });
+    if (paymentInboxOpen) document.querySelector('[data-payment-inbox-form] input[name="amount"]')?.focus();
+    return;
+  }
+  if (action === 'payment-inbox-status') return setPaymentInboxStatus(String(button.dataset.messageId || ''), button.dataset.status);
+  if (action === 'payment-inbox-filter') {
+    if (!['pending', 'booked', 'ignored'].includes(button.dataset.filter)) return;
+    paymentInboxFilter = button.dataset.filter;
+    paymentInboxOpen = '';
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'payment-inbox-refresh') {
+    const request = loadPaymentInbox(true);
+    showView('bookkeeping', { syncDrive: false });
+    return request;
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
   if (action === 'settings-edit-record') {
@@ -13198,6 +13922,11 @@ document.addEventListener('change', (event) => {
     updateSalesLeadStatus(target.dataset.leadId, target.value);
     return;
   }
+  if (target instanceof HTMLSelectElement && target.dataset?.paymentInboxKind !== undefined) {
+    paymentInboxKinds[String(target.dataset.messageId || '')] = target.value;
+    showView('bookkeeping', { syncDrive: false });
+    return;
+  }
   if (target instanceof HTMLInputElement && target.dataset?.oldDuesToggle !== undefined) {
     const project = target.closest('form')?.querySelector('select[name="projectId"]');
     if (project) {
@@ -13347,6 +14076,14 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('projects.edit')) return showToast('Your assigned role cannot edit projects.', true);
     saveProjectFromForm();
+  }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.paymentInboxForm !== undefined) {
+    event.preventDefault();
+    return approvePaymentPost(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.paymentInboxPaste !== undefined) {
+    event.preventDefault();
+    return addPastedPaymentPosts(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.dataset.bookkeepingForm !== undefined) {
     event.preventDefault();

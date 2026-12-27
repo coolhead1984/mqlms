@@ -283,6 +283,88 @@ $$;
 revoke all on function public.quote_studio_whatsapp_status(text,text,text) from public, anon, authenticated;
 grant execute on function public.quote_studio_whatsapp_status(text,text,text) to service_role;
 
+-- WhatsApp group messages (Cloud API Groups) carry the group id; the payment inbox reads payment posts from them.
+alter table public.quote_studio_whatsapp_messages add column if not exists group_id text
+  check (group_id is null or group_id ~ '^[A-Za-z0-9_=+/-]{1,256}$');
+create index if not exists quote_studio_whatsapp_messages_group_idx
+  on public.quote_studio_whatsapp_messages (created_at desc) where group_id is not null and direction = 'in';
+
+-- Shared booking status of WhatsApp payment posts. No row means "new". A message can be claimed by one
+-- bookkeeping editor at a time ('booking'), so two people cannot book the same payment.
+create table if not exists public.quote_studio_payment_inbox (
+  message_id uuid primary key references public.quote_studio_whatsapp_messages(id) on delete cascade,
+  status text not null check (status in ('booking','booked','ignored')),
+  actor_id uuid not null,
+  actor text check (actor is null or length(actor) <= 200),
+  entry_ref text check (entry_ref is null or length(entry_ref) <= 300),
+  replied boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+alter table public.quote_studio_payment_inbox enable row level security;
+revoke all on public.quote_studio_payment_inbox from public, anon, authenticated;
+grant select, insert, update, delete on public.quote_studio_payment_inbox to service_role;
+
+create or replace function public.quote_studio_payment_inbox_list(p_since timestamptz)
+returns table(id uuid, wa_message_id text, contact text, contact_name text, body text, created_at timestamptz,
+  status text, actor_id uuid, actor text, entry_ref text, replied boolean, updated_at timestamptz)
+language sql stable security definer set search_path = ''
+as $$
+  select m.id, m.wa_message_id, m.contact, m.contact_name, m.body, m.created_at,
+    coalesce(i.status, 'new'), i.actor_id, i.actor, i.entry_ref, coalesce(i.replied, false), i.updated_at
+  from public.quote_studio_whatsapp_messages m
+  left join public.quote_studio_payment_inbox i on i.message_id = m.id
+  where m.direction = 'in' and m.group_id is not null and m.created_at >= p_since
+    and m.body ~* '^\s*(\[[a-z_]+\]\s*)?(paid|pay|exp|expense|recd|rcvd|received|move|transfer)\M'
+  order by m.created_at desc
+  limit 500;
+$$;
+revoke all on function public.quote_studio_payment_inbox_list(timestamptz) from public, anon, authenticated;
+grant execute on function public.quote_studio_payment_inbox_list(timestamptz) to service_role;
+
+-- Allowed moves: new -> booking/booked/ignored; booking -> anything by the same person (or anyone after 10 minutes);
+-- ignored/booked -> new (reopen). Returns the resulting status so the caller can report who holds the message.
+create or replace function public.quote_studio_payment_inbox_set(p_message uuid, p_status text, p_actor_id uuid,
+  p_actor text, p_entry_ref text)
+returns jsonb language plpgsql volatile security definer set search_path = ''
+as $$
+declare
+  previous public.quote_studio_payment_inbox%rowtype;
+  existing boolean;
+  holder boolean;
+begin
+  if p_status not in ('new','booking','booked','ignored') or p_actor_id is null then
+    raise exception 'Invalid payment inbox change' using errcode = '22023';
+  end if;
+  perform 1 from public.quote_studio_whatsapp_messages m
+    where m.id = p_message and m.direction = 'in' and m.group_id is not null for update;
+  if not found then return jsonb_build_object('ok', false, 'status', 'missing'); end if;
+  select * into previous from public.quote_studio_payment_inbox where message_id = p_message;
+  existing := found;
+  holder := existing and previous.status = 'booking'
+    and (previous.actor_id = p_actor_id or previous.updated_at < now() - interval '10 minutes');
+  if not (
+    (p_status = 'new' and existing and (holder or previous.status in ('ignored','booked')))
+    or (p_status in ('booking','ignored') and (not existing or holder))
+    or (p_status = 'booked' and (not existing or holder or previous.status = 'ignored'))
+  ) then
+    return jsonb_build_object('ok', false, 'status', coalesce(previous.status, 'new'), 'actor', previous.actor,
+      'updated_at', previous.updated_at);
+  end if;
+  if p_status = 'new' then
+    delete from public.quote_studio_payment_inbox where message_id = p_message;
+  else
+    insert into public.quote_studio_payment_inbox as i (message_id, status, actor_id, actor, entry_ref, replied, updated_at)
+    values (p_message, p_status, p_actor_id, left(p_actor, 200), left(p_entry_ref, 300), false, now())
+    on conflict (message_id) do update set status = excluded.status, actor_id = excluded.actor_id, actor = excluded.actor,
+      entry_ref = excluded.entry_ref, replied = case when excluded.status = 'booked' then i.replied else false end,
+      updated_at = now();
+  end if;
+  return jsonb_build_object('ok', true, 'status', p_status, 'actor', left(p_actor, 200));
+end;
+$$;
+revoke all on function public.quote_studio_payment_inbox_set(uuid,text,uuid,text,text) from public, anon, authenticated;
+grant execute on function public.quote_studio_payment_inbox_set(uuid,text,uuid,text,text) to service_role;
+
 -- Active real-workspace Designer and Auditor logins that an Admin can assign a Project Files folder to.
 create or replace function public.quote_studio_project_files_members()
 returns table(user_id uuid, label text, role text)

@@ -65,16 +65,19 @@ export function createWhatsAppWebhookHandler({url, serviceKey, phoneId, verifyTo
           if (typeof message?.id !== 'string' || !message.id || message.id.length > 256 || !numberPattern.test(message.from || '')) continue;
           const name = contacts.find((contact) => contact?.wa_id === message.from)?.profile?.name;
           const seconds = Number(message.timestamp);
+          const group = typeof message.group_id === 'string' && /^[A-Za-z0-9_=+/-]{1,256}$/.test(message.group_id) ? message.group_id : null;
           inbound.push({wa_message_id:message.id, direction:'in', contact:message.from,
             contact_name:typeof name === 'string' && name.trim() ? name.trim().slice(0, 200) : null,
-            kind:'inbound', body:inboundText(message), status:'received',
+            kind:'inbound', body:inboundText(message), status:'received', ...(group ? {group_id:group} : {}),
             created_at:new Date(Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : Date.now()).toISOString()});
         }
       }
     }
     try {
-      if (inbound.length) {
-        await database('/rest/v1/quote_studio_whatsapp_messages?on_conflict=wa_message_id', inbound,
+      // Group posts are stored separately so direct chats keep working even before the group_id migration is installed.
+      for (const rows of [inbound.filter((row) => !row.group_id), inbound.filter((row) => row.group_id)]) {
+        if (!rows.length) continue;
+        await database('/rest/v1/quote_studio_whatsapp_messages?on_conflict=wa_message_id', rows,
           'resolution=ignore-duplicates,return=minimal');
       }
       for (const status of statuses) await database('/rest/v1/rpc/quote_studio_whatsapp_status', status);

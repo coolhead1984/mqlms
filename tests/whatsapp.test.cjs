@@ -14,6 +14,8 @@ async function fixture(options = {}) {
     phoneId:'12345', accessToken:'server-token', graphVersion:'v21.0', now:() => Date.parse('2025-01-02T12:00:00Z'), ...options,
     fetch:async (target, request = {}) => {
       state.calls.push({target, request});
+      const custom = state.extra?.(target, request);
+      if (custom) return custom;
       if (target.endsWith('/quote_studio_current_role')) return Response.json(state.role);
       if (target.endsWith('/quote_studio_context')) return Response.json(state.workspace);
       if (target.endsWith('/quote_studio_role_modules')) return Response.json(state.modules);
@@ -150,6 +152,57 @@ test('the webhook verifies Meta signatures and stores replies and forward status
     kind:'inbound', body:'Received, thanks', status:'received', created_at:'2025-01-02T12:00:00.000Z'}]);
   assert.deepEqual(writes[1].body, {p_wa_message_id:'wamid.1', p_status:'read', p_error:null});
   assert.equal(inboundText({type:'document', document:{filename:'Plan.pdf'}}), '[document] Plan.pdf');
+
+  writes.length = 0;
+  const group = JSON.stringify({object:'whatsapp_business_account', entry:[{changes:[{field:'messages', value:{metadata:{phone_number_id:'12345'},
+    messages:[{id:'wamid.g1', from:'919876543210', group_id:'Grp_1=', timestamp:'1735819200', type:'text', text:{body:'PAID 25000 Shankar'}},
+      {id:'wamid.g2', from:'919876543210', group_id:'bad id!', timestamp:'1735819200', type:'text', text:{body:'hello'}}]}}]}]});
+  assert.equal((await handle(new Request('https://h.example/', {method:'POST', body:group, headers:{'X-Hub-Signature-256':sign(group)}}))).status, 200);
+  // Direct chats and group posts are separate inserts; an invalid group id is treated as a direct chat.
+  assert.deepEqual(writes.map((write) => write.body.map((row) => [row.wa_message_id, row.group_id])), [[['wamid.g2', undefined]], [['wamid.g1', 'Grp_1=']]]);
+});
+
+test('the WhatsApp payment inbox needs Bookkeeping access, reports conflicts and confirms bookings in the group', async () => {
+  const {state, request} = await fixture();
+  const id = '0b7c4f0e-8d1a-4c6b-9a43-2f1e5d6c7b8a';
+  let setResult = {ok:true, status:'booked', actor:'priya'};
+  state.extra = (target, request) => {
+    if (target.endsWith('/quote_studio_payment_inbox_list')) return Response.json([{id, wa_message_id:'wamid.g1', body:'PAID 100 X', status:'new'}]);
+    if (target.endsWith('/quote_studio_payment_inbox_set')) return Response.json(setResult);
+    if (target.includes('/quote_studio_whatsapp_messages?select=group_id')) return Response.json([{group_id:'Grp_1=', wa_message_id:'wamid.g1'}]);
+    if (target.includes('/quote_studio_payment_inbox?message_id=')) return new Response(null, {status:204});
+    return null;
+  };
+  state.modules = {bookkeeping:'view'};
+  const listed = await request({action:'payments-list'});
+  assert.equal(listed.status, 200);
+  assert.deepEqual(await listed.json(), {messages:[{id, wa_message_id:'wamid.g1', body:'PAID 100 X', status:'new'}], userId:'u1'});
+  assert.equal(JSON.parse(state.calls.find(({target}) => target.endsWith('/quote_studio_payment_inbox_list')).request.body).p_since, '2024-10-04T12:00:00.000Z');
+  assert.equal((await request({action:'list'})).status, 403);
+  assert.equal((await request({action:'payments-set', id, status:'booked'})).status, 403);
+
+  state.modules = {bookkeeping:'edit'};
+  assert.equal((await request({action:'payments-set', id:'not-a-uuid', status:'booked'})).status, 400);
+  setResult = {ok:false, status:'booking', actor:'ravi'};
+  const conflict = await request({action:'payments-set', id, status:'booking'});
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /ravi is booking this payment/);
+
+  setResult = {ok:true, status:'booked', actor:'priya'};
+  const booked = await request({action:'payments-set', id, status:'booked', entryRef:'e1', confirmation:'Booked in accounts: ₹100 paid to X'});
+  assert.deepEqual(await booked.json(), {ok:true, status:'booked', replied:true});
+  const rpc = JSON.parse(state.calls.findLast(({target}) => target.endsWith('/quote_studio_payment_inbox_set')).request.body);
+  assert.deepEqual(rpc, {p_message:id, p_status:'booked', p_actor_id:'u1', p_actor:'priya', p_entry_ref:'e1'});
+  const [send] = graphCalls(state);
+  assert.deepEqual(JSON.parse(send.request.body), {messaging_product:'whatsapp', recipient_type:'group', to:'Grp_1=', type:'text',
+    context:{message_id:'wamid.g1'}, text:{body:'✅ Booked in accounts: ₹100 paid to X', preview_url:false}});
+  assert.equal(state.calls.at(-1).request.method, 'PATCH');
+
+  // The customer inbox leaves group posts out.
+  state.modules = {whatsapp:'view'};
+  assert.equal((await request({action:'list'})).status, 200);
+  assert.match(state.calls.findLast(({target}) => target.includes('/quote_studio_whatsapp_messages?select=id,')).target, /group_id=is\.null/);
+  assert.equal((await request({action:'payments-list'})).status, 403);
 });
 
 test('the browser copy of WhatsApp message fields matches the server order', async () => {

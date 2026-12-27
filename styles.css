@@ -9432,6 +9432,15 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   .application .record-table .record-money { text-align: left; }
   .application .record-table .table-actions { flex-wrap: wrap; justify-content: flex-start; }
 }
+/* WhatsApp payment inbox (Bookkeeping). */
+.tab-count { display: inline-block; min-width: 20px; margin-left: 6px; padding: 1px 6px; border-radius: 10px; background: var(--red, #c9574a); color: #fff; font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
+.payment-inbox-text { display: block; max-width: 320px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.payment-inbox-notes { margin: 0 0 12px; padding-left: 18px; font-size: 13px; }
+.payment-inbox-notes li + li { margin-top: 4px; }
+.payment-inbox-notes li.record-due { color: var(--red); font-weight: 600; }
+.payment-inbox-formats { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
+.payment-inbox-formats code { padding: 1px 6px; border-radius: 4px; background: #f3efe6; font-size: 12px; }
+.payment-inbox-paste { margin-top: 14px; }
 .app-update-banner {
   position: fixed; left: 50%; bottom: 20px; z-index: 1000; transform: translateX(-50%);
   display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px);
