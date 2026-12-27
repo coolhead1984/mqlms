@@ -7610,11 +7610,12 @@ function selectedPersonTitle(select, fallback = '') {
   return original.title && select.value === `${original.title}.` ? original.rawTitle : select.value;
 }
 
-function personNameField(label, value, inputAttributes, titleAttributes = 'name="personTitle"', required = true) {
+function personNameField(label, value, inputAttributes, titleAttributes = 'name="personTitle"', required = true, defaultTitle = '') {
   const person = splitPersonName(value);
+  const selectedTitle = person.title || defaultTitle;
   return `<div class="field-group"><span class="field-label">${label} *</span><div class="person-name-control">
     <select class="form-control person-title" ${titleAttributes} data-original-title="${escapeHtml(person.rawTitle)}" aria-label="${label} title"><option value="">Title</option>${['Mr', 'Mrs', 'Miss', 'Ms', 'Dr'].map((title) =>
-    `<option value="${title}." ${person.title === title ? 'selected' : ''}>${title}.</option>`).join('')}</select>
+    `<option value="${title}." ${selectedTitle === title ? 'selected' : ''}>${title}.</option>`).join('')}</select>
     <input class="form-control" ${inputAttributes} aria-label="${label}" ${required ? 'required' : ''} value="${escapeHtml(person.name)}"></div></div>`;
 }
 
@@ -7632,12 +7633,13 @@ function validatePersonDetails(name, phone, nameInput, phoneInput) {
   return true;
 }
 
-function setPersonNameFields(input, value) {
+function setPersonNameFields(input, value, defaultTitle = '') {
   const person = splitPersonName(value);
+  const selectedTitle = person.title || defaultTitle;
   input.value = person.name;
   const title = input.closest('.person-name-control')?.querySelector('select');
   if (title) {
-    title.value = person.title ? `${person.title}.` : '';
+    title.value = selectedTitle ? `${selectedTitle}.` : '';
     title.dataset.originalTitle = person.rawTitle;
   }
 }
@@ -7654,7 +7656,7 @@ function customerFields(customer = {}, inline = false) {
   const attr = (name) => inline ? `data-customer-field="${name}"` : `name="${name}"`;
   const areaRequired = inline || !customer.id || Boolean(String(customer.address || '').trim());
   return `<div class="form-grid">
-    ${personNameField('Name', customer.name, `${attr('name')} maxlength="120"`, inline ? attr('title') : 'name="personTitle"', !inline)}
+    ${personNameField('Name', customer.name, `${attr('name')} maxlength="120"`, inline ? attr('title') : 'name="personTitle"', !inline, customer.id ? '' : 'Mr')}
     <label class="field-group"><span class="field-label">Phone *</span><input class="form-control" ${attr('phone')} type="tel" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" ${inline ? '' : 'required'} value="${escapeHtml(customer.phone || '')}"></label>
     <label class="field-group"><span class="field-label">Email</span><input class="form-control" ${attr('email')} type="email" maxlength="180" value="${escapeHtml(customer.email || '')}"></label>
     <label class="field-group"><span class="field-label">Google Maps location</span><input class="form-control" ${attr('googleLocation')} type="url" maxlength="1000" value="${escapeHtml(customer.googleLocation || '')}" placeholder="https://maps.app.goo.gl/..."></label>
@@ -7903,7 +7905,7 @@ function prefillInlineCustomer(container) {
     name: 'clientName', phone: 'clientPhone', email: 'clientEmail', address: 'clientAddress'
   })) {
     const input = container.querySelector(`[data-customer-field="${customerField}"]`);
-    if (customerField === 'name') setPersonNameFields(input, documentDetails[documentField]);
+    if (customerField === 'name') setPersonNameFields(input, documentDetails[documentField], 'Mr');
     else input.value = documentDetails[documentField] || '';
   }
   container.dataset.customerPrefilled = 'true';

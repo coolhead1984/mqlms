@@ -524,6 +524,40 @@ test('person details require a real name and exactly ten digits, with optional t
   assert.equal(vm.runInContext("selectedPersonTitle({ value: 'Dr.', dataset: { originalTitle: 'mr' } })", context), 'Dr.');
 });
 
+test('new customer forms default to Mr while existing titles and untitled customers stay unchanged', () => {
+  const context = appContext();
+  for (const form of ['customerFields()', 'customerFields({},true)']) {
+    assert.match(vm.runInContext(form,context), /value="Mr\." selected/);
+  }
+  assert.doesNotMatch(vm.runInContext("customerFields({id:'existing',name:'Alice'})",context), /value="Mr\." selected/);
+  assert.match(vm.runInContext("customerFields({id:'existing',name:'Mrs. Alice'})",context), /value="Mrs\." selected/);
+  assert.doesNotMatch(vm.runInContext("customerFields({name:'Dr. Alice'},true)",context), /value="Mr\." selected/);
+});
+
+test('inline customer prefill keeps the Mr default for an untitled source and preserves an explicit title', () => {
+  for (const [sourceName,expected] of [['Alice','Mr. Alice'],['Ms. Alice','Ms. Alice']]) {
+    const context = appContext();
+    context.sourceName = sourceName;
+    vm.runInContext(`
+      state = makeDefaultState();
+      saveState = () => true;
+      currentView = 'builder';
+      findQuote = () => ({clientName:sourceName,clientPhone:'1234567890',clientAddress:'Sample area'});
+      const fields = Object.fromEntries(Object.entries({
+        name:'',title:'Mr.',phone:'',email:'',address:'',googleLocation:''
+      }).map(([name,value]) => [name,{value,dataset:{},focus(){},reportValidity(){return true;}}]));
+      fields.name.closest = () => ({querySelector:() => fields.title});
+      const container = {dataset:{},querySelector:(selector) => fields[selector.match(/"([^"]+)"/)[1]]};
+      prefillInlineCustomer(container);
+      const saved = saveCustomer(container,true);
+      fields.title.value = 'Dr.';
+      prefillInlineCustomer(container);
+    `,context);
+    assert.equal(vm.runInContext('saved.name',context),expected);
+    assert.equal(vm.runInContext('fields.title.value',context),'Dr.');
+  }
+});
+
 test('phone inputs reject typed or pasted non-digits without changing legacy values', () => {
   const context = appContext();
   vm.runInContext(`

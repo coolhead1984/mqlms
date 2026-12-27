@@ -14,6 +14,8 @@ New customers must have an **Area**, including customers added from a quotation 
 
 Cloud Admins can choose **Delete customer** directly from the Customer list or from an opened customer statement. Confirmation lists the linked records that would be removed. Approved quotations, active-ledger invoices and unresolved edits still block customer deletion; remove eligible approved quotations separately first.
 
+New customers default to **Mr.** in the title selector, including inline customer creation. You can change or clear it. Existing titles are preserved, and editing an existing untitled customer does not add a title automatically. Invoice conversion retains the quotation's customer name.
+
 ## Invoice team and payment process
 
 In **Settings > Invoice**, add escalation roles in the order they should appear and add employees with their name and 10-digit phone number. Optionally upload a PNG, JPEG or WebP photo (up to 512 KB) and assign one default employee to each role. Save the employees and roles. When creating an invoice, the defaults are preselected and can be changed; remove any unneeded roles in the assignment dialog without changing settings. Cancel and reopen the dialog to restore a removed role. The invoice displays an illustrated, numbered calling path with the selected team's photos and phone numbers. Between contacts, arrows explain which role to call next if the concern remains unresolved.
