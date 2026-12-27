@@ -135,14 +135,14 @@ In the same Settings page, add and rename **Expense sub-heads** such as Project 
 
 ### WhatsApp payments inbox
 
-Staff can post payments in a WhatsApp group instead of telling the accountant separately. Each post appears in **Bookkeeping > WhatsApp payments**; a bookkeeping editor clicks **Review**, checks or corrects the details and clicks **Approve & book**. Nothing is booked automatically. Start each post with the type and amount, then add the account and, if available, the UTR or reference:
+Staff can post payments in a WhatsApp group instead of telling the accountant separately. Each post appears in **Bookkeeping > WhatsApp payments**; a bookkeeping editor clicks **Review**, checks or corrects the details and clicks **Approve & book**. Nothing is booked automatically. Staff can write the way they normally do — the amount, what happened, who or which project, and the account:
 
-- `PAID 25000 Shankar Timbers Bank 1 UTR 412345678` — payment against that vendor's open bill (add the bill first in **Vendor bills**).
-- `EXP 3500 Office expense printer ink Cash` — expense against a ledger account; add a project name for site costs.
-- `RECD 50000 INV-045 UPI Bank 1 REF 98765` — customer payment, added to the invoice with its received-in account (needs Invoices Edit).
-- `MOVE 10000 Bank 1 TO Cash` — transfer between your own accounts.
+- `5000 received for Shankar project to HDFC` — customer payment against that project's invoice (or name the customer or invoice number), added to the invoice with its received-in account (needs Invoices Edit).
+- `Paid 25000 to Shankar Timbers from HDFC UTR 412345678` — payment against that vendor's open bill (add the bill first in **Vendor bills**). "Paid" with no known vendor reads as an expense.
+- `Spent 3500 printer ink office expense, cash` — expense against a ledger account; add a project name for site costs.
+- `Withdrew 10000 from HDFC`, `Deposited 10000 in HDFC` or `Moved 10000 HDFC to Cash` — transfer between your own accounts.
 
-Amounts such as 25,000, 25k or 2.5L work. Add a date such as 27/12 when the payment was not made on the day it was posted. Vendor, account, ledger, project and invoice names must match those in the app; anything not recognised is shown under **Needs attention** and can be chosen in the review form. Posts that do not follow the format can be ignored, then reopened later.
+The type is read from words such as received / got / collected, paid / gave / sent, spent / bought, and moved / withdrew / deposited; the short form starting with PAID, EXP, RECD or MOVE also works. Amounts such as 25,000, ₹25000, 25k or 2.5L work. Add "yesterday" or a date such as 27/12 when the payment was not made on the day it was posted. Names are matched to the vendors, accounts, ledgers, projects and customers in the app, including a single distinctive word ("HDFC" for "HDFC Current") and small misspellings ("shekar" for "Shankar"), which the review flags for checking; anything not recognised is shown under **Needs attention** and can be chosen in the review form. Group chat without an amount or payment word is kept under **Other chat** and not counted. Posts that are not payments can be ignored, then reopened later.
 
 Work is not repeated: each booked entry keeps the WhatsApp message id, so the same message cannot be booked twice, even from another tab; reversing the entry lets it be reopened. In the cloud workspace the inbox status is shared, so only one editor can book a message at a time (an abandoned claim expires after 10 minutes). Before booking, the review also warns when the same reference is already in the books, when an entry with the same amount for the same party is within three days (including entries typed by hand), or when another post looks like the same payment; tick the confirmation to book it anyway. After booking, the bot replies ✅ to the original post in the group, so everyone can see it is in the books. Ask staff to post each payment once, in one group.
 

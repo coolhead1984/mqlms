@@ -5579,13 +5579,61 @@ const PAYMENT_POST_KEYWORDS = { paid: 'paid', pay: 'paid', exp: 'exp', expense: 
 const PAYMENT_POST_LABELS = { paid: 'Vendor bill payment', exp: 'Expense', recd: 'Customer receipt', move: 'Bank / cash transfer' };
 const PAYMENT_POST_MODES = [[/^(upi|gpay|googlepay|phonepe|paytm)$/, 'UPI'], [/^cash$/, 'Cash'], [/^card$/, 'Card'],
   [/^(cheque|chq|check)$/, 'Cheque'], [/^(neft|rtgs|imps|banktransfer)$/, 'Bank Transfer'], [/^online$/, 'Online']];
-const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|-|:|@)$/i;
+const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|project|site|amount|amt|rupees|today|is|was|has|been|have|we|i|sir|ji|pls|please|done|-|:|@)$/i;
+// Plain sentences ("5000 received for Shankar project to HDFC") are read by these words when the post does not start with a keyword.
+const PAYMENT_POST_CUES = [['recd', /^(recd|rcvd|recvd|received|recieved|receieved|got|collected|credited)$/],
+  ['paid', /^(paid|pay|payed|gave|given|sent|settled|cleared|debited)$/], ['exp', /^(exp|expense|expenses|spent|spend|bought|purchased|purchase)$/],
+  ['move', /^(move|moved|transfer|transferred|trf|withdrew|withdrawn|withdrawal|withdraw|atm|deposit|deposited)$/]];
+// Words too common in account, project and party names to identify one on their own.
+const PAYMENT_POST_GENERIC = /^(bank|account|ac|current|savings?|project|projects|site|sample|main|new|old|pending|dues|expenses?|office|the|and|mr|mrs|ms|dr|pvt|ltd|private|limited|co|company)$/;
 const PAYMENT_INVOICE_MODES = ['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', BOOK_OWNER_MODE];
 
 const paymentPostKey = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+function paymentPostCue(text) {
+  const tokens = String(text || '').split(/\s+/);
+  const kindOf = (token) => PAYMENT_POST_CUES.find(([, pattern]) => pattern.test(paymentPostKey(token)))?.[0] || '';
+  // Transfer words are often part of another payment ("received by bank transfer"), so they count only when nothing else does.
+  let index = tokens.findIndex((token) => ['recd', 'paid', 'exp'].includes(kindOf(token)));
+  if (index < 0) index = tokens.findIndex(kindOf);
+  return index < 0 ? null : { kind: kindOf(tokens[index]), word: paymentPostKey(tokens[index]), rest: tokens.filter((_, at) => at !== index).join(' ') };
+}
+
+function paymentPostEditDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+// Finds the amount: right at the start, else the first one marked with ₹/Rs/k/lakh, else the first plain number of 3–8 digits.
+function paymentPostFindAmount(text) {
+  const found = [];
+  for (const match of String(text || '').matchAll(/(?:₹\s*|rs\.?\s*|inr\s*)?\d/gi)) {
+    const start = match.index;
+    if (start > 0 && !/\s/.test(text[start - 1])) continue;
+    const parsed = paymentPostAmount(text.slice(start));
+    if (!parsed) continue;
+    const digits = parsed.raw.replace(/[^\d.]/g, '').split('.')[0].replace(/^0+/, '');
+    if (start > 0 && !parsed.marked && (digits.length < 3 || digits.length > 8)) continue;
+    found.push({ ...parsed, start, end: text.length - parsed.rest.length });
+    if (start === 0) break;
+  }
+  const pick = found.find((item) => item.start === 0) || found.find((item) => item.marked) || found[0];
+  return pick ? { cents: pick.cents, rest: `${text.slice(0, pick.start)} ${text.slice(pick.end)}`.trim() } : null;
+}
+
+// Group chat that is not a payment ("ok sir", "on the way") has no payment word and no amount.
+function paymentPostIsChatter(body) {
+  const text = String(body || '').replace(/^\[[a-z_]+\]\s*/i, '');
+  return !paymentPostCue(text) && !paymentPostFindAmount(text);
+}
+
 function paymentPostAmount(text) {
-  const match = /^(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(k|l|lakhs?|lacs?|cr|crores?)?(?:\/-)?(?=\s|$)/i.exec(text);
+  const match = /^(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(k|l|lakhs?|lacs?|cr|crores?)?(?:\s*(?:\/-|rs\.?|rupees|₹))?(?=[\s,!?)]|\.(?:\s|$)|$)/i.exec(text);
   if (!match) return null;
   let cents;
   try {
@@ -5595,15 +5643,27 @@ function paymentPostAmount(text) {
   }
   const unit = (match[2] || '').toLowerCase();
   cents *= unit === 'k' ? 1000 : /^(l|lakhs?|lacs?)$/.test(unit) ? 100000 : /^(cr|crores?)$/.test(unit) ? 10000000 : 1;
-  return Number.isSafeInteger(cents) && cents <= ACCOUNTING_MAX_CENTS ? { cents, rest: text.slice(match[0].length) } : null;
+  return Number.isSafeInteger(cents) && cents <= ACCOUNTING_MAX_CENTS
+    ? { cents, rest: text.slice(match[0].length), raw: match[1], marked: /[₹a-z/]/i.test(match[0]) } : null;
 }
 
 // Picks the item whose name is spelled by a run of unused words (spaces and punctuation ignored). With `prefix`, a run
-// of 4+ characters that starts a name also counts (for example "HDFC" for "HDFC Bank"). Ties return nothing.
-function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix = true } = {}) {
+// of 4+ characters that starts a name also counts (for example "HDFC" for "HDFC Bank"), as does one distinctive word of
+// the name ("Shankar" for "Shankar Residence") or a near spelling of it ("Shekar"), reported through `onGuess`.
+// Ties return nothing.
+function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix = true, onGuess } = {}) {
   const stop = /^(pvt|private|ltd|limited|llp|co|company|and|the|m\/s|ms)$/i;
   let best = null;
   let tie = false;
+  const consider = (item, start, size, score, guess = '') => {
+    if (!score || (best && score < best.score)) return;
+    if (best && score === best.score) {
+      if (best.item !== item) tie = true;
+      return;
+    }
+    best = { item, start, size, score, guess };
+    tie = false;
+  };
   for (const item of items) {
     const name = String(nameOf(item) || '');
     const keys = [...new Set([paymentPostKey(name), name.split(/\s+/).filter((word) => !stop.test(word)).map(paymentPostKey).join('')])]
@@ -5614,19 +5674,25 @@ function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix =
         const run = words.slice(start, start + size);
         if (run.some((word) => word.used) || run[0].filler || run.at(-1).filler) continue;
         const key = run.map((word) => word.key).join('');
-        const score = keys.includes(key) ? 1000 + key.length : prefix && key.length >= 4 && keys.some((value) => value.startsWith(key)) ? key.length : 0;
-        if (!score || (best && score < best.score)) continue;
-        if (best && score === best.score) {
-          if (best.item !== item) tie = true;
-          continue;
-        }
-        best = { item, start, size, score };
-        tie = false;
+        consider(item, start, size, keys.includes(key) ? 1000 + key.length : prefix && key.length >= 4 && keys.some((value) => value.startsWith(key)) ? key.length : 0);
       }
     }
+    if (!prefix) continue;
+    const nameWords = [...new Set(name.split(/\s+/).map(paymentPostKey))].filter((word) => word.length >= 3 && !/^\d+$/.test(word) && !PAYMENT_POST_GENERIC.test(word));
+    words.forEach((word, start) => {
+      if (word.used || word.filler || word.key.length < 3 || PAYMENT_POST_GENERIC.test(word.key)) return;
+      for (const part of nameWords) {
+        if (part === word.key) consider(item, start, 1, word.key.length);
+        else if (word.key.length >= 5 && part.length >= 5 && part[0] === word.key[0] && Math.abs(part.length - word.key.length) <= 2
+          && !/\d/.test(word.key) && paymentPostEditDistance(part, word.key) <= (Math.max(part.length, word.key.length) >= 7 ? 2 : 1)) {
+          consider(item, start, 1, 1, word.text);
+        }
+      }
+    });
   }
   if (!best || tie) return null;
   words.slice(best.start, best.start + best.size).forEach((word) => { word.used = true; });
+  if (best.guess) onGuess?.(best.guess, String(nameOf(best.item) || ''));
   return best.item;
 }
 
@@ -5642,25 +5708,42 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
   }
   const keyword = /^([a-z]+)[\s:.-]*/i.exec(text);
   draft.kind = PAYMENT_POST_KEYWORDS[keyword?.[1].toLowerCase()] || '';
+  let cueWord = draft.kind ? paymentPostKey(keyword[1]) : '';
   if (draft.kind) text = text.slice(keyword[0].length);
+  else {
+    const cue = paymentPostCue(text);
+    if (cue) {
+      draft.kind = cue.kind;
+      cueWord = cue.word;
+      text = cue.rest;
+    }
+  }
   if (PAYMENT_POST_LABELS[forcedKind]) draft.kind = forcedKind;
-  if (!draft.kind) {
-    draft.problems.push('Start the message with PAID, EXP, RECD or MOVE.');
-    return draft;
-  }
-  const amount = paymentPostAmount(text);
-  if (amount) {
-    draft.amountCents = amount.cents;
-    text = amount.rest;
-  } else {
-    draft.problems.push('Write the amount right after the first word, for example PAID 25000.');
-  }
   const reference = /\b(utr|ref|txn|trn|rrn|chq|cheque|upi\s*ref)(?=[\s:#.-]|\d)\.?\s*(?:no\.?|number|id)?\s*[:#-]?\s*([a-z0-9][a-z0-9/-]{3,39})/i.exec(text);
   if (reference) {
     draft.reference = reference[2];
     if (/^(chq|cheque)$/i.test(reference[1])) draft.mode = 'Cheque';
     if (/^upi/i.test(reference[1])) draft.mode = 'UPI';
-    text = `${text.slice(0, reference.index)} ${text.slice(reference.index + reference[0].length)}`;
+    text = `${text.slice(0, reference.index)} ${text.slice(reference.index + reference[0].length)}`.trim();
+  }
+  const amount = paymentPostFindAmount(text);
+  if (!draft.kind) {
+    draft.amountCents = amount?.cents || 0;
+    draft.problems.push('Say what happened: paid, spent, received or moved (or start with PAID, EXP, RECD or MOVE).');
+    return draft;
+  }
+  if (amount) {
+    draft.amountCents = amount.cents;
+    text = amount.rest;
+  } else {
+    draft.problems.push('Write the amount, for example 25000, 25k or 2.5L.');
+  }
+  const yesterday = /\byesterday\b/i.exec(text);
+  if (yesterday) {
+    const day = new Date(`${date}T12:00:00`);
+    day.setDate(day.getDate() - 1);
+    if (validAccountingDate(localDateString(day))) draft.date = localDateString(day);
+    text = `${text.slice(0, yesterday.index)} ${text.slice(yesterday.index + yesterday[0].length)}`;
   }
   const dated = /\b(?:on\s+)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/i.exec(text);
   if (dated) {
@@ -5675,11 +5758,19 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
   }
   const words = text.split(/\s+/).filter(Boolean).map((value) => ({ text: value, key: paymentPostKey(value), used: false, filler: PAYMENT_POST_FILLER.test(value) }));
   const accounts = book && draft.kind !== 'move' ? [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)] : book?.accounts || [];
-  const findAccount = (list) => paymentPostMatch(list, accounts) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
+  const guess = { onGuess: (word, name) => draft.notes.push(`Read “${word}” as ${name}. Check before approving.`) };
+  const findAccount = (list) => paymentPostMatch(list, accounts, undefined, guess) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
+  const cashAccount = (book?.accounts || []).find((account) => paymentPostKey(account.name) === 'cash' || account.id === 'cash');
   if (draft.kind === 'move') {
     const split = words.findIndex((word) => word.key === 'to');
-    const from = findAccount(split >= 0 ? words.slice(0, split) : words);
-    const to = split >= 0 ? findAccount(words.slice(split + 1)) : findAccount(words);
+    let from = findAccount(split >= 0 ? words.slice(0, split) : words);
+    let to = split >= 0 ? findAccount(words.slice(split + 1)) : findAccount(words);
+    // "Withdrew 5000 from HDFC" goes to cash; "Deposited 10000 in HDFC" comes from cash.
+    if (/^(withdrew|withdrawn|withdrawal|withdraw|atm)$/.test(cueWord) && from && !to && from !== cashAccount) to = cashAccount;
+    if (/^deposit/.test(cueWord) && (from || to) && !(from && to)) {
+      to = to || from;
+      from = to === cashAccount ? null : cashAccount;
+    }
     draft.accountId = from?.id || '';
     draft.toAccountId = to?.id || '';
     if (!from || !to || from.id === to.id) draft.problems.push('Write both accounts, for example MOVE 10000 Bank 1 TO Cash.');
@@ -5695,16 +5786,22 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     }
   }
   if (!draft.accountId && draft.kind !== 'move' && draft.mode === 'Cash') {
-    draft.accountId = accounts.find((account) => paymentPostKey(account.name) === 'cash' || account.id === 'cash')?.id || '';
+    draft.accountId = cashAccount?.id || '';
   }
   if (draft.kind !== 'move' && !draft.accountId) draft.problems.push('Name the bank or cash account, for example Bank 1 or Cash.');
   const voided = new Set((book?.entries || []).filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
   const projects = state.projects.filter((project) => project.name);
+  // "Paid 3500 for printer ink" names no vendor, so it is an expense rather than a vendor bill payment.
+  if (draft.kind === 'paid' && draft.amountCents && !PAYMENT_POST_LABELS[forcedKind]
+    && !paymentPostMatch(words.map((word) => ({ ...word })), state.ledgerVendors)) {
+    draft.kind = 'exp';
+    draft.notes.push('No vendor named, so this reads as an expense. Change “This is a” if it pays a vendor bill.');
+  }
   if (draft.kind === 'paid') {
     const openBills = (data?.billRows || []).filter((bill) => bill.dueCents > 0 && !voided.has(bill.id));
-    const vendor = paymentPostMatch(words, state.ledgerVendors.filter((item) => openBills.some((bill) => bill.vendorId === item.id)))
-      || paymentPostMatch(words, state.ledgerVendors);
-    const project = paymentPostMatch(words, [...projects, OLD_DUES_PROJECT]);
+    const vendor = paymentPostMatch(words, state.ledgerVendors.filter((item) => openBills.some((bill) => bill.vendorId === item.id)), undefined, guess)
+      || paymentPostMatch(words, state.ledgerVendors, undefined, guess);
+    const project = paymentPostMatch(words, [...projects, OLD_DUES_PROJECT], undefined, guess);
     if (!vendor) {
       draft.problems.push('Vendor not found. Use the vendor name saved in Settings.');
     } else {
@@ -5721,9 +5818,9 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     }
   } else if (draft.kind === 'exp') {
     const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
-    const ledger = paymentPostMatch(words, ledgers);
-    const project = paymentPostMatch(words, projects);
-    const vendor = paymentPostMatch(words, state.ledgerVendors);
+    const ledger = paymentPostMatch(words, ledgers, undefined, guess);
+    const project = paymentPostMatch(words, projects, undefined, guess);
+    const vendor = paymentPostMatch(words, state.ledgerVendors, undefined, guess);
     const fallback = project || vendor ? ledgers.find((item) => item.id === 'vendor-expense') : null;
     draft.ledgerAccountId = (ledger || fallback)?.id || '';
     draft.projectId = project?.id || '';
@@ -5744,13 +5841,22 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
       }
     }
     if (!invoice) {
+      // "Received for Shankar project" → that project's invoice.
+      const project = paymentPostMatch(words, projects, undefined, guess);
+      if (project) {
+        draft.projectId = project.id;
+        invoice = invoices.find((item) => item.id === project.sourceInvoiceId) || null;
+        if (!invoice) draft.problems.push(`${project.name} has no invoice yet. Create the invoice first, or choose one below.`);
+      }
+    }
+    if (!invoice && !draft.projectId) {
       const open = invoices.filter((item) => invoicePaymentTotals(item).due > 0)
         .sort((a, b) => String(a.snapshot.issueDate || '').localeCompare(String(b.snapshot.issueDate || '')));
-      const customer = paymentPostMatch(words, [...new Set(open.map((item) => item.clientName).filter(Boolean))].map((name) => ({ name })));
+      const customer = paymentPostMatch(words, [...new Set(open.map((item) => item.clientName).filter(Boolean))].map((name) => ({ name })), undefined, guess);
       invoice = customer ? open.find((item) => item.clientName === customer.name) : null;
     }
-    if (!invoice) draft.problems.push('Invoice not found. Write the invoice number (for example INV-045) or the customer name.');
-    else {
+    if (!invoice && !draft.projectId) draft.problems.push('Invoice not found. Write the project, customer name or invoice number (for example INV-045).');
+    else if (invoice) {
       draft.invoiceId = invoice.id;
       draft.party = invoice.clientName || '';
       const due = Math.round(invoicePaymentTotals(invoice).due * 100);
@@ -5759,7 +5865,7 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     const account = accounts.find((item) => item.id === draft.accountId);
     draft.mode = draft.mode || (account && paymentPostKey(account.name) === 'cash' ? 'Cash' : 'Bank Transfer');
   }
-  draft.description = words.filter((word) => !word.used).map((word) => word.text).join(' ')
+  draft.description = words.filter((word) => !word.used && !word.filler).map((word) => word.text).join(' ')
     .replace(/^(?:(?:from|to|in|for|by|via|-|:)\s+)+/i, '').trim().slice(0, 300);
   if (book && draft.date < book.openingDate) draft.problems.push(`The date is before the bookkeeping opening date (${book.openingDate}).`);
   if (draft.date > localDateString()) draft.problems.push('The date is in the future.');
@@ -5844,9 +5950,13 @@ function seedPaymentInboxSamples() {
     posts.push(['Ravi (Site)', `PAID ${pay} ${vendor.name} ${first.name} UTR 41${paymentPostHash(bill.id).slice(0, 8).replace(/\D/g, '7')}`, 5]);
     posts.push(['Accounts desk', `[image] PAID ${pay} ${vendor.name} ${first.name}`, 4]);
   }
-  if (ledger) posts.push(['Ravi (Site)', `EXP 1850 ${ledger.name} printer ink ${third.name}`, 3]);
+  if (ledger) posts.push(['Ravi (Site)', `Spent 1850 on printer ink, ${ledger.name.toLowerCase()} from ${third.name}`, 3]);
   if (invoice) posts.push(['Owner', `RECD ${plain(Math.min(Math.round(invoicePaymentTotals(invoice).due * 100), 2500000))} ${invoice.number} UPI REF 98${paymentPostHash(invoice.id).slice(0, 6).replace(/\D/g, '3')} ${second.name}`, 2]);
+  const project = state.projects.find((item) => item.sourceInvoiceId && item.sourceInvoiceId !== invoice?.id
+    && state.invoices.some((entry) => entry.id === item.sourceInvoiceId && invoicePaymentTotals(entry).due >= 50));
+  if (project) posts.push(['Ravi (Site)', `5000 received for ${project.name} to ${second.name}`, 1.5]);
   posts.push(['Owner', `MOVE 10000 ${first.name} TO ${third.name}`, 1]);
+  posts.push(['Ravi (Site)', 'Reached site, carpenter started work', 0.5]);
   posts.push(['Ravi (Site)', 'paid carpenter advance today', 0]);
   const now = Date.now();
   paymentInboxLocal.push(...posts.map(([from, body, hoursAgo], index) => ({ id: `demo-${index}`, sourceId: `demo:${paymentPostHash(`${index}:${body}`)}`,
@@ -6058,7 +6168,7 @@ async function setPaymentInboxStatus(id, status) {
 // Reads text copied or exported from a WhatsApp chat. Lines that start with a WhatsApp timestamp begin a new message.
 function parsePastedPaymentPosts(text) {
   const stamp = /^\[?(\d{1,2})[/.](\d{1,2})[/.](\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?)\]?\s*-?\s*([^:]{1,80}):\s?(.*)$/i;
-  const startsPost = (value) => Object.hasOwn(PAYMENT_POST_KEYWORDS, (/^(?:\[[a-z_]+\]\s*)?([a-z]+)/i.exec(value)?.[1] || '').toLowerCase());
+  const startsPost = (value) => !paymentPostIsChatter(value);
   const posts = [];
   for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
     const clean = line.replace(/[\u200e\u200f\u202f]/g, ' ').trim();
@@ -6083,7 +6193,7 @@ function addPastedPaymentPosts(form) {
   const text = String(new FormData(form).get('text') || '');
   if (text.length > 20000) return showToast('Paste up to 20,000 characters at a time.', true);
   const posts = parsePastedPaymentPosts(text);
-  if (!posts.length) return showToast('No payment messages found. Each one must start with PAID, EXP, RECD or MOVE.', true);
+  if (!posts.length) return showToast('No payment messages found. Each one needs an amount or a word like paid, spent, received or moved.', true);
   const book = normalizeBookkeeping(state.bookkeeping);
   const known = new Set(paymentInboxMessages().map((item) => item.sourceId));
   let added = 0;
@@ -6114,7 +6224,7 @@ function paymentInboxRow(message, book, data) {
   const date = localDateString(new Date(message.at));
   const draft = parsePaymentPost(message.body, { date: validAccountingDate(date) ? date : localDateString(), book, data, kind: paymentInboxKinds[message.id] || '' });
   const warnings = status === 'new' ? paymentPostWarnings(draft, book) : [];
-  return { message, status, draft, warnings, entry: local };
+  return { message, status, draft, warnings, entry: local, chatter: !draft.kind && !draft.amountCents && !paymentInboxKinds[message.id] };
 }
 
 function renderPaymentInbox(book, data) {
@@ -6133,8 +6243,9 @@ function renderPaymentInbox(book, data) {
           && other.draft.accountId === row.draft.accountId && other.draft.toAccountId === row.draft.toAccountId)));
     if (twin) row.warnings.unshift(`Looks like the same payment as ${twin.message.from}'s message of ${new Date(twin.message.at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${twin.status === 'booked' ? ' (already booked)' : ''}.`);
   }
-  const pending = rows.filter((row) => ['new', 'booking', 'reversed'].includes(row.status));
-  const groups = { pending, booked: rows.filter((row) => row.status === 'booked'), ignored: rows.filter((row) => row.status === 'ignored') };
+  const pending = rows.filter((row) => ['booking', 'reversed'].includes(row.status) || (row.status === 'new' && !row.chatter));
+  const groups = { pending, booked: rows.filter((row) => row.status === 'booked'), ignored: rows.filter((row) => row.status === 'ignored'),
+    chat: rows.filter((row) => row.status === 'new' && row.chatter) };
   if (!groups[paymentInboxFilter]) paymentInboxFilter = 'pending';
   const shown = groups[paymentInboxFilter];
   if (paymentInboxOpen && !shown.some((row) => row.message.id === paymentInboxOpen && row.status === 'new')) paymentInboxOpen = '';
@@ -6229,7 +6340,8 @@ function renderPaymentInbox(book, data) {
       ${canEdit ? `<td>${actions(row)}</td>` : ''}</tr>${open && canEdit ? reviewForm(row) : ''}`;
   }).join('');
   const pendingTotal = pending.filter((row) => row.status === 'new').reduce((sum, row) => sum + row.draft.amountCents, 0);
-  const filterBar = `<nav class="accounting-tabs" aria-label="Inbox filter">${[['pending', 'To book'], ['booked', 'Booked'], ['ignored', 'Ignored']].map(([id, label]) =>
+  const filterBar = `<nav class="accounting-tabs" aria-label="Inbox filter">${[['pending', 'To book'], ['booked', 'Booked'], ['ignored', 'Ignored'], ['chat', 'Other chat']]
+    .filter(([id]) => id !== 'chat' || groups.chat.length).map(([id, label]) =>
     `<button class="button ${paymentInboxFilter === id ? 'button-primary' : 'button-secondary'} button-small" type="button" data-action="payment-inbox-filter" data-filter="${id}" aria-pressed="${paymentInboxFilter === id}">${label} (${groups[id].length})</button>`).join('')}
     ${source ? `<button class="button button-secondary button-small" type="button" data-action="payment-inbox-refresh" ${paymentInboxRemote.loading ? 'disabled' : ''}>${paymentInboxRemote.loading ? 'Loading…' : 'Refresh'}</button>` : ''}</nav>`;
   const connection = source
@@ -6242,13 +6354,13 @@ function renderPaymentInbox(book, data) {
       <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Received</th><th>From</th><th>Message</th><th>Reads as</th><th class="record-money">Amount</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
       <tbody>${body || `<tr><td colspan="${columns}">${paymentInboxFilter === 'pending' ? 'Nothing to book. New WhatsApp payment posts will appear here.' : 'No messages.'}</td></tr>`}</tbody></table></div>
     </div></section>
-    <section class="section-card"><div class="section-card-heading"><div><h2>How to post a payment in WhatsApp</h2><p>Start with the type and the amount. Add the account, and the UTR / reference when there is one.</p></div></div>
+    <section class="section-card"><div class="section-card-heading"><div><h2>How to post a payment in WhatsApp</h2><p>Write it the way you normally would: the amount, what happened, who or which project, and the account. The inbox fills in the rest for the accountant to check.</p></div></div>
       <div class="section-card-body"><ul class="payment-inbox-formats">
-        <li><code>PAID 25000 Shankar Timbers Bank 1 UTR 412345678</code> — pays that vendor's open bill</li>
-        <li><code>EXP 3500 Office expense printer ink Cash</code> — expense; add a project name for site costs</li>
-        <li><code>RECD 50000 INV-045 UPI Bank 1 REF 98765</code> — customer payment against an invoice</li>
-        <li><code>MOVE 10000 Bank 1 TO Cash</code> — money moved between your accounts</li></ul>
-        <p class="field-help">Amounts like 25,000, 25k or 2.5L work. Add a date like 27/12 if the payment was not today. A screenshot can be sent with the text as its caption. Post each payment once; the ✅ reply shows it is in the books.</p>
+        <li><code>5000 received for Shankar project to HDFC</code> — customer payment against that project's invoice</li>
+        <li><code>Paid 25000 to Shankar Timbers from HDFC UTR 412345678</code> — pays that vendor's open bill</li>
+        <li><code>Spent 3500 printer ink office expense, cash</code> — expense; add a project name for site costs</li>
+        <li><code>Withdrew 10000 from HDFC</code> or <code>Moved 10000 HDFC to Cash</code> — money moved between your accounts</li></ul>
+        <p class="field-help">Words that work: received / got / collected, paid / gave / sent, spent / bought, moved / withdrew / deposited. The short form (PAID, EXP, RECD, MOVE first) still works. Amounts like 25,000, ₹25000, 25k or 2.5L work. Add “yesterday” or a date like 27/12 if the payment was not today. A screenshot can be sent with the text as its caption. Messages without an amount or payment word stay under Other chat. Post each payment once; the ✅ reply shows it is in the books.</p>
         ${canEdit ? `<form data-payment-inbox-paste class="payment-inbox-paste"><label class="field-group"><span class="field-label">Paste messages copied from WhatsApp</span>
           <textarea class="form-control" name="text" rows="3" maxlength="20000" placeholder="[27/12/26, 10:15 am] Ravi: PAID 25000 Shankar Timbers Bank 1 UTR 412345678" required></textarea></label>
           <div class="accounting-form-actions"><button class="button button-secondary" type="submit">Add to inbox</button></div></form>` : ''}</div></section>`;
@@ -6333,7 +6445,7 @@ function renderBookkeeping() {
     return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
   }
   if (paymentInboxSource()) void loadPaymentInbox();
-  const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !bookkeepingSourceEntry(book, message.sourceId)).length;
+  const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !paymentPostIsChatter(message.body) && !bookkeepingSourceEntry(book, message.sourceId)).length;
   const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners'],
     ['inbox', `WhatsApp payments${inboxCount ? ` <span class="tab-count">${inboxCount}</span>` : ''}`]];
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
@@ -13974,7 +14086,7 @@ function handleAction(button) {
   }
   if (action === 'payment-inbox-status') return setPaymentInboxStatus(String(button.dataset.messageId || ''), button.dataset.status);
   if (action === 'payment-inbox-filter') {
-    if (!['pending', 'booked', 'ignored'].includes(button.dataset.filter)) return;
+    if (!['pending', 'booked', 'ignored', 'chat'].includes(button.dataset.filter)) return;
     paymentInboxFilter = button.dataset.filter;
     paymentInboxOpen = '';
     return showView('bookkeeping', { syncDrive: false });
@@ -14618,6 +14730,7 @@ document.addEventListener('change', (event) => {
   }
   if (target instanceof HTMLSelectElement && target.dataset?.paymentInboxKind !== undefined) {
     paymentInboxKinds[String(target.dataset.messageId || '')] = target.value;
+    if (paymentInboxFilter === 'chat') paymentInboxFilter = 'pending';
     showView('bookkeeping', { syncDrive: false });
     return;
   }

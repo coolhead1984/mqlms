@@ -2074,6 +2074,29 @@ test('WhatsApp payment posts are read into drafts, booked once with their messag
   ])`, context));
   assert.deepEqual(pasted[0].map(({from, date, body}) => [from, date, body]), [['Ravi', '2025-01-20', 'PAID 100 Shankar Timbers Cash'], ['Owner', '2025-01-21', 'EXP 50 Cash']]);
   assert.deepEqual(pasted[1].map(({body}) => body), ['PAID 1 A', 'MOVE 2 Bank 1 TO Cash']);
+
+  const plain = JSON.parse(vm.runInContext(`(() => {
+    state.projects.push({...state.projects[0], id:'shankar', name:'Shankar Residence', sourceInvoiceId:'invoice'});
+    const book3 = normalizeBookkeeping({...book2, accounts:[...book2.accounts, {id:'hdfc', name:'HDFC Current', openingCents:0}]});
+    const readPlain = (body) => parsePaymentPost(body, {date:'2025-01-20', book:book3, data:data2});
+    return JSON.stringify([
+      readPlain('5000 received for shekar project to hdfc bank'),
+      readPlain('Paid 25,000 to Shankar Timbers from HDFC yesterday'),
+      readPlain('paid 3500 for printer ink cash'),
+      readPlain('withdrew 10000 from hdfc'),
+      readPlain('Bank 1 got ₹1,200 from Private Customer'),
+      readPlain('received by neft transfer 5000 Private Customer hdfc utr 12345678')
+    ].map((d) => ({kind:d.kind, amount:d.amountCents, date:d.date, account:d.accountId, to:d.toAccountId, bill:d.billId, invoice:d.invoiceId,
+      project:d.projectId, mode:d.mode, ref:d.reference, notes:d.notes, problems:d.problems})).concat([['ok sir will do', '5000 received', '[image]'].map(paymentPostIsChatter)]));
+  })()`, context));
+  assert.deepEqual(plain[0], {kind:'recd', amount:500000, date:'2025-01-20', account:'hdfc', to:'', bill:'', invoice:'invoice', project:'shankar',
+    mode:'Bank Transfer', ref:'', notes:['Read “shekar” as Shankar Residence. Check before approving.'], problems:[]});
+  assert.deepEqual([plain[1].kind, plain[1].amount, plain[1].date, plain[1].account, plain[1].bill, plain[1].problems], ['paid', 2500000, '2025-01-19', 'hdfc', 'bill2', []]);
+  assert.deepEqual([plain[2].kind, plain[2].account, plain[2].notes.length], ['exp', 'cash', 1]);
+  assert.deepEqual([plain[3].kind, plain[3].account, plain[3].to, plain[3].problems], ['move', 'hdfc', 'cash', []]);
+  assert.deepEqual([plain[4].kind, plain[4].amount, plain[4].account, plain[4].invoice, plain[4].problems], ['recd', 120000, 'bank1', 'invoice', []]);
+  assert.deepEqual([plain[5].kind, plain[5].amount, plain[5].ref, plain[5].mode, plain[5].account, plain[5].invoice], ['recd', 500000, '12345678', 'Bank Transfer', 'hdfc', 'invoice']);
+  assert.deepEqual(plain[6], [true, false, true]);
 });
 
 test('dashboard reports total, remaining work and unpaid accepted orders without double counting', () => {
