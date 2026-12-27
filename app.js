@@ -449,6 +449,9 @@ const ACTION_PERMISSIONS = {
   'choose-catalog-csv': 'catalog.edit',
   'download-catalog-sample': 'catalog.edit',
   'export-catalog-csv': 'view.catalog',
+  'export-vendors-csv': 'view.settings',
+  'download-vendors-template': 'settings.edit',
+  'choose-vendors-csv': 'settings.edit',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'use-lead-location': 'leads.edit',
@@ -527,6 +530,7 @@ const ACTION_PERMISSIONS = {
 };
 
 function permissionForInput(target) {
+  if (target.dataset.vendorImport !== undefined) return 'settings.edit';
   if (target.dataset.bulkSelect !== undefined || target.dataset.bulkSelectAll !== undefined) {
     return currentView === 'invoices' ? 'invoices.edit' : 'quotes.edit';
   }
@@ -4412,6 +4416,70 @@ async function saveLedgerVendor(form) {
   if (!saved) settingsEditRecord = editing;
 }
 
+function vendorsFromCsv(text, existingVendors = state.ledgerVendors) {
+  const rows = catalogCsvRows(text);
+  const fields = ['name', 'phone', 'email', 'address'];
+  const headers = rows[0].map((header) => {
+    const name = header.trim().toLocaleLowerCase().replace(/[_\s]+/g, ' ');
+    return name === 'vendor name' ? 'name' : name;
+  });
+  if (headers.length !== fields.length || fields.some((field) => headers.filter((header) => header === field).length !== 1)) {
+    throw new Error('Vendor CSV needs name, phone, email and address columns. Download the import template.');
+  }
+  if (rows.length < 2) throw new Error('Vendor CSV has a header but no vendors.');
+  if (rows.length > 2001) throw new Error('Import no more than 2,000 vendors at a time.');
+  const nameKey = (name) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+  const names = new Set(existingVendors.map((vendor) => nameKey(vendor.name)));
+  const updatedAt = new Date().toISOString();
+  return normalizeLedgerVendors(rows.slice(1).map((row, index) => {
+    const rowNumber = index + 2;
+    if (row.length !== headers.length) throw new Error(`Vendor CSV row ${rowNumber} must have four columns.`);
+    const vendor = Object.fromEntries(fields.map((field) => [field, row[headers.indexOf(field)].trim()]));
+    if (!vendor.name || vendor.name.length > 120 || vendor.phone.length > 40 || vendor.email.length > 180 || vendor.address.length > 260) {
+      throw new Error(`Vendor CSV row ${rowNumber} needs a name of 1-120 characters, phone up to 40, email up to 180 and address up to 260.`);
+    }
+    if (vendor.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(vendor.email)) {
+      throw new Error(`Vendor CSV row ${rowNumber} has an invalid email address.`);
+    }
+    const key = nameKey(vendor.name);
+    if (names.has(key)) throw new Error(`Vendor CSV row ${rowNumber} duplicates an existing or imported vendor: ${vendor.name}.`);
+    names.add(key);
+    return {id:makeId('vendor'), ...vendor, updatedAt};
+  }));
+}
+
+function downloadVendorsCsv(template = false) {
+  if (!hasPermission(template ? 'settings.edit' : 'view.settings')) {
+    return showToast('Your assigned role cannot download this vendor CSV.', true);
+  }
+  const rows = template ? [['Sample Hardware Supplies', '0987654321', 'vendor@example.test', 'Sample industrial area']]
+    : [...state.ledgerVendors].sort((a,b) => a.name.localeCompare(b.name)).map((vendor) => [vendor.name, vendor.phone, vendor.email, vendor.address]);
+  downloadCsv(['name', 'phone', 'email', 'address'], rows, template ? 'vendor-import-template.csv' : 'vendor-list.csv');
+}
+
+async function importVendorsCsv(file) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can import vendors.', true);
+  if (!file) return;
+  if (!/\.csv$/i.test(file.name)) return showToast('Choose a .csv file to import.', true);
+  if (file.size > 2 * 1024 * 1024) return showToast('CSV files must be smaller than 2 MB.', true);
+  const workspace = state;
+  const account = driveAccountEmail;
+  const vendors = JSON.parse(JSON.stringify(state.ledgerVendors));
+  try {
+    const text = await file.text();
+    if (state !== workspace || account !== driveAccountEmail || !hasPermission('settings.edit')
+      || !sameJsonData(vendors,state.ledgerVendors)) {
+      throw new Error('The workspace or vendor list changed while the CSV was loading. Review it and try again.');
+    }
+    const imported = vendorsFromCsv(text);
+    await commitLedgerChange((data) => {
+      data.ledgerVendors = normalizeLedgerVendors([...data.ledgerVendors, ...imported]);
+    }, `${imported.length} vendor${imported.length === 1 ? '' : 's'} imported and verified.`, 'settings.edit');
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'The vendor CSV could not be imported.', true);
+  }
+}
+
 function ledgerSelectedParty(data, selection) {
   if (!selection) return null;
   const separator = selection.indexOf(':');
@@ -4504,7 +4572,12 @@ function settingsRecordTable(kind, headers, records, cells, form, empty) {
 function renderVendorSettings() {
   const vendors = [...state.ledgerVendors].sort((a, b) => a.name.localeCompare(b.name));
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors · <strong class="record-total">${vendors.length}</strong></h2><p>Maintain vendors for project bills and payments. Financial ledger activation is not required. Changes do not rewrite recorded transactions.</p></div></div>
-    <div class="section-card-body"><h3>Add a vendor</h3>${ledgerVendorForm()}
+    <div class="section-card-body"><div class="print-actions">
+      ${hasPermission('view.settings') ? '<button class="button button-secondary" type="button" data-action="export-vendors-csv">Export vendor list</button>' : ''}
+      ${hasPermission('settings.edit') ? `<button class="button button-secondary" type="button" data-action="download-vendors-template">Download import template</button>
+        <button class="button button-secondary" type="button" data-action="choose-vendors-csv">Import vendors CSV</button>
+        <input id="vendorsCsvInput" type="file" accept=".csv,text/csv" data-vendor-import hidden>` : ''}
+    </div><p class="field-help">Import adds new vendors only. Duplicate names are rejected; existing contacts and transactions are not changed. Use the template, remove its sample row, and import up to 2,000 vendors (2 MB).</p><h3>Add a vendor</h3>${ledgerVendorForm()}
     ${settingsRecordTable('vendor', ['Vendor', 'Phone', 'Email', 'Address'], vendors,
       (vendor) => [`<strong>${escapeHtml(vendor.name)}</strong>`, escapeHtml(vendor.phone || '—'), escapeHtml(vendor.email || '—'), escapeHtml(vendor.address || '—')],
       (vendor) => `<p class="record-form-title">Edit <strong>${escapeHtml(vendor.name)}</strong></p>${ledgerVendorForm(vendor)}`, 'No vendors yet.')}</div></section>`;
@@ -12229,6 +12302,10 @@ function exportCatalogCsv() {
 
 function downloadCatalogCsv(rows, filename) {
   const headers = ['name', 'description', ...state.settings.packages.map((entry) => `rate_${entry.id}`)];
+  downloadCsv(headers, rows, filename);
+}
+
+function downloadCsv(headers, rows, filename) {
   const csv = [headers, ...rows].map((row) => row.map((value) =>
     `"${String(value).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([`\uFEFF${csv}\r\n`], { type: 'text/csv;charset=utf-8' }));
@@ -13769,6 +13846,9 @@ function handleAction(button) {
     if (settingsEditRecord) document.querySelector('tr.record-form-row input[name="name"]')?.focus();
     return;
   }
+  if (action === 'export-vendors-csv') return downloadVendorsCsv();
+  if (action === 'download-vendors-template') return downloadVendorsCsv(true);
+  if (action === 'choose-vendors-csv') return document.getElementById('vendorsCsvInput')?.click();
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });
@@ -14975,6 +15055,12 @@ document.addEventListener('change', (event) => {
     const file = target.files?.[0];
     target.value = '';
     if (file) void importCatalogCsv(file);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.vendorImport !== undefined) {
+    const file = target.files?.[0];
+    target.value = '';
+    if (file) void importVendorsCsv(file);
     return;
   }
 

@@ -1425,6 +1425,118 @@ test('vendor and journal history hydrate and merge without rewriting party snaps
   assert.throws(() => vm.runInContext("normalizeLedgerVendors([{...state.ledgerVendors[0], name:'Conflicting'}, state.ledgerVendors[0]])", context), /conflicting/);
 });
 
+test('vendor CSV validates the full file, rejects duplicate names and enforces the row limit', () => {
+  const context = appContext();
+  context.csv = '\uFEFFemail,vendor_name,address,phone\r\nvendor@example.test,"Hardware, ""One""","First floor\nUnit 2",0987654321\r\n';
+  const imported = JSON.parse(vm.runInContext('JSON.stringify(vendorsFromCsv(csv,[]))',context));
+  assert.deepEqual(Object.fromEntries(['name','phone','email','address'].map((field)=>[field,imported[0][field]])), {
+    name:'Hardware, "One"',phone:'0987654321',email:'vendor@example.test',address:'First floor\nUnit 2'
+  });
+  for (const [csv,error] of [
+    ['name,phone,email\nVendor,,',/columns/],
+    ['name,name,email,address\nVendor,,,',/columns/],
+    ['name,phone,email,address\nVendor,,,extra,field',/four columns/],
+    ['name,phone,email,address\nVendor,,not-email,',/invalid email/],
+    ['name,phone,email,address\n"Unclosed,,,',/unclosed/],
+    ['name,phone,email,address\nVendor,,,\n vendor ,,,',/duplicates/],
+    ['name,phone,email,address\n,1234567890,,',/name of/],
+    ['name,phone,email,address',/no vendors/]
+  ]) {
+    context.csv = csv;
+    assert.throws(()=>vm.runInContext('vendorsFromCsv(csv,[])',context),error);
+  }
+  context.csv = 'name,phone,email,address\n EXISTING   Vendor ,,,';
+  assert.throws(()=>vm.runInContext("vendorsFromCsv(csv,[{name:'Existing Vendor'}])",context),/duplicates/);
+  context.csv = 'name,phone,email,address\n' + Array.from({length:2000},(_,index)=>`Vendor ${index},,,`).join('\n');
+  assert.equal(vm.runInContext('vendorsFromCsv(csv,[]).length',context),2000);
+  context.csv += '\nOne too many,,,';
+  assert.throws(()=>vm.runInContext('vendorsFromCsv(csv,[])',context),/2,000/);
+});
+
+test('vendor export and template use importable CSV while permissions hide import from readers', async () => {
+  const context = appContext();
+  const downloads = [], blobs = [];
+  context.Blob = Blob;
+  context.URL = {createObjectURL:(blob)=>{blobs.push(blob);return 'blob:vendor-test';},revokeObjectURL(){}};
+  context.document.createElement = () => ({click(){downloads.push(this.download);}});
+  vm.runInContext(`
+    state = makeDefaultState();
+    state.ledgerVendors = normalizeLedgerVendors([{id:'v',name:'Hardware, "One"',phone:'0987654321',email:'',address:'First floor\\nUnit 2',updatedAt:'2026-01-01T00:00:00.000Z'}]);
+    downloadVendorsCsv(); downloadVendorsCsv(true);
+  `,context);
+  assert.deepEqual(downloads,['vendor-list.csv','vendor-import-template.csv']);
+  context.csv = await blobs[0].text();
+  const imported = JSON.parse(vm.runInContext('JSON.stringify(vendorsFromCsv(csv,[])[0])',context));
+  assert.equal(imported.name,'Hardware, "One"');
+  assert.equal(imported.phone,'0987654321');
+  assert.equal(imported.address,'First floor\nUnit 2');
+  context.csv = await blobs[1].text();
+  assert.equal(vm.runInContext('vendorsFromCsv(csv,[]).length',context),1);
+  vm.runInContext("hasPermission = (permission) => permission === 'view.settings'",context);
+  const markup = vm.runInContext('renderVendorSettings()',context);
+  assert.match(markup,/data-action="export-vendors-csv"/);
+  assert.doesNotMatch(markup,/data-action="choose-vendors-csv"|data-vendor-import|data-action="download-vendors-template"/);
+});
+
+test('vendor CSV import saves atomically with verification and preserves existing contacts and financial history', async () => {
+  for (const scenario of ['success','duplicate','unverified','stale']) {
+    const context = appContext();
+    context.scenario = scenario;
+    vm.runInContext(`
+      ${bookkeepingFixture}
+      state = hydrateState(state);
+      driveAccountEmail = 'admin@example.test'; driveHistoryReady = true;
+      let remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+      const history = (vendors=state.ledgerVendors) => JSON.stringify([vendors,
+        {...state.bookkeeping,entries:[...state.bookkeeping.entries].sort((a,b)=>a.id.localeCompare(b.id))},
+        state.ledgerJournals,state.invoices]);
+      const before = history();
+      let uploads = 0, lastMessage = '';
+      saveState = () => true; showView = () => {}; showToast = (message) => {lastMessage=message;}; setDriveStatus = () => {};
+      getDriveAccessToken = async () => 'synthetic';
+      findOrCreateDriveFolder = async () => ({id:'folder'}); findDriveFile = async () => ({id:'backup'});
+      loadDriveBackup = async () => hydrateState(JSON.parse(JSON.stringify(remoteData)));
+      uploadDriveFile = async (token,folder,name,contents) => {uploads++;if (scenario !== 'unverified') remoteData=JSON.parse(contents);};
+      const csv = 'name,phone,email,address\\n' + (scenario === 'duplicate' ? state.ledgerVendors[0].name : 'Imported hardware') + ',0987654321,vendor@example.test,Sample area';
+      if (scenario === 'stale') {remoteData.ledgerVendors[0].name='Concurrent vendor';remoteData.ledgerVendors[0].updatedAt='2099-01-01T00:00:00.000Z';}
+      const file = {name:'vendors.csv',size:csv.length,text:async()=>csv};
+    `,context);
+    await vm.runInContext('importVendorsCsv(file)',context);
+    if (scenario === 'success') {
+      assert.equal(vm.runInContext("state.ledgerVendors.some((vendor)=>vendor.name === 'Imported hardware')",context),true,vm.runInContext('lastMessage',context));
+      assert.deepEqual(JSON.parse(vm.runInContext("history(state.ledgerVendors.filter((vendor)=>vendor.name !== 'Imported hardware'))",context)),
+        JSON.parse(vm.runInContext('before',context)));
+      assert.match(vm.runInContext('lastMessage',context),/imported and verified/);
+    } else {
+      assert.deepEqual(JSON.parse(vm.runInContext('history()',context)),
+        JSON.parse(vm.runInContext('before',context)),scenario);
+      assert.match(vm.runInContext('lastMessage',context),scenario === 'duplicate' ? /duplicates/ : scenario === 'unverified' ? /not confirmed/ : /changed elsewhere/);
+    }
+    assert.equal(vm.runInContext('uploads',context),['success','unverified'].includes(scenario) ? 1 : 0,scenario);
+  }
+});
+
+test('vendor import rejects missing permission, oversized files and workspace changes during loading', async () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = makeDefaultState(); let lastMessage = '', reads = 0;
+    showToast = (message) => {lastMessage=message;};
+    const file = {name:'vendors.csv',size:100,text:async()=>{reads++;return 'name,phone,email,address\\nVendor,,,';}};
+    hasPermission = () => false;
+  `,context);
+  await vm.runInContext('importVendorsCsv(file)',context);
+  assert.equal(vm.runInContext('reads',context),0);
+  assert.match(vm.runInContext('lastMessage',context),/Only an Admin/);
+  vm.runInContext('hasPermission = () => true; file.size=2*1024*1024+1',context);
+  await vm.runInContext('importVendorsCsv(file)',context);
+  assert.equal(vm.runInContext('reads',context),0);
+  assert.match(vm.runInContext('lastMessage',context),/2 MB/);
+  vm.runInContext("file.size=100; file.text=async()=>{state=makeDefaultState();return 'name,phone,email,address\\nVendor,,,';}",context);
+  await vm.runInContext('importVendorsCsv(file)',context);
+  assert.match(vm.runInContext('lastMessage',context),/changed while.*loading/);
+  assert.equal(vm.runInContext('state.ledgerVendors.length',context),0);
+});
+
 test('line-level parties survive Drive merge without changing financial reports', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
