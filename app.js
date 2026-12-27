@@ -96,6 +96,9 @@ const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
 const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
 const BOOK_ASSET_TYPES = ['asset-buy', 'asset-sell'];
+const BOOK_OWNER_ACCOUNT_ID = 'owner-account';
+const BOOK_OWNER_MODE = 'Owner account';
+const BOOK_OWNER_PAYMENT_TYPES = ['vendor-payment', ...LEGACY_EXPENSE_TYPES, ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'allocation'];
 const BOOK_ASSET_MAX_LIFE_YEARS = 50;
 const BOOK_EXPENSE_TYPES = ['vendor-payment', ...LEGACY_EXPENSE_TYPES, 'expense'];
 const BOOK_MONEY_OUT_TYPES = [...BOOK_EXPENSE_TYPES, 'owner-out', 'transfer', 'liability-out'];
@@ -1047,7 +1050,9 @@ function normalizeBookkeeping(value) {
   if (new Set(accounts.map((account) => account.id)).size !== accounts.length
     || new Set(accounts.map((account) => account.name.trim().toLocaleLowerCase())).size !== accounts.length) invalid();
   const ids = new Set(accounts.map((account) => account.id));
+  if (ids.has(BOOK_OWNER_ACCOUNT_ID)) throw new Error('Owner account is reserved for personal payments, not a business bank account.');
   const accountDates = new Map(accounts.map((account) => [account.id, account.openingDate || value.openingDate]));
+  accountDates.set(BOOK_OWNER_ACCOUNT_ID, value.openingDate);
   const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES];
   const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
@@ -1059,7 +1064,9 @@ function normalizeBookkeeping(value) {
       || typeof entry.party !== 'string' || entry.party.length > 160
       || typeof entry.description !== 'string' || entry.description.length > 500
       || !Number.isSafeInteger(entry.amountCents) || entry.amountCents < 0 || entry.amountCents > ACCOUNTING_MAX_CENTS) invalid();
-    if ([...cashTypes, 'allocation'].includes(entry.type) && !ids.has(entry.accountId)) invalid();
+    const ownerPayment = entry.accountId === BOOK_OWNER_ACCOUNT_ID;
+    if (ownerPayment && !BOOK_OWNER_PAYMENT_TYPES.includes(entry.type)) invalid();
+    if ([...cashTypes, 'allocation'].includes(entry.type) && !ids.has(entry.accountId) && !ownerPayment) invalid();
     if (entry.type === 'transfer' && (!ids.has(entry.toAccountId) || entry.toAccountId === entry.accountId)) invalid();
     if (['bill', ...cashTypes].includes(entry.type) && entry.amountCents <= 0) invalid();
     if (entry.type === 'vendor-payment' && !entry.billId) invalid();
@@ -1077,8 +1084,8 @@ function normalizeBookkeeping(value) {
       links.lifeMonths = entry.lifeMonths;
     }
     if (entry.type === 'asset-buy' && (links.lifeMonths === undefined || entry.amountCents <= 0
-      || (entry.date < value.openingDate ? entry.accountId !== '' : !ids.has(entry.accountId)))) invalid();
-    if (entry.type === 'asset-sell' && (!entry.assetId || (entry.amountCents > 0 ? !ids.has(entry.accountId) : entry.accountId !== ''))) invalid();
+      || (entry.date < value.openingDate ? entry.accountId !== '' : !ids.has(entry.accountId) && !ownerPayment))) invalid();
+    if (entry.type === 'asset-sell' && (!entry.assetId || (entry.amountCents > 0 ? !ids.has(entry.accountId) && !ownerPayment : entry.accountId !== ''))) invalid();
     if ((entry.assetId !== undefined) !== (entry.type === 'asset-sell')) invalid();
     if (entry.type === 'office-expense' && entry.projectId) invalid();
     if ((entry.expenseCategoryId !== undefined || entry.expenseCategoryName !== undefined) && (!entry.expenseCategoryId || !entry.expenseCategoryName
@@ -1260,6 +1267,7 @@ function bookkeepingData(data, period, through) {
   const balances = new Map(book.accounts.map((account) => [account.id,
     through >= accountDates.get(account.id) ? account.openingCents : 0]));
   const change = (accountId, amount) => {
+    if (accountId === BOOK_OWNER_ACCOUNT_ID) return;
     const total = balances.get(accountId) + amount;
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping balances exceed the supported precision.');
     balances.set(accountId, total);
@@ -1292,7 +1300,9 @@ function bookkeepingData(data, period, through) {
       if (payment.date > through) continue;
       receivedThrough += cents;
       if (payment.date < book.openingDate) receivedBeforeOpening += cents;
-      let accountId = allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
+      let accountId = payment.mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID
+        : allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
+      if (payment.mode !== BOOK_OWNER_MODE && accountId === BOOK_OWNER_ACCOUNT_ID) accountId = '';
       const invalidAccountId = accountId && payment.date >= book.openingDate && payment.date < accountDates.get(accountId) ? accountId : '';
       if (invalidAccountId) accountId = '';
       receipts.push({ invoiceId: invoice.id, paymentId: payment.id, number: invoice.number,
@@ -1322,6 +1332,25 @@ function bookkeepingData(data, period, through) {
       advanceCents: Math.max(0, receivedThrough - earned), workDueCents: Math.max(0, earned - receivedThrough),
       pendingCents: Math.max(0, total - receivedThrough) });
   }
+  const ownerProjectReceipts = [];
+  if (data.settings.currency === book.currency) {
+    for (const project of data.projects || []) {
+      if (project.sourceInvoiceId) continue;
+      for (const payment of normalizeProjectPayments(project).filter((item) => item.mode === BOOK_OWNER_MODE)) {
+        if (!validAccountingDate(payment.date)) {
+          missingPaymentDates += 1;
+          continue;
+        }
+        if (payment.date > through) continue;
+        const amountCents = bookkeepingAmount(String(payment.amount));
+        ownerProjectReceipts.push({ projectId: project.id, paymentId: payment.id, number: project.name,
+          party: project.clientName, date: payment.date, amountCents, accountId: BOOK_OWNER_ACCOUNT_ID,
+          description: 'Independent project customer advance retained by owner' });
+        if (payment.date < book.openingDate) openingCustomerNetCents -= amountCents;
+      }
+    }
+  }
+  receipts.push(...ownerProjectReceipts);
   const bills = entries.filter((entry) => entry.type === 'bill' && entry.date <= through);
   const liabilities = new Map();
   for (const entry of entries) {
@@ -1373,7 +1402,19 @@ function bookkeepingData(data, period, through) {
       saleInPeriod: Boolean(sale && sale.date >= incomeStart && dateInReportPeriod(sale.date, period)) };
   });
   const periodSales = assetRows.filter((row) => row.saleInPeriod);
+  const ownerContributions = periodEntries.filter((entry) => entry.type === 'owner-in'
+    || (entry.accountId === BOOK_OWNER_ACCOUNT_ID && (BOOK_MONEY_OUT_TYPES.includes(entry.type) || entry.type === 'asset-buy')));
+  const ownerWithdrawals = [...periodEntries.filter((entry) => entry.type === 'owner-out'
+    || (entry.accountId === BOOK_OWNER_ACCOUNT_ID && (BOOK_MONEY_IN_TYPES.includes(entry.type) || entry.type === 'asset-sell'))),
+    ...periodReceipts.filter((entry) => entry.accountId === BOOK_OWNER_ACCOUNT_ID).map((entry) => ({
+      ...entry, type: 'owner-out', description: entry.description || `Customer payment retained by owner: ${entry.number}`
+    }))];
+  const ownerProjectAdvances = sum(ownerProjectReceipts);
+  const customerAdvances = sum(customerRows, 'advanceCents') + ownerProjectAdvances;
+  if (!Number.isSafeInteger(customerAdvances)) throw new Error('Customer advance totals exceed the supported precision.');
   return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, otherIncome, billRows, customerRows,
+    ownerContributions, ownerWithdrawals, ownerProjectReceipts, ownerProjectAdvances,
+    ownerContributionCents: sum(ownerContributions), ownerWithdrawalCents: sum(ownerWithdrawals),
     liabilities: [...liabilities.values()], unlinkedInvoices, billExpenses, directExpenses,
     billExpenseCents: sum(billExpenses), directExpenseCents: sum(directExpenses),
     assetRows, depreciationCents: sum(assetRows, 'periodDepreciationCents'), assetBookCents: sum(assetRows, 'bookValueCents'),
@@ -1384,7 +1425,7 @@ function bookkeepingData(data, period, through) {
     collectionsCents: sum(periodReceipts), spendingCents: sum(spending), otherIncomeCents: sum(otherIncome),
     customerIncomeCents: sum(customerRows, 'periodEarnedCents'), liabilitiesCents: sum([...liabilities.values()], 'balanceCents'),
     receivables: sum(customerRows, 'pendingCents'), workDue: sum(customerRows, 'workDueCents'),
-    customerAdvances: sum(customerRows, 'advanceCents'), unallocated, missingPaymentDates, missingInvoiceDates };
+    customerAdvances, unallocated, missingPaymentDates, missingInvoiceDates };
 }
 
 function normalizeAccountingEntries(value) {
@@ -4736,8 +4777,14 @@ function renderCashbook() {
     </section>`;
 }
 
-function bookkeepingAccountOptions(book, selected = '') {
-  return `<option value="">Choose account</option>${book.accounts.map((account) =>
+function bookkeepingPaymentAccount(book, id) {
+  return id === BOOK_OWNER_ACCOUNT_ID ? { id, name: BOOK_OWNER_MODE, openingDate: book.openingDate }
+    : book.accounts.find((account) => account.id === id);
+}
+
+function bookkeepingAccountOptions(book, selected = '', allowOwner = true) {
+  const accounts = allowOwner ? [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)] : book.accounts;
+  return `<option value="">Choose account</option>${accounts.map((account) =>
     `<option value="${escapeHtml(account.id)}" ${selected === account.id ? 'selected' : ''}>${escapeHtml(account.name)}</option>`
   ).join('')}`;
 }
@@ -4758,14 +4805,28 @@ function invoicePaymentAccountId(book, invoiceId, paymentId) {
 function invoicePaymentAccountField(invoice, selected = '') {
   const book = invoicePaymentBook(invoice);
   if (!book || !hasPermission('accounting.edit')) return '';
-  return `<label class="field-group"><span class="field-label">Received in account</span><select class="form-control" name="accountId" data-opening-date="${escapeHtml(book.openingDate)}">${bookkeepingAccountOptions(book, selected)}</select></label>`;
+  return `<label class="field-group" ${selected === BOOK_OWNER_ACCOUNT_ID ? 'hidden' : ''}><span class="field-label">Received in account</span><select class="form-control" name="accountId" ${selected === BOOK_OWNER_ACCOUNT_ID ? 'disabled' : ''} data-opening-date="${escapeHtml(book.openingDate)}">${bookkeepingAccountOptions(book, selected)}</select></label>`;
+}
+
+function updateOwnerPaymentSelection(form, changed) {
+  const mode = form.querySelector('[name="mode"]');
+  const account = form.querySelector('[name="accountId"]');
+  if (!mode || !account) return;
+  if (changed === account && account.value === BOOK_OWNER_ACCOUNT_ID) mode.value = BOOK_OWNER_MODE;
+  const owner = mode.value === BOOK_OWNER_MODE;
+  if (owner) account.value = BOOK_OWNER_ACCOUNT_ID;
+  else if (account.value === BOOK_OWNER_ACCOUNT_ID) account.value = '';
+  account.disabled = owner;
+  account.closest('.field-group').hidden = owner;
 }
 
 // Returns the bookkeeping to save with the payment, or null when the account is unchanged or not tracked.
 function bookWithInvoicePaymentAccount(invoice, payment, accountId, sourceId = '') {
   const book = invoicePaymentBook(invoice);
   if (!book || !hasPermission('accounting.edit') || !validAccountingDate(payment.date) || payment.date < book.openingDate) return null;
-  const account = book.accounts.find((item) => item.id === accountId);
+  if (payment.mode === BOOK_OWNER_MODE) accountId = BOOK_OWNER_ACCOUNT_ID;
+  else if (accountId === BOOK_OWNER_ACCOUNT_ID) throw new Error('Choose Owner account as the payment mode, or select a business account.');
+  const account = bookkeepingPaymentAccount(book, accountId);
   if (!account) throw new Error('Choose the account the payment was received in.');
   if (payment.date < (account.openingDate || book.openingDate)) throw new Error(`The payment date cannot be before the ${account.name} opening date.`);
   if (invoicePaymentAccountId(book, invoice.id, payment.id) === accountId) return null;
@@ -4872,7 +4933,7 @@ function saveBookkeepingAsset(form) {
     if (!validAccountingDate(date) || date > localDateString()) throw new Error('Choose a valid date that is not in the future.');
     if (party.length > 160 || description.length > 500) throw new Error('The name or description is too long.');
     const accountId = read('accountId');
-    const account = book.accounts.find((item) => item.id === accountId);
+    const account = bookkeepingPaymentAccount(book, accountId);
     if (accountId && !account) throw new Error('Choose a valid bank or cash account.');
     if (account && date < (account.openingDate || book.openingDate)) throw new Error('The date cannot be before the selected account opening date.');
     const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
@@ -4947,8 +5008,11 @@ function saveBookkeeping(next, message) {
 // Builds a validated money entry (transfer, vendor bill payment, ledger entry or owner money) from form-style values.
 function bookkeepingEntryFromValues(book, type, read) {
   const accountId = read('accountId');
-  const account = book.accounts.find((item) => item.id === accountId);
+  const account = bookkeepingPaymentAccount(book, accountId);
   if (!account) throw new Error('Choose a valid account.');
+  if (accountId === BOOK_OWNER_ACCOUNT_ID && ['transfer', 'owner-in', 'owner-out'].includes(type)) {
+    throw new Error('Choose a business bank or cash account for transfers and manual owner contributions or withdrawals.');
+  }
   let entry;
   const date = read('date');
   if (!validAccountingDate(date) || date < book.openingDate) throw new Error('Choose a valid date on or after the opening date.');
@@ -5022,7 +5086,7 @@ function submitBookkeeping(form) {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) throw new Error('Set up opening balances first.');
     const accountId = read('accountId');
-    const account = book.accounts.find((item) => item.id === accountId);
+    const account = type === 'allocation' ? book.accounts.find((item) => item.id === accountId) : bookkeepingPaymentAccount(book, accountId);
     if (!account) throw new Error('Choose a valid account.');
     let entry;
     let replacedAllocations = [];
@@ -5094,11 +5158,11 @@ function voidBookkeepingEntry(id) {
   }
 }
 
-function bookkeepingFormFields(book, { partyLabel = '', destination = false } = {}) {
+function bookkeepingFormFields(book, { partyLabel = '', destination = false, allowOwner = true } = {}) {
   return `<label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
     <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="1000000000" required></label>
-    <label class="field-group"><span class="field-label">${destination ? 'From account' : 'Account'}</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book)}</select></label>
-    ${destination ? `<label class="field-group"><span class="field-label">To account</span><select class="form-control" name="toAccountId" required>${bookkeepingAccountOptions(book)}</select></label>` : ''}
+    <label class="field-group"><span class="field-label">${destination ? 'From account' : 'Account'}</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book, '', allowOwner && !destination)}</select></label>
+    ${destination ? `<label class="field-group"><span class="field-label">To account</span><select class="form-control" name="toAccountId" required>${bookkeepingAccountOptions(book, '', false)}</select></label>` : ''}
     ${partyLabel ? `<label class="field-group"><span class="field-label">${partyLabel}</span><input class="form-control" name="party" maxlength="160" required></label>` : ''}
     <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label>`;
 }
@@ -5106,7 +5170,7 @@ function bookkeepingFormFields(book, { partyLabel = '', destination = false } = 
 function bookkeepingEntryForm(book, type, title, options = {}) {
   if (!hasPermission('accounting.edit')) return '';
   return `<section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2></div></div><div class="section-card-body">
-    <form data-bookkeeping-form="${type}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book, options)}</div>
+    <form data-bookkeeping-form="${type}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book, { ...options, allowOwner: !['owner-in', 'owner-out'].includes(type) })}</div>
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
@@ -5284,7 +5348,7 @@ const PAYMENT_POST_LABELS = { paid: 'Vendor bill payment', exp: 'Expense', recd:
 const PAYMENT_POST_MODES = [[/^(upi|gpay|googlepay|phonepe|paytm)$/, 'UPI'], [/^cash$/, 'Cash'], [/^card$/, 'Card'],
   [/^(cheque|chq|check)$/, 'Cheque'], [/^(neft|rtgs|imps|banktransfer)$/, 'Bank Transfer'], [/^online$/, 'Online']];
 const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|-|:|@)$/i;
-const PAYMENT_INVOICE_MODES = ['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque'];
+const PAYMENT_INVOICE_MODES = ['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', BOOK_OWNER_MODE];
 
 const paymentPostKey = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -5378,7 +5442,7 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     }
   }
   const words = text.split(/\s+/).filter(Boolean).map((value) => ({ text: value, key: paymentPostKey(value), used: false, filler: PAYMENT_POST_FILLER.test(value) }));
-  const accounts = book?.accounts || [];
+  const accounts = book && draft.kind !== 'move' ? [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)] : book?.accounts || [];
   const findAccount = (list) => paymentPostMatch(list, accounts) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
   if (draft.kind === 'move') {
     const split = words.findIndex((word) => word.key === 'to');
@@ -5389,6 +5453,7 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     if (!from || !to || from.id === to.id) draft.problems.push('Write both accounts, for example MOVE 10000 Bank 1 TO Cash.');
   } else {
     draft.accountId = findAccount(words)?.id || '';
+    if (draft.accountId === BOOK_OWNER_ACCOUNT_ID) draft.mode = BOOK_OWNER_MODE;
   }
   for (const word of words) {
     const mode = !word.used && PAYMENT_POST_MODES.find(([pattern]) => pattern.test(word.key));
@@ -5615,7 +5680,7 @@ async function reconcilePaymentInbox(source, target) {
 }
 
 function paymentPostSummary(kind, values, book) {
-  const account = (id) => book.accounts.find((item) => item.id === id)?.name || 'account';
+  const account = (id) => bookkeepingPaymentAccount(book, id)?.name || 'account';
   const amount = money(values.amountCents / 100, book.currency);
   const ref = values.reference ? ` · Ref ${values.reference}` : '';
   if (kind === 'paid') return `${amount} paid to ${values.party} from ${account(values.accountId)}${ref}`;
@@ -5645,7 +5710,7 @@ function paymentPostPlan(kind, read, message) {
     const payment = { id: makeId('payment'), amount: amountCents / 100, date, mode, note: description ? `${description} · via WhatsApp` : 'via WhatsApp' };
     const nextBook = bookWithInvoicePaymentAccount(invoice, payment, read('accountId'), message.sourceId);
     if (!nextBook) throw new Error(`Receipts dated before the bookkeeping opening date (${book.openingDate}) cannot be booked here.`);
-    const summary = paymentPostSummary(kind, { amountCents, accountId: read('accountId'), invoiceNumber: invoice.number, party: invoice.clientName, reference }, book);
+    const summary = paymentPostSummary(kind, { amountCents, accountId: mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId'), invoiceNumber: invoice.number, party: invoice.clientName, reference }, book);
     return { summary, entryRef: payment.id, commit: () => {
       const previousPayments = invoice.payments.slice();
       const previousUpdatedAt = invoice.updatedAt;
@@ -5841,7 +5906,7 @@ function renderPaymentInbox(book, data) {
   if (!groups[paymentInboxFilter]) paymentInboxFilter = 'pending';
   const shown = groups[paymentInboxFilter];
   if (paymentInboxOpen && !shown.some((row) => row.message.id === paymentInboxOpen && row.status === 'new')) paymentInboxOpen = '';
-  const accountName = (id) => book.accounts.find((account) => account.id === id)?.name || '';
+  const accountName = (id) => bookkeepingPaymentAccount(book, id)?.name || '';
   const when = (value) => new Date(value).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
   const readsAs = ({ draft }) => {
     if (!draft.kind) return '<span class="record-due">Not a payment format</span>';
@@ -5882,7 +5947,7 @@ function renderPaymentInbox(book, data) {
     const { draft, message } = row;
     const kind = draft.kind || 'paid';
     const field = (label, control) => `<label class="field-group"><span class="field-label">${label}</span>${control}</label>`;
-    const accountSelect = (name, selected) => `<select class="form-control" name="${name}" required>${bookkeepingAccountOptions(book, selected)}</select>`;
+    const accountSelect = (name, selected) => `<select class="form-control" name="${name}" required>${bookkeepingAccountOptions(book, selected, kind !== 'move')}</select>`;
     let specific = '';
     if (kind === 'paid') {
       const bills = data.billRows.filter((bill) => bill.dueCents > 0 && bill.vendorId && bill.projectId && (!draft.vendorId || bill.vendorId === draft.vendorId));
@@ -5967,7 +6032,7 @@ function renderBookkeepingAssets(book, data) {
   const total = (key) => assets.reduce((sum, asset) => sum + asset[key], 0);
   const accountSelect = (label, emptyLabel, emptyFirst) => {
     const empty = `<option value="">${escapeHtml(emptyLabel)}</option>`;
-    const options = book.accounts.map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)}</option>`).join('');
+    const options = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)].map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)}</option>`).join('');
     return `<label class="field-group"><span class="field-label">${label}</span><select class="form-control" name="accountId">${emptyFirst ? empty + options : options + empty}</select></label>`;
   };
   const buyForm = !canEdit ? '' : ledgers.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add asset purchase</h2><p>Use this for things the business keeps and uses for more than a year: computers, furniture, vehicles, machinery, deposits. The cost goes on the balance sheet, not the P&amp;L, and is spread over its useful life as depreciation.</p></div></div><div class="section-card-body">
@@ -6005,7 +6070,7 @@ function renderBookkeepingAssets(book, data) {
       <td data-mobile-label="Cost" class="record-money"><strong>${amount(asset.amountCents)}</strong></td>
       <td data-mobile-label="Depreciation to date" class="record-money">${amount(asset.accumulatedCents)}</td>
       <td data-mobile-label="Book value" class="record-money"><strong>${amount(asset.bookValueCents)}</strong></td>
-      <td data-mobile-label="Paid from">${escapeHtml(book.accounts.find((account) => account.id === asset.accountId)?.name || 'Owned before opening')}</td>
+      <td data-mobile-label="Paid from">${escapeHtml(bookkeepingPaymentAccount(book, asset.accountId)?.name || 'Owned before opening')}</td>
       <td data-mobile-label="Status"><span class="status-pill ${status[1]}">${escapeHtml(status[0])}</span>${result}</td>
       ${canEdit ? `<td><div class="table-actions">${asset.sale
         ? `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(asset.sale.id)}">Undo sale</button>`
@@ -6047,6 +6112,7 @@ function renderBookkeeping() {
     `${escapeHtml(receipt.number)} (${escapeHtml(receipt.date)}${receipt.invalidAccountId ? ', paid before its account opened' : ''})`).join(', ')}${data.unallocated.length > 10 ? ' …' : ''}` : '';
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) have no received-in account${unallocatedList}. Account balances are incomplete until you open the invoice, click Edit on the payment and choose the account.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
+  accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
   const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
   const canEdit = hasPermission('accounting.edit');
   const amount = (cents) => money(cents / 100, book.currency);
@@ -6104,7 +6170,10 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'assets') {
     content = renderBookkeepingAssets(book, data);
   } else if (bookkeepingTab === 'owners') {
-    content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
+    content = `<p class="field-help">Owner-account purchases and payments are automatic contributions; receipts retained personally are automatic withdrawals. Do not add them again here. Use the Owners report for the complete breakdown.</p>
+      <div class="stat-grid">${[['Owner contributions', data.ownerContributionCents], ['Owner withdrawals', data.ownerWithdrawalCents]].map(([label, cents]) =>
+        `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
+      ${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
       ${bookkeepingEntryForm(book, 'owner-out', 'Owner withdrawal', { partyLabel: 'Owner' })}
       ${recordSection('Owner transactions', data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}`;
   } else if (bookkeepingTab === 'inbox') {
@@ -6169,6 +6238,7 @@ function renderBookkeepingReport(tab, period) {
   }
   const { book } = data;
   const names = new Map(book.accounts.map((account) => [account.id, account.name]));
+  names.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
   const sum = (items) => {
     const total = items.reduce((result, item) => result + item.amountCents, 0);
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
@@ -6200,7 +6270,7 @@ function renderBookkeepingReport(tab, period) {
   try {
     if (tab === 'collection') {
       title = 'Collection';
-      content = `<p>Invoice payments received on or after the opening date. Independent project payments are not included.</p>${table(data.periodReceipts.map((item) =>
+      content = `<p>Invoice payments received on or after the opening date, plus independent project receipts retained in Owner account. Other independent project payments are not included. Owner-account receipts count as collected and as owner withdrawals, not business cash.</p>${table(data.periodReceipts.map((item) =>
         `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.party || '—' : '—')}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.number : 'Invoice payment')}</td><td>${escapeHtml(names.get(item.accountId) || 'Unallocated')}</td><td>${format(item.amountCents)}</td></tr>`).join(''))}
         <p><strong>Total collected: ${format(data.collectionsCents)}</strong></p>`;
     } else if (tab === 'deposits') {
@@ -6240,6 +6310,8 @@ function renderBookkeepingReport(tab, period) {
           ['Total liabilities', data.customerAdvances + payable + data.liabilitiesCents]].map(([label, cents]) =>
           `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${format(cents)}</div></div></article>`).join('')}</div>
         <h3>Customer advances</h3>${table(advanceRows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Received</th><th>Value of work done</th><th>Advance held</th>')}
+        ${data.ownerProjectReceipts.length ? `<h3>Independent project advances retained by owner</h3>${table(itemRows(data.ownerProjectReceipts))}
+          <p class="field-help">These receipts remain customer advances until the project is linked to an invoice. They also count as owner withdrawals; business bank balances are unchanged.</p>` : ''}
         <h3>Liability ledger accounts</h3>${table(data.liabilities.map((entry) => `<tr><td>${escapeHtml(entry.name)}</td><td>${format(entry.balanceCents)}</td></tr>`).join(''), '<th>Ledger account</th><th>Balance owed</th>')}
         <h3>Liability entries in period</h3>${table(itemRows(movements, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Movement</th>')}
         <p class="field-help">Vendor bills due are listed in the Vendors report.</p>`;
@@ -6305,9 +6377,9 @@ function renderBookkeepingReport(tab, period) {
         <p class="field-help">Direct expenses use each ledger account's current sub-head, including in past periods. Vendor bills, depreciation and asset losses remain separate. Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
     } else if (tab === 'owners') {
       title = 'Owners';
-      const contributions = data.periodEntries.filter((entry) => entry.type === 'owner-in');
-      const withdrawals = data.periodEntries.filter((entry) => entry.type === 'owner-out');
-      content = `<p>Contributions: <strong>${format(sum(contributions))}</strong> · Withdrawals: <strong>${format(sum(withdrawals))}</strong></p>${table(itemRows([...contributions, ...withdrawals]))}`;
+      content = `<p>Includes manual owner transactions and automatic equity movements from Owner account. Personal payments are contributions; money received and retained personally is a withdrawal. Do not record the automatic movements again.</p>
+        <h3>Contributions: ${format(data.ownerContributionCents)}</h3>${table(itemRows(data.ownerContributions))}
+        <h3>Withdrawals: ${format(data.ownerWithdrawalCents)}</h3>${table(itemRows(data.ownerWithdrawals))}`;
     } else if (tab === 'balance-sheet') {
       title = 'Balance sheet';
       // Equity always uses everything since the opening date, whatever report period is selected.
@@ -6322,8 +6394,8 @@ function renderBookkeepingReport(tab, period) {
       const liabilities = all.customerAdvances + allPayable + all.liabilitiesCents;
       const currentAssets = cash + all.workDue;
       const currentLiabilities = all.customerAdvances + allPayable;
-      const ownerIn = sum(all.periodEntries.filter((entry) => entry.type === 'owner-in'));
-      const ownerOut = sum(all.periodEntries.filter((entry) => entry.type === 'owner-out'));
+      const ownerIn = all.ownerContributionCents;
+      const ownerOut = all.ownerWithdrawalCents;
       const openingCapital = all.openingCashCents + all.openingCustomerNetCents - all.openingBillsCents + all.openingAssetsCents;
       const profit = all.customerIncomeCents + all.otherIncomeCents + all.assetGainCents
         - all.billExpenseCents - all.directExpenseCents - all.depreciationCents - all.assetLossCents;
@@ -6628,7 +6700,7 @@ function makeSampleBooks(data, today = localDateString()) {
   ledger('liability-in', 'loans', 8, { accountId: 'bank1', party: 'Sample Bank', description: 'Business loan received', amountCents: 100000000 });
   ledger('liability-in', 'sample-book-director-loan', 55, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan received', amountCents: 30000000 });
   ledger('liability-out', 'sample-book-director-loan', 115, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan repaid', amountCents: 10000000 });
-  ledger('expense', 'sample-book-marketing', 45, { accountId: 'bank2', party: 'Sample Media', description: 'Social media campaign', amountCents: 4000000 });
+  ledger('expense', 'sample-book-marketing', 45, { accountId: BOOK_OWNER_ACCOUNT_ID, party: 'Sample Media', description: 'Social media campaign paid personally by owner', amountCents: 4000000 });
   ledger('expense', 'sample-book-professional', 95, { accountId: 'bank2', party: 'Sample Auditor', description: 'Accounting fees', amountCents: 2500000 });
   ledger('expense', 'sample-book-repairs', 110, { accountId: 'cash', party: 'Sample Repairs', description: 'Office AC service', amountCents: 1200000 });
   ledger('expense', 'office-expense', 50, { accountId: 'cash', party: 'Sample Stationers', description: 'Stationery and printing', amountCents: 900000 });
@@ -7421,8 +7493,8 @@ function renderInvoicePayments(invoice) {
   const columns = 4 + (book ? 1 : 0) + (showActions ? 1 : 0);
   const accountCell = (payment) => {
     if (!book) return '';
-    const accountId = invoicePaymentAccountId(book, invoice.id, payment.id);
-    const name = book.accounts.find((account) => account.id === accountId)?.name;
+    const accountId = payment.mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : invoicePaymentAccountId(book, invoice.id, payment.id);
+    const name = bookkeepingPaymentAccount(book, accountId)?.name;
     const label = name || (!validAccountingDate(payment.date) || payment.date < book.openingDate ? 'Before bookkeeping' : '<span class="record-due">Not set</span>');
     return `<td>${name ? escapeHtml(name) : label}</td>`;
   };
@@ -7440,10 +7512,10 @@ function renderInvoicePayments(invoice) {
       <label class="field-group"><span class="field-label">Amount received (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required value="${escapeHtml(payment.amount)}"></label>
       <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" name="date" type="date" required value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}"></label>
       <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required>
-        ${['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', ...(payment.mode && !['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque'].includes(payment.mode) ? [payment.mode] : [])]
+        ${[...PAYMENT_INVOICE_MODES, ...(payment.mode && !PAYMENT_INVOICE_MODES.includes(payment.mode) ? [payment.mode] : [])]
           .map((mode) => `<option value="${escapeHtml(mode)}" ${payment.mode === mode ? 'selected' : ''}>${escapeHtml(mode)}</option>`).join('')}
       </select></label>
-      ${invoicePaymentAccountField(invoice, book ? invoicePaymentAccountId(book, invoice.id, payment.id) : '')}
+      ${invoicePaymentAccountField(invoice, payment.mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : book ? invoicePaymentAccountId(book, invoice.id, payment.id) : '')}
       <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt">${escapeHtml(payment.note || '')}</textarea></label>
       <div class="lead-form-actions"><button class="button button-secondary button-small" type="submit">Save receipt</button><button class="button button-small" type="button" data-action="cancel-invoice-payment-edit">Cancel</button></div>
     </form></td></tr>` : ''}`;
@@ -7462,10 +7534,11 @@ function renderInvoicePayments(invoice) {
         <div><span>Balance due</span><strong>${money(totals.due, invoice.snapshot.companyDetails.currency)}</strong></div>
       </div>
       ${totals.credit ? `<p class="field-help">Payments exceed the invoice total by ${money(totals.credit, invoice.snapshot.companyDetails.currency)}.</p>` : ''}
+      <p class="field-help">Owner account means the customer paid into the owner's personal account. It counts as an owner withdrawal, not business bank or cash. Personal payments to vendors are recorded in Bookkeeping using Owner account.</p>
       ${editingInvoiceId === invoice.id ? '<p class="field-help">Save or leave the invoice edit before recording a payment.</p>' : `<form id="invoicePaymentForm" class="project-payment-entry invoice-payment-entry" data-required-permission="invoices.edit">
         <label class="field-group"><span class="field-label">Received amount (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
         <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(localDateString())}"></label>
-        <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required><option value="">Select mode</option><option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></label>
+        <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required><option value="">Select mode</option>${PAYMENT_INVOICE_MODES.map((mode) => `<option>${escapeHtml(mode)}</option>`).join('')}</select></label>
         ${invoicePaymentAccountField(invoice)}
         <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt"></textarea></label>
         <button class="button button-secondary" type="submit">Add payment</button>
@@ -8877,6 +8950,7 @@ function renderProjects() {
                 <option value="Bank Transfer">Bank Transfer</option>
                 <option value="Card">Card</option>
                 <option value="Cheque">Cheque</option>
+                <option value="Owner account">Owner account</option>
               </select></label>
               <button class="button button-secondary" type="button" data-action="add-project-payment">Add payment</button>
             </div>
@@ -14260,6 +14334,11 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && ['mode', 'accountId'].includes(target.name)
+    && target.closest('#invoicePaymentForm, [data-invoice-payment-edit], [data-payment-inbox-form]')) {
+    updateOwnerPaymentSelection(target.closest('form'), target);
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.name === 'accountId' && target.closest('[data-bookkeeping-asset="buy"]')) {
     updateBookkeepingAssetPurchaseDate(target.closest('form'));
     return;

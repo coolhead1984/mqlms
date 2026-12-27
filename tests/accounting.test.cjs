@@ -385,6 +385,123 @@ test('asset purchases are depreciated straight-line, sold or written off, and ke
   assert.match(result.tab, /Written off 2025-07-02/);
 });
 
+test('Owner account payments create equity movements without changing business cash and remain reversible', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeSampleHistory(makeDefaultState());
+    const invoice=state.invoices[0];
+    invoice.id='owner-invoice'; invoice.snapshot.issueDate='2025-01-05';
+    invoice.payments=[{id:'owner-receipt',amount:20,date:'2025-01-10',mode:BOOK_OWNER_MODE}];
+    state.invoices=[invoice];
+    state.projects=[{id:'independent',name:'Independent site',clientName:'Customer',payments:[
+      {id:'project-owner',amount:7,date:'2025-01-10',mode:BOOK_OWNER_MODE}]}];
+    const make=(type,id,fields)=>({...bookkeepingEntry(type,{date:'2025-01-10',...fields}),id});
+    const owner=BOOK_OWNER_ACCOUNT_ID;
+    state.bookkeeping=normalizeBookkeeping({version:1,openingDate:'2025-01-01',currency:'INR',
+      accounts:[{id:'bank1',name:'Bank',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}],
+      entries:[
+        make('bill','bill',{amountCents:5000,party:'Vendor'}),
+        make('vendor-payment','paid',{billId:'bill',accountId:owner,amountCents:2000}),
+        make('expense','expense',{accountId:owner,amountCents:1000,ledgerAccountId:'office-expense',ledgerAccountName:'Office expense'}),
+        make('income','income',{accountId:owner,amountCents:500,ledgerAccountId:'other-income',ledgerAccountName:'Other income'}),
+        make('asset-buy','asset',{accountId:owner,amountCents:3000,ledgerAccountId:'asset',ledgerAccountName:'Furniture',lifeMonths:0}),
+        make('allocation','allocation',{accountId:owner,invoiceId:invoice.id,paymentId:'owner-receipt'})
+      ]});
+    const period={preset:'custom',start:'2025-01-01',end:'2025-01-31'};
+    const read=()=>bookkeepingData(state,period,period.end);
+    const data=read();
+    const sheet=renderBookkeepingReport('balance-sheet',period),owners=renderBookkeepingReport('owners',period);
+    const merged=mergeBookkeeping(state.bookkeeping,JSON.parse(JSON.stringify(state.bookkeeping)));
+    state.bookkeeping=bookWithInvoicePaymentAccount(invoice,{...invoice.payments[0],mode:'Cash'},'bank1');
+    invoice.payments[0].mode='Cash';
+    const corrected=read();
+    state.bookkeeping=normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,
+      make('void','void',{targetId:'expense'})]});
+    const reversed=read();
+    state.projects[0].payments=[];
+    const deleted=read();
+    return JSON.stringify({cash:[...data.balances],contributions:data.ownerContributionCents,withdrawals:data.ownerWithdrawalCents,
+      billsDue:data.billRows[0].dueCents,advances:data.customerAdvances,collections:data.collectionsCents,
+      unallocated:data.unallocated.length,sheet,owners,merge:merged.entries.length,
+      corrected:{cash:corrected.balances.get('bank1'),withdrawals:corrected.ownerWithdrawalCents},
+      reversed:reversed.ownerContributionCents,deleted:{withdrawals:deleted.ownerWithdrawalCents,advances:deleted.customerAdvances}});
+  })()`, context));
+  assert.deepEqual(result.cash, [['bank1', 10000], ['bank2', 0], ['cash', 0]]);
+  assert.equal(result.contributions, 6000);
+  assert.equal(result.withdrawals, 3200);
+  assert.equal(result.billsDue, 3000);
+  assert.equal(result.advances, 2700);
+  assert.equal(result.collections, 2700);
+  assert.equal(result.unallocated, 0);
+  assert.equal(result.merge, 6);
+  assert.match(result.sheet, /Balanced ✔/);
+  assert.match(result.sheet, /Owner contributions<\/td><td>₹60\.00/);
+  assert.match(result.sheet, /Owner withdrawals<\/td><td>-₹32\.00/);
+  assert.match(result.owners, /Contributions: ₹60\.00/);
+  assert.match(result.owners, /Withdrawals: ₹32\.00/);
+  assert.deepEqual(result.corrected, {cash:12000,withdrawals:1200});
+  assert.equal(result.reversed, 5000);
+  assert.deepEqual(result.deleted, {withdrawals:500,advances:2000});
+});
+
+test('Owner account is selectable for receipts and purchases but not a transfer or manual owner entry', () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key]; } };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseCategories.push({id:'desk',name:'Furniture',type:'asset',lifeYears:0,active:true,updatedAt:''});
+    driveHistoryReady=true; saveState=()=>true; showView=()=>{}; let message=''; showToast=(text)=>{message=text;};
+    saveBookkeepingAsset({dataset:{bookkeepingAsset:'buy'},reportValidity:()=>true,
+      values:{date:'2025-01-20',amount:'50',accountId:BOOK_OWNER_ACCOUNT_ID,ledgerAccountId:'desk',description:'Desk'}});
+    const asset=state.bookkeeping.entries.at(-1);
+    const receipt={id:'new-owner',amount:12,date:'2025-01-20',mode:BOOK_OWNER_MODE};
+    const allocated=bookWithInvoicePaymentAccount(invoice,receipt,'');
+    let transfer='',manual='',invalid='';
+    const read=(key)=>({date:'2025-01-20',amount:'10',accountId:BOOK_OWNER_ACCOUNT_ID,toAccountId:'cash',party:'Owner'})[key]||'';
+    try { bookkeepingEntryFromValues(book,'transfer',read); } catch(error) {transfer=error.message;}
+    try { bookkeepingEntryFromValues(book,'owner-in',read); } catch(error) {manual=error.message;}
+    try { normalizeBookkeeping({...book,entries:[...book.entries,makeEntry('owner-in','invalid-owner',
+      {accountId:BOOK_OWNER_ACCOUNT_ID,amountCents:100})]}); } catch(error) {invalid=error.message;}
+    return JSON.stringify({asset,allocated:allocated.entries.at(-1),transfer,manual,invalid,
+      html:renderInvoicePayments(invoice),assets:renderBookkeepingAssets(state.bookkeeping,bookkeepingData(state,period,period.end)),
+      transferForm:bookkeepingEntryForm(book,'transfer','Transfer',{destination:true})});
+  })()`, context));
+  assert.equal(result.asset.accountId, 'owner-account');
+  assert.equal(result.allocated.accountId, 'owner-account');
+  assert.match(result.transfer, /business bank or cash/);
+  assert.match(result.manual, /business bank or cash/);
+  assert.match(result.invalid, /Bookkeeping data is invalid/);
+  assert.match(result.html, /<option>Owner account<\/option>/);
+  assert.match(result.assets, /value="owner-account">Owner account<\/option>/);
+  assert.doesNotMatch(result.transferForm, /value="owner-account"/);
+});
+
+test('WhatsApp Owner account receipts and expenses retain their source and correct accounting treatment', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    saveState=()=>true; driveHistoryReady=true;
+    const data=bookkeepingData(state,period,period.end);
+    const expense=parsePaymentPost('EXP 15 Office expense printer ink Owner account',{date:'2025-01-20',book:state.bookkeeping,data});
+    const receipt=parsePaymentPost('RECD 25 INV-PRIVATE Owner account',{date:'2025-01-20',book:state.bookkeeping,data});
+    const values={invoiceId:invoice.id,date:'2025-01-20',amount:'25',mode:BOOK_OWNER_MODE,accountId:'',description:'Owner receipt'};
+    const plan=paymentPostPlan('recd',(key)=>values[key]||'',{sourceId:'whatsapp-owner'});
+    const committed=plan.commit();
+    const after=bookkeepingData(state,period,period.end);
+    return JSON.stringify({expense,receipt,summary:plan.summary,committed,entry:state.bookkeeping.entries.at(-1),
+      bank:after.balances.get('bank1'),withdrawals:after.ownerWithdrawalCents});
+  })()`, context));
+  assert.equal(result.expense.accountId, 'owner-account');
+  assert.equal(result.receipt.accountId, 'owner-account');
+  assert.equal(result.receipt.mode, 'Owner account');
+  assert.equal(result.committed, true);
+  assert.equal(result.entry.sourceId, 'whatsapp-owner');
+  assert.equal(result.entry.accountId, 'owner-account');
+  assert.match(result.summary, /Owner account/);
+  assert.equal(result.bank, 8800);
+  assert.equal(result.withdrawals, 2500);
+});
+
 test('balance sheet automatically groups current and non-current positions without guessing loan maturities', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
