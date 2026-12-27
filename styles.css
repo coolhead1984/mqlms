@@ -9435,3 +9435,20 @@ td > span.field-help,
   border-radius: 2px;
   background: var(--dashboard-color, #e69824);
 }
+.vendor-bill-table .vendor-bill-money { text-align: right; white-space: nowrap; }
+.vendor-bill-table th:nth-child(n+4):nth-child(-n+6) { text-align: right; }
+.vendor-bill-table .vendor-bill-money strong { font-size: 13px; }
+.vendor-bill-table .vendor-bill-due strong { color: var(--red); }
+.vendor-bill-table .table-actions { gap: 6px; flex-wrap: nowrap; }
+.vendor-bill-table .table-actions .button { white-space: nowrap; }
+.vendor-bill-table tr.vendor-bill-open > td { background: #fdf8ec; }
+.vendor-bill-table tr.vendor-bill-pay-row > td { padding: 14px 16px 18px; background: #fdf8ec; border-bottom: 2px solid var(--gold, #e8a33d); }
+.vendor-bill-pay-title { margin: 0 0 10px; font-size: 13px; }
+.status-pill.status-partial { background: #fdf3e1; color: #8a5a12; }
+.status-pill.status-partial::before { background: #e0a030; }
+.status-pill.status-unpaid { background: #fbecea; color: #9b3a2e; }
+.status-pill.status-unpaid::before { background: #c9574a; }
+@media (max-width: 820px) {
+  .application .vendor-bill-table .vendor-bill-money { text-align: left; }
+  .application .vendor-bill-table .table-actions { flex-wrap: wrap; justify-content: flex-start; }
+}

@@ -499,6 +499,7 @@ const ACTION_PERMISSIONS = {
   'business-report-tab': 'view.dashboard',
   'bookkeeping-tab': 'view.accounting',
   'bookkeeping-void': 'accounting.edit',
+  'bookkeeping-pay-bill': 'accounting.edit',
   'ledger-open': 'view.accounting',
   'cashbook-open': 'view.accounting',
   'ledger-activate': 'settings.edit',
@@ -2261,6 +2262,7 @@ let editingAccountingEntryId = '';
 let accountingTab = 'ledger';
 let businessReportTab = 'invoices';
 let bookkeepingTab = 'accounts';
+let bookkeepingPayBillId = '';
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -4558,7 +4560,11 @@ function submitBookkeeping(form) {
         throw new Error('This bookkeeping entry is not supported.');
       }
     }
-    return saveBookkeeping({ ...book, entries: [...book.entries, ...replacedAllocations, entry] }, 'Entry recorded.');
+    const pendingPayBill = bookkeepingPayBillId;
+    if (type === 'vendor-payment') bookkeepingPayBillId = '';
+    const saved = saveBookkeeping({ ...book, entries: [...book.entries, ...replacedAllocations, entry] }, type === 'vendor-payment' ? 'Vendor payment recorded.' : 'Entry recorded.');
+    if (!saved) bookkeepingPayBillId = pendingPayBill;
+    return saved;
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The bookkeeping entry could not be saved.', true);
   }
@@ -4740,6 +4746,45 @@ function renderBookkeepingOpeningBalances() {
         <button class="button button-primary" type="submit">Start bookkeeping</button></fieldset></form></div></section>`;
 }
 
+function renderVendorBillsTable(book, data) {
+  const canEdit = hasPermission('accounting.edit');
+  const amount = (cents) => money(cents / 100, book.currency);
+  const bills = [...data.billRows].sort((a, b) => Number(b.dueCents > 0) - Number(a.dueCents > 0) || b.date.localeCompare(a.date));
+  const total = (key) => bills.reduce((sum, bill) => sum + bill[key], 0);
+  if (bookkeepingPayBillId && !bills.some((bill) => bill.id === bookkeepingPayBillId && bill.dueCents > 0)) bookkeepingPayBillId = '';
+  const columns = canEdit ? 8 : 7;
+  const payForm = (bill) => `<tr class="vendor-bill-pay-row"><td colspan="${columns}"><form data-bookkeeping-form="vendor-payment" data-pay-bill-form>
+      <input type="hidden" name="billId" value="${escapeHtml(bill.id)}">
+      <p class="vendor-bill-pay-title">Pay <strong>${escapeHtml(bill.party)}</strong> · Due <strong>${amount(bill.dueCents)}</strong></p>
+      <div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" type="date" name="date" value="${localDateString()}" min="${escapeHtml(bill.date)}" required></label>
+        <label class="field-group"><span class="field-label">Amount paid (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="${(bill.dueCents / 100).toFixed(2)}" value="${(bill.dueCents / 100).toFixed(2)}" required></label>
+        <label class="field-group"><span class="field-label">Paid from account</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book)}</select></label>
+        <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label>
+        ${bill.vendorId && bill.projectId ? '' : bookkeepingVendorProjectFields(bill)}
+      </div>
+      <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save payment</button><button class="button button-secondary" type="button" data-action="bookkeeping-pay-bill" data-entry-id="${escapeHtml(bill.id)}">Cancel</button></div>
+    </form></td></tr>`;
+  const rows = bills.map((bill) => {
+    const status = bill.dueCents === 0 ? ['Paid', 'status-paid'] : bill.paidCents ? ['Part paid', 'status-partial'] : ['Unpaid', 'status-unpaid'];
+    const open = bookkeepingPayBillId === bill.id;
+    return `<tr${open ? ' class="vendor-bill-open"' : ''}><td data-mobile-label="Bill date">${escapeHtml(bill.date)}</td>
+      <td data-mobile-label="Vendor"><strong>${escapeHtml(bill.party)}</strong>${bill.description ? `<div class="field-help">${escapeHtml(bill.description)}</div>` : ''}</td>
+      <td data-mobile-label="Project">${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')}</td>
+      <td data-mobile-label="Bill amount" class="vendor-bill-money"><strong>${amount(bill.amountCents)}</strong></td>
+      <td data-mobile-label="Paid" class="vendor-bill-money">${amount(bill.paidCents)}</td>
+      <td data-mobile-label="Due" class="vendor-bill-money${bill.dueCents ? ' vendor-bill-due' : ''}"><strong>${amount(bill.dueCents)}</strong></td>
+      <td data-mobile-label="Status"><span class="status-pill ${status[1]}">${status[0]}</span></td>
+      ${canEdit ? `<td><div class="table-actions">${bill.dueCents ? `<button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="bookkeeping-pay-bill" data-entry-id="${escapeHtml(bill.id)}" aria-expanded="${open}">${open ? 'Close' : 'Record payment'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button></div></td>` : ''}</tr>
+      ${open && canEdit ? payForm(bill) : ''}`;
+  }).join('');
+  return `<div class="stat-grid">${[['Total billed', total('amountCents')], ['Paid to vendors', total('paidCents')], ['Still due to vendors', total('dueCents')]].map(([label, cents]) =>
+    `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills</h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
+    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table vendor-bill-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Project</th><th>Bill amount</th><th>Paid</th><th>Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows || `<tr><td colspan="${columns}">No vendor bills yet. Add the first bill above.</td></tr>`}</tbody></table></div></div></section>`;
+}
+
 function renderBookkeeping() {
   const book = normalizeBookkeeping(state.bookkeeping);
   const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record income, expenses, liabilities, bank movements and owner transactions.</p></div></div>`;
@@ -4780,15 +4825,13 @@ function renderBookkeeping() {
     content = `${bookkeepingLedgerEntryForm(book)}
       <section class="section-card"><div class="section-card-heading"><h2>Income, expenses and liabilities</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ledgerTypes.includes(entry.type)).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)))}</div></section>`;
   } else if (bookkeepingTab === 'vendors') {
-    content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><h2>Add vendor bill</h2></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
+    content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
       ${bookkeepingVendorProjectFields()}
       <div class="field-group"><span class="field-label">Old dues</span><label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label></div>
       <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
       <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label></div><p class="field-help">For bills dated before the opening date, enter only the amount still owed at opening.</p><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save bill</button></div></form></div></section>` : ''}
-      ${data.billRows.map((bill) => `<section class="section-card"><div class="section-card-heading"><div><h2>${escapeHtml(bill.party)}</h2><p>${escapeHtml(bill.date)} · ${escapeHtml(bill.description || 'Vendor bill')} · Project: ${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')} · Paid ${money(bill.paidCents / 100, book.currency)} · Due ${money(bill.dueCents / 100, book.currency)}</p></div></div><div class="section-card-body">
-        ${bill.dueCents && hasPermission('accounting.edit') ? `<form data-bookkeeping-form="vendor-payment"><input type="hidden" name="billId" value="${escapeHtml(bill.id)}"><div class="form-grid form-grid-three">${bookkeepingFormFields(book)}${bookkeepingVendorProjectFields(bill)}</div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Record payment</button></div></form>` : ''}
-        ${hasPermission('accounting.edit') ? `<button class="button button-secondary" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button>` : ''}</div></section>`).join('') || '<p class="field-help">No vendor bills yet.</p>'}`;
+      ${renderVendorBillsTable(book, data)}`;
   } else if (bookkeepingTab === 'owners') {
     content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
       ${bookkeepingEntryForm(book, 'owner-out', 'Owner withdrawal', { partyLabel: 'Owner' })}
@@ -12198,6 +12241,12 @@ function handleAction(button) {
     return showView('bookkeeping', { syncDrive: false });
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'bookkeeping-pay-bill') {
+    bookkeepingPayBillId = bookkeepingPayBillId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
+    showView('bookkeeping', { syncDrive: false });
+    if (bookkeepingPayBillId) document.querySelector('[data-pay-bill-form] input[name="amount"]')?.focus();
+    return;
+  }
   if (action === 'business-report-tab') {
     if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
       return showToast('This report is unavailable.', true);

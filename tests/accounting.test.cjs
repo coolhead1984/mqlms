@@ -269,6 +269,24 @@ test('bookkeeping calculates period activity, allocations, partial bills and his
   assert.match(result.reports['balance-sheet'], /Opening capital \(as of 2025-01-01\)<\/td><td>₹90\.00/);
 });
 
+test('vendor bills list each bill as a row with amounts and an on-demand payment form', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    bookkeepingTab = 'vendors';
+    const closed = renderBookkeeping();
+    bookkeepingPayBillId = 'bill';
+    const open = renderBookkeeping();
+    return JSON.stringify({closed, open});
+  })()`, context));
+  assert.match(result.closed, /data-mobile-label="Bill amount"[^>]*><strong>₹50\.00<\/strong>[\s\S]*data-mobile-label="Paid"[^>]*>₹20\.00[\s\S]*data-mobile-label="Due"[^>]*><strong>₹30\.00/);
+  assert.match(result.closed, /status-partial">Part paid/);
+  assert.match(result.closed, /data-action="bookkeeping-pay-bill" data-entry-id="bill"[^>]*>Record payment</);
+  assert.match(result.closed, />Reverse bill</);
+  assert.doesNotMatch(result.closed, /data-bookkeeping-form="vendor-payment"/);
+  assert.match(result.open, /data-bookkeeping-form="vendor-payment"[\s\S]*name="billId" value="bill"[\s\S]*name="amount"[^>]*value="30\.00"[\s\S]*name="vendorId"/);
+});
+
 test('added banks start on their own dates and reject transactions before opening', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
