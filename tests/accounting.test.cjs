@@ -283,14 +283,12 @@ test('vendor bills list each bill as a row with amounts and an on-demand payment
     bookkeepingPayBillId = '';
     bookkeepingTab = 'entries';
     const entries = renderBookkeeping();
-    bookkeepingTab = 'collections';
-    const collections = renderBookkeeping();
-    return JSON.stringify({closed, open, entries, collections});
+    return JSON.stringify({closed, open, entries});
   })()`, context));
   assert.match(result.entries, /<table class="project-invoice-table mobile-record-table record-table">[\s\S]*<th class="record-money">Money in<\/th><th class="record-money">Money out<\/th>/);
   assert.match(result.entries, /<tfoot><tr class="record-total-row">[\s\S]*data-mobile-label="Money out"[^>]*><strong>/);
   assert.match(result.entries, /<h2>Income, expenses and liabilities · In <strong class="record-in">/);
-  assert.match(result.collections, /<h2>Invoice payments received · Total <strong class="record-in">[\s\S]*<tfoot><tr class="record-total-row">/);
+  assert.doesNotMatch(result.entries, /data-book-tab="collections"/);
   assert.match(result.closed, /data-mobile-label="Bill amount"[^>]*><strong>₹50\.00<\/strong>[\s\S]*data-mobile-label="Paid"[^>]*>₹20\.00[\s\S]*data-mobile-label="Due"[^>]*><strong>₹30\.00/);
   assert.match(result.closed, /status-partial">Part paid/);
   assert.match(result.closed, /data-action="bookkeeping-pay-bill" data-entry-id="bill"[^>]*>Record payment</);
@@ -369,7 +367,7 @@ test('added banks start on their own dates and reject transactions before openin
     try { normalizeBookkeeping({...state.bookkeeping,entries:[...book.entries,{...transfer,date:'2025-01-14'}]}); } catch (error) { invalidTransfer = /invalid/i.test(error.message); }
     state.bookkeeping.entries = state.bookkeeping.entries.map((entry) => entry.id === 'allocation' ? {...entry,accountId:'new-bank'} : entry);
     const invalidReceipt = bookkeepingData(state,period,'2025-01-20').receipts.find((entry) => entry.paymentId === 'paid');
-    bookkeepingTab = 'collections';
+    bookkeepingTab = 'accounts';
     const html = renderBookkeeping();
     return JSON.stringify({before,after,invalidTransfer,invalidReceipt,html});
   })()`, context));
@@ -378,7 +376,7 @@ test('added banks start on their own dates and reject transactions before openin
   assert.equal(result.invalidTransfer, true);
   assert.equal(result.invalidReceipt.accountId, '');
   assert.equal(result.invalidReceipt.invalidAccountId, 'new-bank');
-  assert.match(result.html, /Payment predates its assigned account; reassign it/);
+  assert.match(result.html, /INV-PRIVATE \(2025-01-10, paid before its account opened\)/);
 });
 
 test('bookkeeping rejects new entries and allocations dated before an account opens', () => {
@@ -453,7 +451,7 @@ test('bookkeeping hides invoice details from accountants and financial reports f
     ${bookkeepingFixture}
     driveAccountEmail = 'books@example.test';
     state.settings.roleAssignments = [{email:driveAccountEmail,role:'accountant'}];
-    bookkeepingTab = 'collections';
+    bookkeepingTab = 'accounts';
     const collection = renderBookkeeping();
     businessReportPeriod = period;
     businessReportTab = 'collection';
@@ -462,7 +460,7 @@ test('bookkeeping hides invoice details from accountants and financial reports f
     const viewer = renderReports();
     return JSON.stringify({collection,report,viewer});
   })()`, context));
-  assert.match(result.collection, /Invoice payment/);
+  assert.match(result.collection, /2 invoice payment\(s\) have no received-in account\. Account balances/);
   assert.doesNotMatch(result.collection + result.report, /INV-PRIVATE|Private Customer/);
   assert.doesNotMatch(result.viewer, /data-report-tab="collection"|data-report-tab="balance-sheet"/);
 });
@@ -658,6 +656,52 @@ test('adding a payment updates cashbook and ledger after reload, and failed save
   assert.equal(result.unchangedTimestamp, true);
   assert.match(result.paymentHtml, /Receipt note/);
   assert.match(result.paymentHtml, /data-action="edit-invoice-payment"/);
+});
+
+test('invoice payments record their received-in account in bookkeeping when added or edited', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.bookkeeping = normalizeBookkeeping(book);
+    state.currentInvoiceId = 'invoice';
+    driveHistoryReady = true; driveSyncInProgress = false; replacingHistory = false; editingInvoiceId = ''; editingInvoicePaymentId = '';
+    let values = {};
+    class TestForm { reportValidity() { return true; } }
+    globalThis.HTMLFormElement = TestForm;
+    globalThis.FormData = class { get(key) { return values[key] ?? null; } };
+    document.getElementById = () => new TestForm();
+    validateDateFields = () => true;
+    showView = () => {};
+    let message = ''; showToast = (text) => { message = text; };
+    let saves = 0; saveState = () => { saves += 1; return true; };
+    const formHtml = renderInvoicePayments(invoice);
+    values = {amount:'3',date:'12/01/2025',mode:'UPI'};
+    addInvoicePayment();
+    const missingAccount = message;
+    const countAfterMissing = invoice.payments.length;
+    values = {amount:'3',date:'12/01/2025',mode:'Cash',accountId:'cash'};
+    addInvoicePayment();
+    const added = invoice.payments.at(-1);
+    const cashAfterAdd = bookkeepingData(state, period, '2025-01-31').balances.get('cash');
+    editingInvoicePaymentId = added.id;
+    values = {amount:'3',date:'2025-01-12',mode:'Cash',accountId:'bank2'};
+    updateInvoicePayment({dataset:{invoiceId:'invoice',paymentId:added.id},reportValidity:() => true});
+    const data = bookkeepingData(state, period, '2025-01-31');
+    return JSON.stringify({formHtml, missingAccount, countAfterMissing, cashAfterAdd, saves,
+      cash:data.balances.get('cash'), bank2:data.balances.get('bank2'),
+      receipt:data.receipts.find((item) => item.paymentId === added.id), tableHtml:renderInvoicePayments(invoice)});
+  })()`, context));
+  assert.match(result.formHtml, /<span class="field-label">Received in account<\/span><select class="form-control" name="accountId"/);
+  assert.match(result.missingAccount, /Choose the account the payment was received in/);
+  assert.equal(result.countAfterMissing, 4);
+  assert.equal(result.cashAfterAdd, 500 + 300);
+  assert.equal(result.saves, 2);
+  assert.equal(result.cash, 500);
+  assert.equal(result.bank2, 300);
+  assert.equal(result.receipt.accountId, 'bank2');
+  assert.match(result.tableHtml, /<th>Account<\/th>[\s\S]*<td>Bank 2<\/td>/);
+  assert.match(result.tableHtml, /<span class="record-due">Not set<\/span>/);
+  assert.match(result.tableHtml, /Before bookkeeping/);
 });
 
 test('editing an invoice receipt saves amount, date, mode and note for the statement', () => {

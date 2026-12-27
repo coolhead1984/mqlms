@@ -4468,6 +4468,40 @@ function bookkeepingAccountOptions(book, selected = '') {
   ).join('')}`;
 }
 
+// The receiving account of an invoice payment is kept as a bookkeeping allocation entry.
+function invoicePaymentBook(invoice) {
+  const book = normalizeBookkeeping(state.bookkeeping);
+  return book && invoice.snapshot.companyDetails.currency === book.currency ? book : null;
+}
+
+function invoicePaymentAccountId(book, invoiceId, paymentId) {
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const allocation = book.entries.filter((entry) => entry.type === 'allocation' && !voided.has(entry.id)
+    && entry.invoiceId === invoiceId && entry.paymentId === paymentId).at(-1);
+  return allocation?.accountId || '';
+}
+
+function invoicePaymentAccountField(invoice, selected = '') {
+  const book = invoicePaymentBook(invoice);
+  if (!book || !hasPermission('accounting.edit')) return '';
+  return `<label class="field-group"><span class="field-label">Received in account</span><select class="form-control" name="accountId" data-opening-date="${escapeHtml(book.openingDate)}">${bookkeepingAccountOptions(book, selected)}</select></label>`;
+}
+
+// Returns the bookkeeping to save with the payment, or null when the account is unchanged or not tracked.
+function bookWithInvoicePaymentAccount(invoice, payment, accountId) {
+  const book = invoicePaymentBook(invoice);
+  if (!book || !hasPermission('accounting.edit') || !validAccountingDate(payment.date) || payment.date < book.openingDate) return null;
+  const account = book.accounts.find((item) => item.id === accountId);
+  if (!account) throw new Error('Choose the account the payment was received in.');
+  if (payment.date < (account.openingDate || book.openingDate)) throw new Error(`The payment date cannot be before the ${account.name} opening date.`);
+  if (invoicePaymentAccountId(book, invoice.id, payment.id) === accountId) return null;
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  const replaced = book.entries.filter((entry) => entry.type === 'allocation' && !voided.has(entry.id)
+    && entry.invoiceId === invoice.id && entry.paymentId === payment.id).map((entry) => bookkeepingEntry('void', { targetId: entry.id }));
+  return normalizeBookkeeping({ ...book, entries: [...book.entries, ...replaced,
+    bookkeepingEntry('allocation', { accountId, invoiceId: invoice.id, paymentId: payment.id })] });
+}
+
 async function saveBankConfiguration(form) {
   if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can manage bank accounts and opening balances.', true);
   if (!form.reportValidity()) return;
@@ -4801,7 +4835,7 @@ function bookkeepingLedgerEntryForm(book) {
       <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
         ${optional('vendorId', 'Vendor', state.ledgerVendors)}${optional('projectId', 'Project', state.projects)}</div>
     </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
-    <p class="field-help">Customer payments are recorded on the invoice and appear in Collections; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
+    <p class="field-help">Customer payments are recorded on the invoice with the account they were received in; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
 }
 
 function bookkeepingLedgerName(entry) {
@@ -5020,11 +5054,14 @@ function renderBookkeeping() {
   } catch (error) {
     return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
   }
-  const tabs = [['accounts', 'Accounts'], ['collections', 'Collections'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners']];
+  const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners']];
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
     `<button class="button ${bookkeepingTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="bookkeeping-tab" data-book-tab="${id}" aria-pressed="${bookkeepingTab === id}">${label}</button>`
   ).join('')}</nav>`;
-  const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) need an account. Account balances are incomplete until allocated in Collections.</p>` : '';
+  const showInvoice = hasPermission('view.invoices');
+  const unallocatedList = showInvoice ? `: ${data.unallocated.slice(0, 10).map((receipt) =>
+    `${escapeHtml(receipt.number)} (${escapeHtml(receipt.date)}${receipt.invalidAccountId ? ', paid before its account opened' : ''})`).join(', ')}${data.unallocated.length > 10 ? ' …' : ''}` : '';
+  const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) have no received-in account${unallocatedList}. Account balances are incomplete until you open the invoice, click Edit on the payment and choose the account.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
   const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
   const canEdit = hasPermission('accounting.edit');
@@ -5069,17 +5106,6 @@ function renderBookkeeping() {
       ${renderBookkeepingOpeningBalances()}
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
-  } else if (bookkeepingTab === 'collections') {
-    const receipts = data.receipts;
-    const received = receipts.reduce((total, receipt) => total + receipt.amountCents, 0);
-    const showInvoice = hasPermission('view.invoices');
-    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received · Total <strong class="record-in">${amount(received)}</strong></h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body">
-      <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th class="record-money">Amount</th><th>Account</th></tr></thead><tbody>
-          ${receipts.map((receipt) => `<tr><td data-mobile-label="Date">${escapeHtml(receipt.date)}</td><td data-mobile-label="Invoice"><strong>${escapeHtml(showInvoice ? receipt.number : 'Invoice payment')}</strong></td><td data-mobile-label="Customer">${escapeHtml(showInvoice ? receipt.party || '—' : '—')}</td>${moneyCell('Amount', receipt.amountCents, 'record-in')}<td data-mobile-label="Account" class="mobile-cell-wide">
-        ${receipt.invalidAccountId ? '<p class="report-notice">Payment predates its assigned account; reassign it.</p>' : ''}
-        ${receipt.date < book.openingDate ? 'Before opening date' : canEdit ? `<form data-bookkeeping-form="allocation" class="table-actions"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(showInvoice ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
-      </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody>
-      ${receipts.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${plural(receipts.length, 'payment')})</strong></td>${moneyCell('Amount', received, 'record-in')}<td></td></tr></tfoot>` : ''}</table></div></div></section>`;
   } else if (bookkeepingTab === 'entries') {
     content = `${bookkeepingLedgerEntryForm(book)}
       ${recordSection('Income, expenses and liabilities', data.entries.filter((entry) => ledgerTypes.includes(entry.type)))}`;
@@ -5329,7 +5355,7 @@ function renderBookkeepingReport(tab, period) {
         <article class="dashboard-chart-card"><h3>What the business owes</h3><p>Liabilities by type</p>${renderBookChartBars(fundingParts.slice(0, -1).filter(([, cents]) => cents), format, 'expense')}</article>
       </div>`;
       content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from the opening account balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
-        <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; assign them to an account in Bookkeeping > Collections.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
+        <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; open the invoice and choose the received-in account on each payment.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
         ${charts}
         <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="field-help">Invoice balance still to be received (payment pending): ${format(all.receivables)}. This includes work not yet done, so it is not an asset yet.</p>`;
@@ -6345,23 +6371,33 @@ function renderInvoicePayments(invoice) {
   const totals = invoicePaymentTotals(invoice);
   const canManage = editingInvoiceId !== invoice.id && hasPermission('invoices.edit');
   const showActions = canManage || (editingInvoiceId !== invoice.id && whatsAppReady());
+  const book = invoicePaymentBook(invoice);
+  const columns = 4 + (book ? 1 : 0) + (showActions ? 1 : 0);
+  const accountCell = (payment) => {
+    if (!book) return '';
+    const accountId = invoicePaymentAccountId(book, invoice.id, payment.id);
+    const name = book.accounts.find((account) => account.id === accountId)?.name;
+    const label = name || (!validAccountingDate(payment.date) || payment.date < book.openingDate ? 'Before bookkeeping' : '<span class="record-due">Not set</span>');
+    return `<td>${name ? escapeHtml(name) : label}</td>`;
+  };
   const rows = [...invoice.payments].sort((first, second) => second.date.localeCompare(first.date))
     .map((payment) => {
       const editingThisPayment = editingInvoicePaymentId === payment.id;
       const canManagePayment = canManage && (!editingInvoicePaymentId || editingThisPayment);
-      return `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td>
+      return `<tr><td>${payment.date ? formatDate(payment.date) : 'Not recorded'}</td><td>${escapeHtml(payment.mode)}</td>${accountCell(payment)}
       <td class="project-invoice-amount">${money(payment.amount, invoice.snapshot.companyDetails.currency)}</td>
       <td class="invoice-payment-note">${payment.note ? escapeHtml(payment.note) : '—'}</td>
       ${showActions ? `<td>${canManage ? (canManagePayment ? `<button class="table-action" type="button" data-action="edit-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" ${editingThisPayment ? 'disabled' : ''}>${editingThisPayment ? 'Editing' : 'Edit'}</button>
         ${editingThisPayment ? '' : `<button class="table-action table-action-danger" type="button" data-action="delete-invoice-payment" data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" aria-label="Delete ${escapeHtml(money(payment.amount, invoice.snapshot.companyDetails.currency))} payment">Delete</button>`}` : '—') : ''}
         ${editingInvoiceId !== invoice.id ? whatsAppButton('payment_receipt', `data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}"`, 'WhatsApp receipt', 'table-action') : ''}</td>` : ''}
-    </tr>${canManage && editingThisPayment ? `<tr><td colspan="5"><form data-invoice-payment-edit data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" class="invoice-payment-edit">
+    </tr>${canManage && editingThisPayment ? `<tr><td colspan="${columns}"><form data-invoice-payment-edit data-invoice-id="${escapeHtml(invoice.id)}" data-payment-id="${escapeHtml(payment.id)}" class="invoice-payment-edit">
       <label class="field-group"><span class="field-label">Amount received (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required value="${escapeHtml(payment.amount)}"></label>
       <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" name="date" type="date" required value="${escapeHtml(validAccountingDate(payment.date) ? payment.date : '')}"></label>
       <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required>
         ${['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', ...(payment.mode && !['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque'].includes(payment.mode) ? [payment.mode] : [])]
           .map((mode) => `<option value="${escapeHtml(mode)}" ${payment.mode === mode ? 'selected' : ''}>${escapeHtml(mode)}</option>`).join('')}
       </select></label>
+      ${invoicePaymentAccountField(invoice, book ? invoicePaymentAccountId(book, invoice.id, payment.id) : '')}
       <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt">${escapeHtml(payment.note || '')}</textarea></label>
       <div class="lead-form-actions"><button class="button button-secondary button-small" type="submit">Save receipt</button><button class="button button-small" type="button" data-action="cancel-invoice-payment-edit">Cancel</button></div>
     </form></td></tr>` : ''}`;
@@ -6384,13 +6420,14 @@ function renderInvoicePayments(invoice) {
         <label class="field-group"><span class="field-label">Received amount (${escapeHtml(invoice.snapshot.companyDetails.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" max="1000000000" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
         <label class="field-group"><span class="field-label">Payment date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(localDateString())}"></label>
         <label class="field-group"><span class="field-label">Mode</span><select class="form-control" name="mode" required><option value="">Select mode</option><option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></label>
+        ${invoicePaymentAccountField(invoice)}
         <label class="field-group form-span-2"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000" placeholder="Optional note for the payment receipt"></textarea></label>
         <button class="button button-secondary" type="submit">Add payment</button>
       </form>`}
       <div class="quote-table-wrap invoice-payment-table-wrap">
         <table class="project-invoice-table invoice-payment-table">
-          <thead><tr><th>Date</th><th>Mode</th><th class="text-right">Amount received</th><th>Receipt note</th>${showActions ? '<th>Action</th>' : ''}</tr></thead>
-          <tbody>${rows || `<tr><td colspan="${showActions ? 5 : 4}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
+          <thead><tr><th>Date</th><th>Mode</th>${book ? '<th>Account</th>' : ''}<th class="text-right">Amount received</th><th>Receipt note</th>${showActions ? '<th>Action</th>' : ''}</tr></thead>
+          <tbody>${rows || `<tr><td colspan="${columns}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -10224,13 +10261,23 @@ function addInvoicePayment() {
   const previousPayments = invoice.payments.slice();
   const previousUpdatedAt = invoice.updatedAt;
   const previousActivity = state.activityLog;
-  invoice.payments.push({ id: makeId('payment'), amount, date, mode, note });
+  const previousBook = state.bookkeeping;
+  const payment = { id: makeId('payment'), amount, date, mode, note };
+  let nextBook;
+  try {
+    nextBook = bookWithInvoicePaymentAccount(invoice, payment, String(values.get('accountId') || ''));
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Choose a valid account.', true);
+  }
+  invoice.payments.push(payment);
   invoice.updatedAt = new Date().toISOString();
+  if (nextBook) state.bookkeeping = nextBook;
   addActivity('payment-recorded', 'invoice', invoice.id, `Payment recorded for invoice ${invoice.number}`);
   if (!saveState()) {
     invoice.payments = previousPayments;
     invoice.updatedAt = previousUpdatedAt;
     state.activityLog = previousActivity;
+    state.bookkeeping = previousBook;
     return;
   }
   showView('invoice', { syncDrive: false });
@@ -10258,7 +10305,13 @@ function updateInvoicePayment(form) {
     return showToast('Enter a valid amount, date, payment mode, and a note no longer than 2,000 characters.', true);
   }
   const updatedPayment = { ...payment, amount, date, mode, note };
-  if (sameJsonData(payment, updatedPayment)) {
+  let nextBook;
+  try {
+    nextBook = bookWithInvoicePaymentAccount(invoice, updatedPayment, String(values.get('accountId') || ''));
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Choose a valid account.', true);
+  }
+  if (sameJsonData(payment, updatedPayment) && !nextBook) {
     editingInvoicePaymentId = '';
     showView('invoice', { syncDrive: false });
     return showToast('The payment receipt is unchanged.');
@@ -10268,13 +10321,16 @@ function updateInvoicePayment(form) {
   const previousPayment = { ...payment };
   const oldUpdatedAt = invoice.updatedAt;
   const oldActivity = state.activityLog;
+  const oldBook = state.bookkeeping;
   Object.assign(payment, updatedPayment);
   invoice.updatedAt = new Date().toISOString();
+  if (nextBook) state.bookkeeping = nextBook;
   addActivity('updated', 'invoice', invoice.id, `Payment receipt updated for invoice ${invoice.number}`);
   if (!saveState()) {
     Object.assign(payment, previousPayment);
     invoice.updatedAt = oldUpdatedAt;
     state.activityLog = oldActivity;
+    state.bookkeeping = oldBook;
     return;
   }
   editingInvoicePaymentId = '';
@@ -12518,7 +12574,7 @@ function handleAction(button) {
   }
 
   if (action === 'bookkeeping-tab') {
-    if (!['accounts', 'collections', 'entries', 'vendors', 'assets', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
+    if (!['accounts', 'entries', 'vendors', 'assets', 'owners'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
     bookkeepingTab = button.dataset.bookTab;
     return showView('bookkeeping', { syncDrive: false });
   }
