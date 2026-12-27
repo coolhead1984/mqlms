@@ -69,6 +69,13 @@ test('workspace reset and deletion qualify portal cleanup deletes and remove all
     [JSON.stringify({ workspaceResetId: '', projects: [{ id: 'p1' }, { id: 'p2' }] })]);
   await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values ('p1',1),('p2',1)");
   await db.query("update public.quote_studio_workspace set data = $1::jsonb where id",
+    [JSON.stringify({ workspaceResetId: '', settings: { companyName: 'Updated studio' }, projects: [{ id: 'p1' }, { id: 'p2' }] })]);
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 2);
+  await db.query("update public.quote_studio_workspace set data = $1::jsonb where id",
+    [JSON.stringify({ workspaceResetId: 'same-project-reset', projects: [{ id: 'p1' }, { id: 'p2' }] })]);
+  assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 0);
+  await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values ('p1',1),('p2',1)");
+  await db.query("update public.quote_studio_workspace set data = $1::jsonb where id",
     [JSON.stringify({ workspaceResetId: 'reset', projects: [] })]);
   assert.equal((await db.query('select count(*)::int as count from public.quote_studio_portal_projects')).rows[0].count, 0);
 

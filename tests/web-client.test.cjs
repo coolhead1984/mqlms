@@ -59,6 +59,32 @@ test('uses the verified server identity rather than locally stored session metad
   assert.equal((await client.verifyAccess()).id, 'actual-id');
 });
 
+test('revision-only checks avoid workspace downloads and preserve scoped read metadata', async () => {
+  const { client, calls } = createClient([
+    { status: 200, body: [{ revision: 7 }] },
+    { status: 200, body: [] }
+  ]);
+  client.setSession(session());
+  client.lastRead = { salesFollowUpDates: true };
+  assert.equal(await client.readWorkspaceRevision(), 7);
+  assert.equal(await client.readWorkspaceRevision(), 0);
+  assert.ok(calls[0].url.endsWith('/quote_studio_read_workspace?select=revision'));
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer access');
+  assert.deepEqual(client.lastRead, { salesFollowUpDates: true });
+});
+
+test('revision-only checks reject invalid responses and surface permission errors', async () => {
+  const { client } = createClient([
+    { status: 200, body: [{ revision: -1 }] },
+    { status: 200, body: [{ revision: 1 }, { revision: 2 }] },
+    { status: 403, body: { message: 'Workspace access denied' } }
+  ]);
+  client.setSession(session());
+  await assert.rejects(client.readWorkspaceRevision(), /revision is invalid/);
+  await assert.rejects(client.readWorkspaceRevision(), /invalid revision/);
+  await assert.rejects(client.readWorkspaceRevision(), /not authorized/);
+});
+
 test('requires the workspace migration when the context RPC is unavailable', async () => {
   const { client } = createClient([
     { status: 200, body: session() },

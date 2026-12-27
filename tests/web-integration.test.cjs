@@ -73,6 +73,8 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
         remote.folderRequests ||= [];
         remote.folderRequests.push(JSON.parse(options.body));
         body = {saved:true};
+      } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace?select=revision')) {
+        body = remote.data === null ? [] : [{ revision: remote.revision }];
       } else if (url.endsWith('/rest/v1/rpc/quote_studio_read_workspace')) {
         body = remote.data === null ? [] : [{ revision: remote.revision,
           data: structuredClone(remote.projectRead ? remote.projectRead(remote.data) : remote.data) }];
@@ -562,6 +564,48 @@ test('a concurrent web update cannot be overwritten by an older snapshot', async
       JSON.stringify(state), 'application/json', file.id)
   `, context), /changed elsewhere/);
   assert.equal(remote.data.settings.companyName, 'Other edit');
+});
+
+test('cloud saves read the workspace once and skip redundant unchanged uploads', async () => {
+  const {context, handlers, remote, sessionStorage} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  remote.calls.length = 0;
+  vm.runInContext("state.settings.companyName='Saved studio'; state.settings.updatedAt='2026-12-27T12:00:00.000Z'; scheduleDriveSave()",context);
+  const recoveryKey = vm.runInContext("'la-casa-web-recovery-v1'+WEB_STORAGE_SUFFIX",context);
+  assert.ok(sessionStorage.getItem(recoveryKey));
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.calls.filter((url) => url.endsWith('/quote_studio_read_workspace')).length,1);
+  assert.equal(remote.calls.filter((url) => url.endsWith('/quote_studio_save_workspace')).length,1);
+  assert.equal(remote.data.settings.companyName,'Saved studio');
+  assert.equal(sessionStorage.getItem(recoveryKey),null);
+  const revision = remote.revision;
+  remote.calls.length = 0;
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.calls.filter((url) => url.endsWith('/quote_studio_read_workspace')).length,1);
+  assert.equal(remote.calls.filter((url) => url.endsWith('/quote_studio_read_workspace?select=revision')).length,1);
+  assert.equal(remote.calls.filter((url) => url.endsWith('/quote_studio_save_workspace')).length,0);
+  assert.equal(remote.revision,revision);
+});
+
+test('reusing a workspace read does not bypass revision checks or reuse the snapshot twice', async () => {
+  const {context, handlers, remote} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  await vm.runInContext("var cachedFile; findDriveFile('token','web-workspace','quote-studio-backup.json').then(file=>{cachedFile=file;})",context);
+  remote.data.settings.companyName = 'Concurrent change';
+  remote.revision++;
+  const cached = await vm.runInContext("loadDriveBackup('token',cachedFile)",context);
+  assert.notEqual(cached.settings.companyName,'Concurrent change');
+  await assert.rejects(vm.runInContext("uploadDriveFile('token','web-workspace','quote-studio-backup.json',JSON.stringify(state),'application/json',cachedFile.id)",context),/changed elsewhere/);
+  assert.equal(remote.data.settings.companyName,'Concurrent change');
+  await assert.rejects(vm.runInContext("loadDriveBackup('token',cachedFile)",context),/changed elsewhere/);
 });
 
 test('a later remote revision blocks stale saves and local recovery blocks automatic replay', async () => {

@@ -28,6 +28,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   let saveGeneration = 0;
   let savedGeneration = 0;
   let savedWorkspace = null;
+  const workspaceReads = new WeakMap();
   salesFollowUpAvailable = () => client.lastRead?.salesFollowUpDates === true;
   const hydrateWorkspace = (data) => hydrateState(webRole !== 'admin' && !client.modules.quotes
     && data && !Object.hasOwn(data,'quotes') ? {...data,quotes:[]} : data);
@@ -209,11 +210,18 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
     }
     observedRevision = result.revision;
-    return result.data === null ? null : { id: String(result.revision) };
+    if (result.data === null) return null;
+    const file = { id: String(result.revision) };
+    workspaceReads.set(file, { ...result, epoch: accessEpoch });
+    return file;
   };
   loadDriveBackup = async (_token, file) => {
     if (!file) return null;
-    const result = await client.readWorkspace();
+    const cached = workspaceReads.get(file);
+    workspaceReads.delete(file);
+    // The write RPC still checks the revision atomically if another session changes this snapshot.
+    const result = cached && cached.epoch === accessEpoch && file.id === String(cached.revision)
+      ? cached : await client.readWorkspace();
     if (result.data === null) throw new Error('The saved workspace is no longer available.');
     if (result.revision !== observedRevision) {
       throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
@@ -227,13 +235,20 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
     }
     const revision = fileId === '' ? 0 : Number(fileId);
     const data = JSON.parse(content);
+    const snapshot = writeSnapshot(data);
+    if (!replacingHistory && revision > 0 && savedWorkspace && sameJsonData(savedWorkspace,snapshot)) {
+      if (await client.readWorkspaceRevision() !== revision) {
+        throw new Error('The workspace changed elsewhere. Preserve any unsaved changes and reload before continuing.');
+      }
+      return { id: String(revision) };
+    }
     const previousInvoiceIds = new Set((savedWorkspace?.invoices || []).map((invoice) => invoice.id));
     const newProjectIds = (savedWorkspace ? data.invoices || [] : []).filter((invoice) => invoice.portalProjectId && !previousInvoiceIds.has(invoice.id))
       .map((invoice) => invoice.portalProjectId);
     if (webWorkspace === 'demo' && replacingHistory) await client.resetDemo(revision, data);
     else await client.saveWorkspace(revision, data);
     observedRevision = revision + 1;
-    savedWorkspace = writeSnapshot(data);
+    savedWorkspace = snapshot;
     if (webWorkspace === 'real' && ['admin', 'designer'].includes(webRole)) {
       const currentEpoch = accessEpoch;
       for (const projectId of newProjectIds) {

@@ -186,6 +186,17 @@ class QuoteStudioWebClient {
     return this.writeWorkspace('quote_studio_save_workspace', revision, data);
   }
 
+  async readWorkspaceRevision() {
+    const rows = await this.request('/rest/v1/rpc/quote_studio_read_workspace?select=revision', {
+      method: 'POST', body: {}, token: await this.accessToken()
+    });
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('The workspace service returned an invalid revision.');
+    if (!rows.length) return 0;
+    const revision = Number(rows[0].revision);
+    if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('The saved workspace revision is invalid.');
+    return revision;
+  }
+
   async resetDemo(revision, data) {
     return this.writeWorkspace('quote_studio_reset_demo', revision, data);
   }

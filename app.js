@@ -3286,7 +3286,7 @@ async function persistDriveHistory() {
     const before = snapshot.quotes.find((entry) => entry.id === quote.id);
     return quote.approvals?.length && !sameJsonData(quote.approvals,before?.approvals || []);
   });
-  const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' }, null, 2);
+  const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
   await uploadDriveFile(
     token,
     folder.id,

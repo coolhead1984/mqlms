@@ -728,7 +728,7 @@ begin
       or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array' then
       raise exception 'Factory inventory data is invalid' using errcode='22023';
     end if;
-    if old_data ? 'inventory'
+    if old_data ? 'inventory' and old_data->'inventory' is distinct from workspace_data->'inventory'
       and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
       and (exists(select 1 from jsonb_array_elements(old_data->'inventory'->'items') old
           where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'items') item where item=old))
@@ -960,6 +960,8 @@ begin
   end if;
   if coalesce(old.data->>'workspaceResetId', '') is distinct from coalesce(new.data->>'workspaceResetId', '') then
     delete from public.quote_studio_portal_projects where project_id is not null;
+  elsif old.data->'projects' is not distinct from new.data->'projects' then
+    return new;
   else
     delete from public.quote_studio_portal_projects p
     where not exists (
@@ -986,6 +988,7 @@ declare old_invoices jsonb := case when jsonb_typeof(previous->'invoices') = 'ar
   snapshot jsonb; client_name text; client_area text; project_name text; created_at text; changed boolean := false;
   trim_chars text := E' \t\n\r\f\013' || U&'\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
 begin
+  if old_invoices = new_invoices then return incoming; end if;
   if exists (select 1 from jsonb_array_elements(old_invoices) old_invoice
     join jsonb_array_elements(new_invoices) new_invoice on old_invoice->>'id' = new_invoice->>'id'
     where old_invoice->>'portalProjectId' is distinct from new_invoice->>'portalProjectId') then
@@ -1069,6 +1072,7 @@ declare old_invoices jsonb := case when jsonb_typeof(previous->'invoices') = 'ar
   new_invoices jsonb := case when jsonb_typeof(saved->'invoices') = 'array' then saved->'invoices' else '[]'::jsonb end;
   invoice jsonb; project_id text;
 begin
+  if old_invoices = new_invoices then return; end if;
   for invoice in select item.value from jsonb_array_elements(new_invoices) as item(value)
     where item.value ? 'portalProjectId' and not exists (
       select 1 from jsonb_array_elements(old_invoices) as old_invoice(value)
