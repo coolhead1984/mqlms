@@ -41,6 +41,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
       <label class="field-group"><span class="field-label">Account access</span>${own ? '<input type="hidden" name="active" value="on">Your Admin account stays active.'
         : `<span><input type="checkbox" name="active" ${user.active !== false ? 'checked' : ''}> Active</span>`}</label>
       <button class="button button-secondary" type="submit" ${!loaded || loading ? 'disabled' : ''}>${user.user_id ? 'Save user' : 'Create user'}</button>
+      ${user.user_id && !own ? `<button class="button button-danger" type="button" data-cloud-user-delete="${escapeHtml(user.user_id)}" ${!loaded || loading ? 'disabled' : ''}>Delete user</button>` : ''}
     </form>`;
   };
   const roleForm = (role = {}) => `<form data-cloud-role-form class="settings-stack">
@@ -72,7 +73,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
     const notice = loading ? '<p role="status">Loading user configuration...</p>' : error
       ? `<p class="report-notice" role="alert">${escapeHtml(error)}</p><button class="button" type="button" data-cloud-users-refresh>Retry</button>` : '';
     return base + `<section class="section-card"><div class="section-card-heading"><div><h2>${settingsPage === 'users' ? 'Users' : 'Roles & permissions'}</h2>
-      <p>${settingsPage === 'users' ? 'Create username/password accounts, assign roles, reset passwords or deactivate access. User accounts are separate from sample business history.'
+      <p>${settingsPage === 'users' ? 'Create username/password accounts, assign roles, reset passwords, deactivate access or permanently delete accounts. User accounts are separate from business history. Your own Admin account cannot be deleted.'
         : 'Configure module access. Design starts with quotations and invoices; Sales starts with leads only. Changes take effect on the server immediately; users should sign in again to refresh their menus.'}</p>
       </div></div><div class="section-card-body settings-stack">${notice}
       ${settingsPage === 'users' ? userForm() + users.map((user) => `<details><summary>${escapeHtml(user.username || 'Existing account - set username')} - ${escapeHtml(roles.find((role) => role.id === user.role)?.name || user.role)}${user.user_id === userId() ? ' (you)' : ''}${user.active ? '' : ' (inactive)'}</summary>${userForm(user)}</details>`).join('')
@@ -89,6 +90,38 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
     toggle.setAttribute('aria-pressed', String(visible));
   };
   document.addEventListener('click',(event) => {
+    const deletion = event.target.closest('[data-cloud-user-delete]');
+    if (deletion) {
+      if (!isAdmin()) return showToast('Only Admin can delete users.',true);
+      const targetId = deletion.dataset.cloudUserDelete;
+      const user = users.find((entry) => entry.user_id === targetId);
+      if (!loaded || loading || deletion.disabled) return;
+      if (!user || targetId === userId()) return showToast('Choose another user from this workspace to delete.',true);
+      if (!window.confirm(`Permanently delete ${user.username || 'this user'}? Their login and project assignments will be removed. Business history will be retained. This cannot be undone.`)) return;
+      const requestOwner = identity();
+      const form = deletion.closest('[data-cloud-user-form]');
+      const saveButton = form.querySelector('button[type="submit"]');
+      deletion.disabled = true;
+      saveButton.disabled = true;
+      void (async () => {
+        try {
+          const result = await client.configureUser({action:'delete',userId:targetId});
+          if (result?.deleted !== true || result.userId !== targetId) throw new Error('User deletion was not confirmed. Refresh the user list before retrying.');
+          if (requestOwner !== identity() || !isAdmin()) return;
+          showToast('User permanently deleted. Business history was retained.');
+          await refresh();
+        } catch (failure) {
+          if (requestOwner === identity() && isAdmin()) {
+            showToast(failure instanceof Error ? failure.message : 'User deletion failed.',true);
+            await refresh();
+          }
+        } finally {
+          deletion.disabled = false;
+          saveButton.disabled = false;
+        }
+      })();
+      return;
+    }
     if (event.target.closest('[data-cloud-users-refresh]') && isAdmin()) void refresh();
     const toggle = event.target.closest('[data-toggle-password]');
     if (toggle && isAdmin()) {
@@ -103,7 +136,10 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
     if (!isAdmin()) return showToast('Only Admin can configure users and roles.',true);
     const values = new FormData(form);
     const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const deletion = form.querySelector('[data-cloud-user-delete]');
     button.disabled = true;
+    if (deletion) deletion.disabled = true;
     void (async () => {
       try {
         if (form.matches('[data-cloud-user-form]')) {
@@ -122,7 +158,10 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
         }
         await refresh();
       } catch (failure) { showToast(failure instanceof Error ? failure.message : 'User configuration could not be saved.',true); }
-      finally { button.disabled = false; }
+      finally {
+        button.disabled = false;
+        if (deletion) deletion.disabled = false;
+      }
     })();
   },true);
 };

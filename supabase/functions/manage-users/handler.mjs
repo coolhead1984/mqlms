@@ -25,7 +25,25 @@ export function createUserHandler({ url, publicKey, serviceKey, origin, fetch: f
     };
     let body;
     try { body = await request.json(); } catch { return reply(400,{error:'Invalid user request.'}); }
-    if (!body || !['create','update'].includes(body.action)) return reply(400,{error:'Choose create or update.'});
+    if (!body || !['create','update','delete'].includes(body.action)) return reply(400,{error:'Choose create, update or delete.'});
+    if (body.action === 'delete') {
+      if (typeof body.userId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.userId)) {
+        return reply(400,{error:'Choose a valid user to delete.'});
+      }
+      try {
+        const actor = await call('/auth/v1/user',null,false,'GET');
+        const role = await call('/rest/v1/rpc/quote_studio_current_role',{});
+        if (role !== 'admin' || !actor?.id) return reply(403,{error:'Only Admin can delete users.'});
+        if (actor.id === body.userId) return reply(403,{error:'You cannot delete your own Admin account.'});
+        await call('/rest/v1/rpc/quote_studio_prepare_user_deletion',{actor_id:actor.id,target_id:body.userId},true);
+      } catch (error) { return reply(403,{error:error.message}); }
+      try {
+        await call(`/auth/v1/admin/users/${body.userId}`,{should_soft_delete:false},true,'DELETE');
+        return reply(200,{userId:body.userId,deleted:true});
+      } catch {
+        return reply(500,{error:'Access was disabled, but permanent account deletion was not confirmed. Retry Delete user. Business history was not removed.'});
+      }
+    }
     let username;
     try { username = access.normalizeUsername(body.username); } catch (error) { return reply(400,{error:error.message}); }
     if (typeof body.role !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(body.role) || typeof body.active !== 'boolean'

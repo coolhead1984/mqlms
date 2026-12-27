@@ -887,14 +887,41 @@ begin
   insert into public.quote_studio_members values(target_id,ctx,user_role,user_active)
     on conflict(user_id) do update set role=excluded.role,active=excluded.active;
 end; $$;
+create or replace function public.quote_studio_prepare_user_deletion(actor_id uuid,target_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare ctx text; target_ctx text; target_role text;
+begin
+  select i.workspace into ctx from public.quote_studio_identity_for_user(actor_id) i where i.role='admin';
+  if ctx is null then raise exception 'Admin access required' using errcode='42501'; end if;
+  if actor_id=target_id then raise exception 'You cannot delete your own Admin account' using errcode='42501'; end if;
+  select m.workspace,m.role into target_ctx,target_role from public.quote_studio_members m where m.user_id=target_id;
+  if target_ctx is null then
+    if exists(select 1 from public.quote_studio_admins a where a.user_id=target_id) then
+      target_ctx := 'real'; target_role := 'admin';
+    elsif exists(select 1 from public.quote_studio_viewers v where v.user_id=target_id) then
+      target_ctx := 'real'; target_role := 'viewer';
+    end if;
+  end if;
+  if target_ctx is null or target_ctx<>ctx or (target_ctx='demo' and (
+    exists(select 1 from public.quote_studio_admins a where a.user_id=target_id)
+    or exists(select 1 from public.quote_studio_viewers v where v.user_id=target_id))) then
+    raise exception 'User is not in this workspace' using errcode='42501';
+  end if;
+  insert into public.quote_studio_members values(target_id,ctx,target_role,false)
+    on conflict(user_id) do update set active=false;
+  delete from public.quote_studio_admins where user_id=target_id;
+  delete from public.quote_studio_viewers where user_id=target_id;
+end; $$;
 revoke all on function public.quote_studio_list_roles(),public.quote_studio_list_users(),
   public.quote_studio_configure_role(text,text,jsonb) from public,anon;
 grant execute on function public.quote_studio_list_roles(),public.quote_studio_list_users(),
   public.quote_studio_configure_role(text,text,jsonb) to authenticated;
 revoke all on function public.quote_studio_configure_user(uuid,uuid,text,text,boolean) from public,anon,authenticated;
 revoke all on function public.quote_studio_validate_user(uuid,uuid,text,text,boolean) from public,anon,authenticated;
+revoke all on function public.quote_studio_prepare_user_deletion(uuid,uuid) from public,anon,authenticated;
 grant execute on function public.quote_studio_configure_user(uuid,uuid,text,text,boolean),
-  public.quote_studio_validate_user(uuid,uuid,text,text,boolean) to service_role;
+  public.quote_studio_validate_user(uuid,uuid,text,text,boolean),
+  public.quote_studio_prepare_user_deletion(uuid,uuid) to service_role;
 
 -- Customer links and assignments are kept outside the shared workspace projection.
 create table if not exists public.quote_studio_portal_projects (

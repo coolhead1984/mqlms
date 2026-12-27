@@ -39,6 +39,46 @@ async function asUser(db, user) {
   await db.exec('set role authenticated');
 }
 
+test('user deletion is workspace-scoped, protects the actor, revokes access and retains business history', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const target = '44444444-4444-4444-8444-444444444444';
+  await db.query('insert into auth.users values ($1)',[target]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','designer',true)",[target]);
+  await db.query("insert into public.quote_studio_users values ($1,'design.one')",[target]);
+  const history = {projects:[{id:'p1'}],leads:[{id:'retained-lead',createdByUserId:target}]};
+  await db.query('insert into public.quote_studio_workspace(id,revision,data) values (true,1,$1::jsonb)',[JSON.stringify(history)]);
+  await db.exec("insert into public.quote_studio_portal_projects(project_id,revision) values ('p1',1)");
+  await db.query("insert into public.quote_studio_portal_assignments values ('p1',$1)",[target]);
+  await db.query("insert into public.quote_studio_portal_updates(project_id,author_id,message) values ('p1',$1,'Work completed')",[target]);
+  const prepare = (actor, user) => db.query('select public.quote_studio_prepare_user_deletion($1,$2)',[actor,user]);
+  await asUser(db,admin);
+  await assert.rejects(prepare(admin,target),/permission denied/);
+  await db.exec('reset role; set role service_role');
+  await assert.rejects(prepare(viewer,target),/Admin access required/);
+  await assert.rejects(prepare(admin,admin),/cannot delete your own/);
+  await assert.rejects(prepare(admin,demoAdmin),/not in this workspace/);
+  await assert.rejects(prepare(demoAdmin,target),/not in this workspace/);
+  await assert.rejects(prepare(admin,'99999999-9999-4999-8999-999999999999'),/not in this workspace/);
+  await prepare(admin,target);
+  await prepare(admin,target);
+  await db.exec('reset role');
+  assert.equal((await db.query('select active from public.quote_studio_members where user_id=$1',[target])).rows[0].active,false);
+  assert.equal((await db.query('select username from public.quote_studio_users where user_id=$1',[target])).rows[0].username,'design.one');
+  await asUser(db,target);
+  await assert.rejects(db.query('select * from public.quote_studio_read_workspace()'),/access denied/);
+  await db.exec('reset role');
+  await db.query('delete from auth.users where id=$1',[target]);
+  assert.equal((await db.query('select * from public.quote_studio_members where user_id=$1',[target])).rows.length,0);
+  assert.equal((await db.query('select * from public.quote_studio_users where user_id=$1',[target])).rows.length,0);
+  assert.equal((await db.query('select * from public.quote_studio_portal_assignments')).rows.length,0);
+  assert.equal((await db.query('select author_id from public.quote_studio_portal_updates')).rows[0].author_id,null);
+  assert.deepEqual((await db.query('select data from public.quote_studio_workspace')).rows[0].data,history);
+  await prepare(admin,viewer);
+  assert.equal((await db.query('select * from public.quote_studio_viewers where user_id=$1',[viewer])).rows.length,0);
+  assert.equal((await db.query('select active from public.quote_studio_members where user_id=$1',[viewer])).rows[0].active,false);
+});
+
 test('project file audits are private and use revision-checked shared saves', async (t) => {
   const db = await database();
   t.after(() => db.close());

@@ -181,6 +181,8 @@ Permissions are enforced by Supabase read projections and scoped writes, not jus
 
 Create accounts with a username, password and role; update an account to reset its password or deactivate access. Usernames use 3–40 lowercase letters/numbers/dots/underscores/hyphens and start with a letter. Passwords require at least 12 characters and at most 72 UTF-8 bytes. Passwords are sent only to authentication and are never saved in workspace history. Disabling prevents workspace access, including for an already authenticated session. You cannot disable or demote your own Admin account.
 
+Expand another account in **Settings > Users** and choose **Delete user** to permanently remove its login after confirmation. Only Admin can delete users in their own workspace; your own Admin account is protected. Business history is retained, while project assignments are removed. Access is disabled before authentication deletion; if deletion fails, the inactive account stays listed so you can retry. Apply the latest workspace migration, redeploy **manage-users**, and deploy the updated web app to enable deletion.
+
 Login normally uses **Username + Password**. Supabase stores a confirmed internal address such as `design.one@users.quote-studio.invalid`; no real email address or confirmation email is needed for new users. Existing Admin email login remains accepted during migration: sign in once with the current email, open Users, expand your account marked **(you)**, and assign a username. That account then uses its username; its previous email login no longer applies after the internal address is updated.
 
 Deploy in this order:
