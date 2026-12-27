@@ -504,6 +504,7 @@ const ACTION_PERMISSIONS = {
   'bookkeeping-void': 'accounting.edit',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
+  'settings-edit-record': 'settings.edit',
   'ledger-open': 'view.accounting',
   'cashbook-open': 'view.accounting',
   'ledger-activate': 'settings.edit',
@@ -4112,10 +4113,13 @@ async function saveLedgerVendor(form) {
     id: id || makeId('vendor'), ...fields,
     updatedAt: new Date(Math.max(Date.now(), existing ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString()
   };
-  await commitLedgerChange((data) => {
+  const editing = settingsEditRecord;
+  settingsEditRecord = '';
+  const saved = await commitLedgerChange((data) => {
     if (id && !data.ledgerVendors.some((entry) => entry.id === id)) throw new Error('This vendor could not be found.');
     data.ledgerVendors = normalizeLedgerVendors([...data.ledgerVendors.filter((entry) => entry.id !== vendor.id), vendor]);
   }, 'Vendor saved and verified in Google Drive.', 'settings.edit');
+  if (!saved) settingsEditRecord = editing;
 }
 
 function ledgerSelectedParty(data, selection) {
@@ -4191,10 +4195,29 @@ function ledgerVendorForm(vendor = {}) {
   </form>`;
 }
 
+let settingsEditRecord = '';
+
+function settingsRecordTable(kind, headers, records, cells, form, empty) {
+  const canEdit = hasPermission('settings.edit');
+  const columns = headers.length + (canEdit ? 1 : 0);
+  const rows = records.map((record) => {
+    const key = `${kind}:${record.id}`;
+    const open = canEdit && settingsEditRecord === key;
+    return `<tr${open ? ' class="record-open"' : ''}>${cells(record).map((cell, index) => `<td data-mobile-label="${escapeHtml(headers[index])}">${cell}</td>`).join('')}
+      ${canEdit ? `<td><div class="table-actions"><button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="settings-edit-record" data-record-key="${escapeHtml(key)}" aria-expanded="${open}">${open ? 'Close' : 'Edit'}</button></div></td>` : ''}</tr>
+      ${open ? `<tr class="record-form-row"><td colspan="${columns}">${form(record)}</td></tr>` : ''}`;
+  }).join('');
+  return `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr>${headers.map((label) => `<th>${escapeHtml(label)}</th>`).join('')}${canEdit ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows || `<tr><td colspan="${columns}">${empty}</td></tr>`}</tbody></table></div>`;
+}
+
 function renderVendorSettings() {
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors</h2><p>Maintain vendors for project bills and payments. Financial ledger activation is not required. Changes do not rewrite recorded transactions.</p></div></div>
-    <div class="section-card-body">${ledgerVendorForm()}
-    <div class="settings-stack">${state.ledgerVendors.map((vendor) => `<details><summary>${escapeHtml([vendor.name, vendor.phone || vendor.email].filter(Boolean).join(' - '))}</summary>${ledgerVendorForm(vendor)}</details>`).join('') || '<p class="field-help">No vendors yet.</p>'}</div></div></section>`;
+  const vendors = [...state.ledgerVendors].sort((a, b) => a.name.localeCompare(b.name));
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Vendors · <strong class="record-total">${vendors.length}</strong></h2><p>Maintain vendors for project bills and payments. Financial ledger activation is not required. Changes do not rewrite recorded transactions.</p></div></div>
+    <div class="section-card-body"><h3>Add a vendor</h3>${ledgerVendorForm()}
+    ${settingsRecordTable('vendor', ['Vendor', 'Phone', 'Email', 'Address'], vendors,
+      (vendor) => [`<strong>${escapeHtml(vendor.name)}</strong>`, escapeHtml(vendor.phone || '—'), escapeHtml(vendor.email || '—'), escapeHtml(vendor.address || '—')],
+      (vendor) => `<p class="record-form-title">Edit <strong>${escapeHtml(vendor.name)}</strong></p>${ledgerVendorForm(vendor)}`, 'No vendors yet.')}</div></section>`;
 }
 
 function expenseCategoryForm(entry = {}) {
@@ -4214,8 +4237,12 @@ function renderExpenseCategorySettings() {
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories);
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense, Liability or Asset account. Use your own names, such as Office rent (Expense), Consultation fees (Income), Bank loan (Liability) or Computers (Asset, 3 years). Asset accounts are for things the business owns and uses for years; their cost is depreciated over the useful life instead of being an expense. The type cannot change after the account is created.</p></div></div>
     <div class="section-card-body"><h3>Add a ledger account</h3>${expenseCategoryForm()}
-    ${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<h3>${label} accounts</h3><div class="settings-stack">${accounts.filter((entry) => entry.type === type).map((entry) =>
-      `<section><h4>${escapeHtml(entry.name)}${entry.active ? '' : ' (disabled)'}</h4>${expenseCategoryForm(entry)}</section>`).join('') || `<p class="field-help">No ${label.toLowerCase()} accounts yet.</p>`}</div>`).join('')}
+    ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Status'],
+      [...accounts].sort((a, b) => BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === a.type) - BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === b.type) || a.name.localeCompare(b.name)),
+      (entry) => [`<strong>${escapeHtml(entry.name)}</strong>`, escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1]),
+        entry.type === 'asset' ? (entry.lifeYears ? `${entry.lifeYears} yr${entry.lifeYears === 1 ? '' : 's'}` : 'Not depreciated') : '—',
+        `<span class="status-pill ${entry.active ? 'status-paid' : 'status-unpaid'}">${entry.active ? 'Active' : 'Disabled'}</span>`],
+      (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}`, 'No ledger accounts yet.')}
     <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
 }
 
@@ -4249,6 +4276,7 @@ function saveExpenseCategory(form) {
     state.settings = previous;
     return showToast('Ledger account changes could not be saved.', true);
   }
+  settingsEditRecord = '';
   showView('settings', { syncDrive: false });
   showToast('Ledger accounts saved. Existing entries are unchanged.');
 }
@@ -4877,9 +4905,9 @@ function renderVendorBillsTable(book, data) {
   const total = (key) => bills.reduce((sum, bill) => sum + bill[key], 0);
   if (bookkeepingPayBillId && !bills.some((bill) => bill.id === bookkeepingPayBillId && bill.dueCents > 0)) bookkeepingPayBillId = '';
   const columns = canEdit ? 8 : 7;
-  const payForm = (bill) => `<tr class="vendor-bill-pay-row"><td colspan="${columns}"><form data-bookkeeping-form="vendor-payment" data-pay-bill-form>
+  const payForm = (bill) => `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-form="vendor-payment" data-pay-bill-form>
       <input type="hidden" name="billId" value="${escapeHtml(bill.id)}">
-      <p class="vendor-bill-pay-title">Pay <strong>${escapeHtml(bill.party)}</strong> · Due <strong>${amount(bill.dueCents)}</strong></p>
+      <p class="record-form-title">Pay <strong>${escapeHtml(bill.party)}</strong> · Due <strong>${amount(bill.dueCents)}</strong></p>
       <div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" type="date" name="date" value="${localDateString()}" min="${escapeHtml(bill.date)}" required></label>
         <label class="field-group"><span class="field-label">Amount paid (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="${(bill.dueCents / 100).toFixed(2)}" value="${(bill.dueCents / 100).toFixed(2)}" required></label>
@@ -4892,25 +4920,25 @@ function renderVendorBillsTable(book, data) {
   const rows = bills.map((bill) => {
     const status = bill.dueCents === 0 ? ['Paid', 'status-paid'] : bill.paidCents ? ['Part paid', 'status-partial'] : ['Unpaid', 'status-unpaid'];
     const open = bookkeepingPayBillId === bill.id;
-    return `<tr${open ? ' class="vendor-bill-open"' : ''}><td data-mobile-label="Bill date">${escapeHtml(bill.date)}</td>
+    return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Bill date">${escapeHtml(bill.date)}</td>
       <td data-mobile-label="Vendor"><strong>${escapeHtml(bill.party)}</strong>${bill.description ? `<div class="field-help">${escapeHtml(bill.description)}</div>` : ''}</td>
       <td data-mobile-label="Project">${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')}</td>
-      <td data-mobile-label="Bill amount" class="vendor-bill-money"><strong>${amount(bill.amountCents)}</strong></td>
-      <td data-mobile-label="Paid" class="vendor-bill-money">${amount(bill.paidCents)}</td>
-      <td data-mobile-label="Due" class="vendor-bill-money${bill.dueCents ? ' vendor-bill-due' : ''}"><strong>${amount(bill.dueCents)}</strong></td>
+      <td data-mobile-label="Bill amount" class="record-money"><strong>${amount(bill.amountCents)}</strong></td>
+      <td data-mobile-label="Paid" class="record-money">${amount(bill.paidCents)}</td>
+      <td data-mobile-label="Due" class="record-money${bill.dueCents ? ' record-due' : ''}"><strong>${amount(bill.dueCents)}</strong></td>
       <td data-mobile-label="Status"><span class="status-pill ${status[1]}">${status[0]}</span></td>
       ${canEdit ? `<td><div class="table-actions">${bill.dueCents ? `<button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="bookkeeping-pay-bill" data-entry-id="${escapeHtml(bill.id)}" aria-expanded="${open}">${open ? 'Close' : 'Record payment'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button></div></td>` : ''}</tr>
       ${open && canEdit ? payForm(bill) : ''}`;
   }).join('');
   return `<div class="stat-grid">${[['Total billed', total('amountCents')], ['Paid to vendors', total('paidCents')], ['Total vendor bills pending', total('dueCents')]].map(([label, cents]) =>
     `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
-    <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills · Total pending <strong class="vendor-bill-due">${amount(total('dueCents'))}</strong></h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
-    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table vendor-bill-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Project</th><th>Bill amount</th><th>Paid</th><th>Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills · Total pending <strong class="record-due">${amount(total('dueCents'))}</strong></h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
+    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Project</th><th class="record-money">Bill amount</th><th class="record-money">Paid</th><th class="record-money">Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
     <tbody>${rows || `<tr><td colspan="${columns}">No vendor bills yet. Add the first bill above.</td></tr>`}</tbody>
-    ${bills.length ? `<tfoot><tr class="vendor-bill-total-row"><td colspan="3"><strong>Total (${bills.length} bill${bills.length === 1 ? '' : 's'})</strong></td>
-      <td data-mobile-label="Bill amount" class="vendor-bill-money"><strong>${amount(total('amountCents'))}</strong></td>
-      <td data-mobile-label="Paid" class="vendor-bill-money"><strong>${amount(total('paidCents'))}</strong></td>
-      <td data-mobile-label="Total pending" class="vendor-bill-money vendor-bill-due"><strong>${amount(total('dueCents'))}</strong></td>
+    ${bills.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${bills.length} bill${bills.length === 1 ? '' : 's'})</strong></td>
+      <td data-mobile-label="Bill amount" class="record-money"><strong>${amount(total('amountCents'))}</strong></td>
+      <td data-mobile-label="Paid" class="record-money"><strong>${amount(total('paidCents'))}</strong></td>
+      <td data-mobile-label="Total pending" class="record-money record-due"><strong>${amount(total('dueCents'))}</strong></td>
       <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
@@ -4940,9 +4968,9 @@ function renderBookkeepingAssets(book, data) {
     <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save asset</button></div></form></div></section>`
     : '<p class="report-notice">No Asset ledger accounts yet. Ask an Admin to add one (for example "Computers & IT equipment", 3 years) in Settings &gt; Ledger accounts.</p>';
   const columns = canEdit ? 9 : 8;
-  const sellForm = (asset) => `<tr class="vendor-bill-pay-row"><td colspan="${columns}"><form data-bookkeeping-asset="sell">
+  const sellForm = (asset) => `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-asset="sell">
       <input type="hidden" name="assetId" value="${escapeHtml(asset.id)}">
-      <p class="vendor-bill-pay-title">Sell or write off <strong>${escapeHtml(asset.description)}</strong> · Book value today <strong>${amount(asset.bookValueCents)}</strong></p>
+      <p class="record-form-title">Sell or write off <strong>${escapeHtml(asset.description)}</strong> · Book value today <strong>${amount(asset.bookValueCents)}</strong></p>
       <div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${localDateString()}" min="${escapeHtml(asset.date < book.openingDate ? book.openingDate : asset.date)}" max="${localDateString()}" required></label>
         <label class="field-group"><span class="field-label">Sale amount received (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0" max="1000000000" step="0.01" value="0" required></label>
@@ -4956,12 +4984,12 @@ function renderBookkeepingAssets(book, data) {
     const open = bookkeepingSellAssetId === asset.id;
     const status = asset.sale ? [asset.sale.amountCents ? `Sold ${asset.sale.date}` : `Written off ${asset.sale.date}`, 'status-paid'] : ['In use', 'status-partial'];
     const result = asset.sale ? `<div class="field-help">${asset.saleResultCents >= 0 ? 'Gain' : 'Loss'} ${amount(Math.abs(asset.saleResultCents))}</div>` : '';
-    return `<tr${open ? ' class="vendor-bill-open"' : ''}><td data-mobile-label="Purchase date">${escapeHtml(asset.date)}</td>
+    return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Purchase date">${escapeHtml(asset.date)}</td>
       <td data-mobile-label="Asset"><strong>${escapeHtml(asset.description || asset.ledgerAccountName)}</strong>${asset.party ? `<div class="field-help">${escapeHtml(asset.party)}</div>` : ''}</td>
       <td data-mobile-label="Ledger">${escapeHtml(asset.ledgerAccountName)}<div class="field-help">${escapeHtml(life(asset.lifeMonths))}</div></td>
-      <td data-mobile-label="Cost" class="vendor-bill-money"><strong>${amount(asset.amountCents)}</strong></td>
-      <td data-mobile-label="Depreciation to date" class="vendor-bill-money">${amount(asset.accumulatedCents)}</td>
-      <td data-mobile-label="Book value" class="vendor-bill-money"><strong>${amount(asset.bookValueCents)}</strong></td>
+      <td data-mobile-label="Cost" class="record-money"><strong>${amount(asset.amountCents)}</strong></td>
+      <td data-mobile-label="Depreciation to date" class="record-money">${amount(asset.accumulatedCents)}</td>
+      <td data-mobile-label="Book value" class="record-money"><strong>${amount(asset.bookValueCents)}</strong></td>
       <td data-mobile-label="Paid from">${escapeHtml(book.accounts.find((account) => account.id === asset.accountId)?.name || 'Owned before opening')}</td>
       <td data-mobile-label="Status"><span class="status-pill ${status[1]}">${escapeHtml(status[0])}</span>${result}</td>
       ${canEdit ? `<td><div class="table-actions">${asset.sale
@@ -4972,9 +5000,14 @@ function renderBookkeepingAssets(book, data) {
   return `${buyForm}<div class="stat-grid">${[['Total cost of assets in use', assets.filter((asset) => !asset.sale).reduce((sum, asset) => sum + asset.amountCents, 0)],
     ['Depreciation since opening', total('periodDepreciationCents')], ['Book value today', total('bookValueCents')]].map(([label, cents]) =>
     `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
-    <section class="section-card"><div class="section-card-heading"><div><h2>Asset register</h2><p>Depreciation is straight-line, day by day, over the useful life. Book value = cost − depreciation to date.</p></div></div><div class="section-card-body">
-    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table vendor-bill-table"><thead><tr><th>Purchase date</th><th>Asset</th><th>Ledger</th><th>Cost</th><th>Depreciation to date</th><th>Book value</th><th>Paid from</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
-    <tbody>${rows || `<tr><td colspan="${columns}">No assets yet.</td></tr>`}</tbody></table></div></div></section>`;
+    <section class="section-card"><div class="section-card-heading"><div><h2>Asset register · Book value <strong class="record-total">${amount(total('bookValueCents'))}</strong></h2><p>Depreciation is straight-line, day by day, over the useful life. Book value = cost − depreciation to date.</p></div></div><div class="section-card-body">
+    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Purchase date</th><th>Asset</th><th>Ledger</th><th class="record-money">Cost</th><th class="record-money">Depreciation to date</th><th class="record-money">Book value</th><th>Paid from</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+    <tbody>${rows || `<tr><td colspan="${columns}">No assets yet.</td></tr>`}</tbody>
+    ${assets.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${assets.length} asset${assets.length === 1 ? '' : 's'})</strong></td>
+      <td data-mobile-label="Cost" class="record-money"><strong>${amount(total('amountCents'))}</strong></td>
+      <td data-mobile-label="Depreciation to date" class="record-money"><strong>${amount(total('accumulatedCents'))}</strong></td>
+      <td data-mobile-label="Book value" class="record-money"><strong>${amount(total('bookValueCents'))}</strong></td>
+      <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
 function renderBookkeeping() {
@@ -4994,9 +5027,38 @@ function renderBookkeeping() {
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) need an account. Account balances are incomplete until allocated in Collections.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
   const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
-  const rows = (items) => items.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.party || '—')}${ledgerTypes.includes(item.type) ? `<div class="field-help">${escapeHtml(`${bookkeepingEntryKind(item)}: ${bookkeepingLedgerName(item)}`)}</div>` : ''}</td><td>${escapeHtml(item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : item.type))}${item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td><td>${escapeHtml(accountNames.get(item.accountId) || '—')}</td><td>${money(item.amountCents / 100, book.currency)}</td>
-    ${hasPermission('accounting.edit') ? `<td><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button></td>` : ''}</tr>`).join('');
-  const table = (items) => `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>${hasPermission('accounting.edit') ? '<th></th>' : ''}</tr></thead><tbody>${rows(items) || '<tr><td colspan="6">No entries yet.</td></tr>'}</tbody></table></div>`;
+  const canEdit = hasPermission('accounting.edit');
+  const amount = (cents) => money(cents / 100, book.currency);
+  const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+  const moneyCell = (label, cents, tone = '') => `<td data-mobile-label="${label}" class="record-money${cents && tone ? ` ${tone}` : ''}">${cents ? `<strong>${amount(cents)}</strong>` : '—'}</td>`;
+  // Transfers show one Amount column; other lists split Money in / Money out so their totals mean something.
+  const recordSection = (title, items, { transfer = false } = {}) => {
+    const sorted = [...items].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const sum = (filter) => sorted.filter(filter).reduce((total, item) => total + item.amountCents, 0);
+    const totalIn = transfer ? 0 : sum((item) => BOOK_MONEY_IN_TYPES.includes(item.type));
+    const totalOut = transfer ? 0 : sum((item) => !BOOK_MONEY_IN_TYPES.includes(item.type));
+    const columns = (transfer ? 5 : 6) + (canEdit ? 1 : 0);
+    const rows = sorted.map((item) => {
+      const kind = ledgerTypes.includes(item.type) ? `${bookkeepingEntryKind(item)}: ${bookkeepingLedgerName(item)}` : item.type === 'owner-in' ? 'Owner contribution' : item.type === 'owner-out' ? 'Owner withdrawal' : '';
+      const account = transfer ? `${accountNames.get(item.accountId) || '—'} → ${accountNames.get(item.toAccountId) || '—'}` : accountNames.get(item.accountId) || '—';
+      const moneyIn = BOOK_MONEY_IN_TYPES.includes(item.type);
+      return `<tr><td data-mobile-label="Date">${escapeHtml(item.date)}</td>
+        <td data-mobile-label="Name"><strong>${escapeHtml(item.party || '—')}</strong>${kind ? `<div class="field-help">${escapeHtml(kind)}</div>` : ''}</td>
+        <td data-mobile-label="Details">${escapeHtml(item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : transfer ? 'Transfer' : '—'))}${item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td>
+        <td data-mobile-label="${transfer ? 'From → To' : 'Account'}">${escapeHtml(account)}</td>
+        ${transfer ? moneyCell('Amount', item.amountCents) : `${moneyCell('Money in', moneyIn ? item.amountCents : 0, 'record-in')}${moneyCell('Money out', moneyIn ? 0 : item.amountCents, 'record-due')}`}
+        ${canEdit ? `<td><div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button></div></td>` : ''}</tr>`;
+    }).join('');
+    const headingTotals = transfer
+      ? ` · Total moved <strong class="record-total">${amount(sum(() => true))}</strong>`
+      : ` · In <strong class="record-in">${amount(totalIn)}</strong> · Out <strong class="record-due">${amount(totalOut)}</strong>`;
+    return `<section class="section-card"><div class="section-card-heading"><div><h2>${title}${headingTotals}</h2></div></div><div class="section-card-body">
+      <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Name</th><th>Details</th><th>${transfer ? 'From → To' : 'Account'}</th>${transfer ? '<th class="record-money">Amount</th>' : '<th class="record-money">Money in</th><th class="record-money">Money out</th>'}${canEdit ? '<th></th>' : ''}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${columns}">No entries yet.</td></tr>`}</tbody>
+      ${sorted.length ? `<tfoot><tr class="record-total-row"><td colspan="4"><strong>Total (${plural(sorted.length, 'entry', 'entries')})</strong></td>
+        ${transfer ? moneyCell('Amount', sum(() => true)) : `${moneyCell('Money in', totalIn, 'record-in')}${moneyCell('Money out', totalOut, 'record-due')}`}
+        ${canEdit ? '<td></td>' : ''}</tr></tfoot>` : ''}</table></div></div></section>`;
+  };
   let content = '';
   if (bookkeepingTab === 'accounts') {
     content = `<div class="stat-grid">${book.accounts.map((account) => `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(data.balances.get(account.id) / 100, book.currency)}</div></div></article>`).join('')}</div>
@@ -5006,16 +5068,21 @@ function renderBookkeeping() {
       <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
       ${renderBookkeepingOpeningBalances()}
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
-      <section class="section-card"><div class="section-card-heading"><h2>Transfers</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => entry.type === 'transfer'))}</div></section>`;
+      ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
   } else if (bookkeepingTab === 'collections') {
-    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received</h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body">    <div class="report-table-wrap"><table class="project-invoice-table mobile-cards"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th>Amount</th><th>Account</th></tr></thead><tbody>
-          ${data.receipts.map((receipt) => `<tr><td>${escapeHtml(receipt.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'Invoice payment')}</td><td>${escapeHtml(hasPermission('view.invoices') ? receipt.party || '—' : '—')}</td><td>${money(receipt.amountCents / 100, book.currency)}</td><td class="mobile-cell-wide">
+    const receipts = data.receipts;
+    const received = receipts.reduce((total, receipt) => total + receipt.amountCents, 0);
+    const showInvoice = hasPermission('view.invoices');
+    content = `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice payments received · Total <strong class="record-in">${amount(received)}</strong></h2><p>Payments are recorded on invoices and included only once. Assign an account for balances.</p></div></div><div class="section-card-body">
+      <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Invoice</th><th>Customer</th><th class="record-money">Amount</th><th>Account</th></tr></thead><tbody>
+          ${receipts.map((receipt) => `<tr><td data-mobile-label="Date">${escapeHtml(receipt.date)}</td><td data-mobile-label="Invoice"><strong>${escapeHtml(showInvoice ? receipt.number : 'Invoice payment')}</strong></td><td data-mobile-label="Customer">${escapeHtml(showInvoice ? receipt.party || '—' : '—')}</td>${moneyCell('Amount', receipt.amountCents, 'record-in')}<td data-mobile-label="Account" class="mobile-cell-wide">
         ${receipt.invalidAccountId ? '<p class="report-notice">Payment predates its assigned account; reassign it.</p>' : ''}
-        ${receipt.date < book.openingDate ? 'Before opening date' : hasPermission('accounting.edit') ? `<form data-bookkeeping-form="allocation"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(hasPermission('view.invoices') ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
-      </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody></table></div></div></section>`;
+        ${receipt.date < book.openingDate ? 'Before opening date' : canEdit ? `<form data-bookkeeping-form="allocation" class="table-actions"><input type="hidden" name="invoiceId" value="${escapeHtml(receipt.invoiceId)}"><input type="hidden" name="paymentId" value="${escapeHtml(receipt.paymentId)}"><select class="form-control" name="accountId" aria-label="Account for ${escapeHtml(showInvoice ? receipt.number : 'invoice payment')}" required>${bookkeepingAccountOptions(book, receipt.accountId)}</select><button class="button button-secondary button-small" type="submit">Assign</button></form>` : escapeHtml(accountNames.get(receipt.accountId) || 'Unallocated')}
+      </td></tr>`).join('') || '<tr><td colspan="5">No invoice payments yet.</td></tr>'}</tbody>
+      ${receipts.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${plural(receipts.length, 'payment')})</strong></td>${moneyCell('Amount', received, 'record-in')}<td></td></tr></tfoot>` : ''}</table></div></div></section>`;
   } else if (bookkeepingTab === 'entries') {
     content = `${bookkeepingLedgerEntryForm(book)}
-      <section class="section-card"><div class="section-card-heading"><h2>Income, expenses and liabilities</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ledgerTypes.includes(entry.type)).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)))}</div></section>`;
+      ${recordSection('Income, expenses and liabilities', data.entries.filter((entry) => ledgerTypes.includes(entry.type)))}`;
   } else if (bookkeepingTab === 'vendors') {
     content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
@@ -5029,7 +5096,7 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'owners') {
     content = `${bookkeepingEntryForm(book, 'owner-in', 'Owner contribution', { partyLabel: 'Owner' })}
       ${bookkeepingEntryForm(book, 'owner-out', 'Owner withdrawal', { partyLabel: 'Owner' })}
-      <section class="section-card"><div class="section-card-heading"><h2>Owner transactions</h2></div><div class="section-card-body">${table(data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}</div></section>`;
+      ${recordSection('Owner transactions', data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}`;
   }
   return `${heading}${tabBar}${warning}${content}`;
 }
@@ -7091,14 +7158,14 @@ function renderProjectTaskRow(task, index) {
 
 function renderProjectPaymentRows(payments) {
   if (!payments.length) return '<p class="field-help">No payments recorded yet.</p>';
-  return `<div class="project-payment-list">${payments.map((payment) => `
-    <div class="project-payment-row">
-      <span>${payment.date ? formatDate(payment.date) : 'Not recorded'}</span>
-      <span>${escapeHtml(payment.mode)}</span>
-      <strong>${money(payment.amount)}</strong>
-      <button class="icon-button icon-button-danger" type="button" data-action="remove-project-payment" data-payment-id="${escapeHtml(payment.id)}" aria-label="Remove payment ${money(payment.amount)}" title="Remove payment">×</button>
-    </div>
-  `).join('')}</div>`;
+  const total = payments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+  return `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Mode</th><th class="record-money">Amount</th><th></th></tr></thead><tbody>${payments.map((payment) => `
+    <tr><td data-mobile-label="Date">${payment.date ? formatDate(payment.date) : 'Not recorded'}</td>
+      <td data-mobile-label="Mode">${escapeHtml(payment.mode)}</td>
+      <td data-mobile-label="Amount" class="record-money record-in"><strong>${money(payment.amount)}</strong></td>
+      <td><div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="remove-project-payment" data-payment-id="${escapeHtml(payment.id)}" aria-label="Remove payment ${money(payment.amount)}">Remove</button></div></td></tr>
+  `).join('')}</tbody>
+    <tfoot><tr class="record-total-row"><td colspan="2"><strong>Total (${payments.length} payment${payments.length === 1 ? '' : 's'})</strong></td><td data-mobile-label="Amount" class="record-money record-in"><strong>${money(total)}</strong></td><td></td></tr></tfoot></table></div>`;
 }
 
 function refreshProjectPaymentSummary() {
@@ -7486,14 +7553,13 @@ function renderProjectProgressSummary(project, finance) {
 
 function renderProjectProgressRows(history) {
   if (!history.length) return '<p class="field-help">No progress recorded yet. The project is at the first milestone with 0% work.</p>';
-  return `<div class="project-payment-list">${[...history].reverse().map((entry) => `
-    <div class="project-payment-row">
-      <span>${formatDate(entry.date)}</span>
-      <span>${escapeHtml(entry.milestoneLabel)}${entry.note ? ` · ${escapeHtml(entry.note)}` : ''}</span>
-      <strong>${entry.workPercent}%</strong>
-      <button class="icon-button icon-button-danger" type="button" data-action="remove-project-progress" data-progress-id="${escapeHtml(entry.id)}" aria-label="Remove progress update dated ${formatDate(entry.date)}" title="Remove update">×</button>
-    </div>
-  `).join('')}</div>`;
+  return `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Milestone</th><th>Note</th><th class="record-money">Work done</th><th></th></tr></thead><tbody>${[...history].reverse().map((entry) => `
+    <tr><td data-mobile-label="Date">${formatDate(entry.date)}</td>
+      <td data-mobile-label="Milestone"><strong>${escapeHtml(entry.milestoneLabel)}</strong></td>
+      <td data-mobile-label="Note">${entry.note ? escapeHtml(entry.note) : '—'}</td>
+      <td data-mobile-label="Work done" class="record-money"><strong>${entry.workPercent}%</strong></td>
+      <td><div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="remove-project-progress" data-progress-id="${escapeHtml(entry.id)}" aria-label="Remove progress update dated ${formatDate(entry.date)}">Remove</button></div></td></tr>
+  `).join('')}</tbody></table></div>`;
 }
 
 function renderProjectProgressEditor(finance) {
@@ -12457,6 +12523,12 @@ function handleAction(button) {
     return showView('bookkeeping', { syncDrive: false });
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'settings-edit-record') {
+    settingsEditRecord = settingsEditRecord === button.dataset.recordKey ? '' : String(button.dataset.recordKey || '');
+    showView('settings', { syncDrive: false });
+    if (settingsEditRecord) document.querySelector('tr.record-form-row input[name="name"]')?.focus();
+    return;
+  }
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });

@@ -280,14 +280,23 @@ test('vendor bills list each bill as a row with amounts and an on-demand payment
     const closed = renderBookkeeping();
     bookkeepingPayBillId = 'bill';
     const open = renderBookkeeping();
-    return JSON.stringify({closed, open});
+    bookkeepingPayBillId = '';
+    bookkeepingTab = 'entries';
+    const entries = renderBookkeeping();
+    bookkeepingTab = 'collections';
+    const collections = renderBookkeeping();
+    return JSON.stringify({closed, open, entries, collections});
   })()`, context));
+  assert.match(result.entries, /<table class="project-invoice-table mobile-record-table record-table">[\s\S]*<th class="record-money">Money in<\/th><th class="record-money">Money out<\/th>/);
+  assert.match(result.entries, /<tfoot><tr class="record-total-row">[\s\S]*data-mobile-label="Money out"[^>]*><strong>/);
+  assert.match(result.entries, /<h2>Income, expenses and liabilities · In <strong class="record-in">/);
+  assert.match(result.collections, /<h2>Invoice payments received · Total <strong class="record-in">[\s\S]*<tfoot><tr class="record-total-row">/);
   assert.match(result.closed, /data-mobile-label="Bill amount"[^>]*><strong>₹50\.00<\/strong>[\s\S]*data-mobile-label="Paid"[^>]*>₹20\.00[\s\S]*data-mobile-label="Due"[^>]*><strong>₹30\.00/);
   assert.match(result.closed, /status-partial">Part paid/);
   assert.match(result.closed, /data-action="bookkeeping-pay-bill" data-entry-id="bill"[^>]*>Record payment</);
   assert.match(result.closed, />Reverse bill</);
-  assert.match(result.closed, /<h2>Vendor bills · Total pending <strong class="vendor-bill-due">₹30\.00<\/strong>/);
-  assert.match(result.closed, /<tfoot><tr class="vendor-bill-total-row">[\s\S]*Total \(1 bill\)[\s\S]*data-mobile-label="Total pending"[^>]*><strong>₹30\.00/);
+  assert.match(result.closed, /<h2>Vendor bills · Total pending <strong class="record-due">₹30\.00<\/strong>/);
+  assert.match(result.closed, /<tfoot><tr class="record-total-row">[\s\S]*Total \(1 bill\)[\s\S]*data-mobile-label="Total pending"[^>]*><strong>₹30\.00/);
   assert.doesNotMatch(result.closed, /data-bookkeeping-form="vendor-payment"/);
   assert.match(result.open, /data-bookkeeping-form="vendor-payment"[\s\S]*name="billId" value="bill"[\s\S]*name="amount"[^>]*value="30\.00"[\s\S]*name="vendorId"/);
 });
@@ -1458,8 +1467,8 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
     ['other-income', 'income'], ['loans', 'liability']]);
   assert.deepEqual(result.earlier, [['vendor-expense', 'expense', true], ['rent', 'expense', false], ['payroll', 'expense', true],
     ['other-income', 'income', true], ['loans', 'liability', true]]);
-  assert.match(result.html, /Rent and utilities \(disabled\)/);
-  assert.match(result.html, /<h3>Income accounts<\/h3>[\s\S]*Consultation fees[\s\S]*<h3>Liability accounts<\/h3>[\s\S]*Bank loan/);
+  assert.match(result.html, /Rent and utilities<\/strong><\/td>[\s\S]*?status-unpaid">Disabled</);
+  assert.match(result.html, /Consultation fees<\/strong><\/td><td data-mobile-label="Type">Income[\s\S]*Bank loan<\/strong><\/td><td data-mobile-label="Type">Liability/);
   assert.doesNotMatch(result.html, /Vendor payment - project required|<option value="equity"/);
   assert.match(result.html, /<option value="asset">Asset<\/option>[\s\S]*name="lifeYears"/);
 });
