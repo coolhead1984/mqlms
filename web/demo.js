@@ -65,8 +65,10 @@ function makeDemoData() {
       ['sample-rent', 'Sample office rent', 'expense'],
       ['sample-payroll', 'Sample payroll', 'expense'],
       ['sample-consulting', 'Sample consultation fees', 'income'],
-      ['sample-loan', 'Sample bank loan', 'liability']
-    ].map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: new Date().toISOString() })));
+      ['sample-loan', 'Sample bank loan', 'liability'],
+      ['sample-computers', 'Sample computers', 'asset', 3]
+    ].map(([id, name, type, lifeYears]) => ({ id, name, type, active: true, updatedAt: new Date().toISOString(),
+      ...(type === 'asset' ? { lifeYears } : {}) })));
     base.settings.quotationTemplate.customFields = [{ label: 'Design reference', value: 'SAMPLE-001' }];
     base.settings.invoiceTemplate.customFields = [{ label: 'Payment reference', value: 'SAMPLE-INV' }];
     base.settings.quotationTemplate.updatedAt = new Date().toISOString();

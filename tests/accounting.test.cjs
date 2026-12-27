@@ -114,7 +114,7 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
       unallocated:fullData.unallocated.length});
   })()`, context));
   const { quoteArea, quoteTotals, catalogHtml, materialsHtml, previewHtml, ...summary } = result;
-  assert.deepEqual(summary, {balances:[['bank1',11300000],['bank2',4550000],['cash',500000],['sample-bank',400000]],
+  assert.deepEqual(summary, {balances:[['bank1',6300000],['bank2',4550000],['cash',500000],['sample-bank',400000]],
     collections:3000000, spending:1600000, receivables:2000000, advances:3000000, payable:500000,
     counts:[10,13,10,13,10,16], linked:true, linkedProjects:7, matchedProjects:true, multiPackage:true,
     finishes:true, selectedFinishes:true, titledClients:true, leadStatuses:true, customLeadStage:true, projectTasks:true,
@@ -168,7 +168,7 @@ test('demo bookkeeping sample fill creates every ledger account and entry type w
       realBlocked: (() => { window.quoteStudioDemoEnabled = false; const card = renderBookkeepingSampleCard(); window.quoteStudioDemoEnabled = true; return card; })() });
   })()`, context));
   assert.equal(result.ledgers, true);
-  assert.deepEqual(result.types, ['allocation', 'bill', 'expense', 'income', 'liability-in', 'liability-out',
+  assert.deepEqual(result.types, ['allocation', 'asset-buy', 'asset-sell', 'bill', 'expense', 'income', 'liability-in', 'liability-out',
     'owner-in', 'owner-out', 'transfer', 'vendor-payment', 'void']);
   assert.equal(result.accounts, 4);
   assert.equal(result.oldDues, true);
@@ -179,6 +179,9 @@ test('demo bookkeeping sample fill creates every ledger account and entry type w
   assert.match(result.reports['balance-sheet'], /Balanced ✔/);
   assert.match(result.reports['balance-sheet'], /Assets = Liabilities \+ Equity/);
   assert.match(result.reports['balance-sheet'], /Director loan/);
+  assert.match(result.reports['balance-sheet'], /Office furniture \(book value after depreciation\)/);
+  assert.match(result.reports['profit-loss'], /Depreciation on assets/);
+  assert.match(result.reports['profit-loss'], /Gain on sale of assets|Loss on sale/);
   assert.match(result.reports['profit-loss'], /Monthly profit trend/);
   assert.match(result.reports['profit-loss'], /Where the money went/);
   assert.match(result.reports['profit-loss'], /Design consultation fees|Site labour/);
@@ -285,6 +288,61 @@ test('vendor bills list each bill as a row with amounts and an on-demand payment
   assert.match(result.closed, />Reverse bill</);
   assert.doesNotMatch(result.closed, /data-bookkeeping-form="vendor-payment"/);
   assert.match(result.open, /data-bookkeeping-form="vendor-payment"[\s\S]*name="billId" value="bill"[\s\S]*name="amount"[^>]*value="30\.00"[\s\S]*name="vendorId"/);
+});
+
+test('asset purchases are depreciated straight-line, sold or written off, and keep the balance sheet balanced', () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key]; } };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseCategories = normalizeExpenseCategories([...defaultExpenseCategories(),
+      {id:'computers',name:'Computers',type:'asset',lifeYears:1,active:true,updatedAt:''}]);
+    const ledger = {ledgerAccountId:'computers',ledgerAccountName:'Computers'};
+    const asset = makeEntry('asset-buy','pc',{date:'2025-01-01',accountId:'bank1',description:'Laptop',amountCents:3650,lifeMonths:12,...ledger});
+    const old = makeEntry('asset-buy','old',{date:'2024-01-01',accountId:'',description:'Old desk',amountCents:7300,lifeMonths:24,...ledger});
+    const sale = makeEntry('asset-sell','sale',{date:'2025-07-02',accountId:'cash',assetId:'old',amountCents:5000,...ledger});
+    state.bookkeeping = normalizeBookkeeping({...book,entries:[...book.entries,asset,old,sale,
+      makeEntry('allocation','alloc-2',{invoiceId:'invoice',paymentId:'unallocated',accountId:'bank1'}),
+      makeEntry('allocation','alloc-3',{invoiceId:'invoice',paymentId:'later',accountId:'bank1'})]});
+    const all = {preset:'all',start:'',end:''};
+    const data = bookkeepingData(state,all,'2025-07-02');
+    const sheet = renderBookkeepingReport('balance-sheet',all);
+    const rows = Object.fromEntries(data.assetRows.map((row) => [row.id,{book:row.bookValueCents,dep:row.accumulatedCents,result:row.saleResultCents}]));
+    const invalid = (entries) => { try { normalizeBookkeeping({...book,entries:[...book.entries,...entries]}); return false; } catch { return true; } };
+    driveHistoryReady = true; saveState = () => true; showView = () => {};
+    let message = ''; showToast = (text) => { message = text; };
+    voidBookkeepingEntry('old');
+    const voidBlocked = message;
+    saveBookkeepingAsset({dataset:{bookkeepingAsset:'sell'},reportValidity:()=>true,values:{assetId:'pc',date:'2025-07-02',amount:'0',accountId:''}});
+    const writeOff = state.bookkeeping.entries.at(-1);
+    bookkeepingTab = 'assets';
+    return JSON.stringify({rows,depreciation:data.depreciationCents,gain:data.assetGainCents,loss:data.assetLossCents,
+      openingAssets:data.openingAssetsCents,bank1:data.balances.get('bank1'),cash:data.balances.get('cash'),
+      preOpeningWithAccount:invalid([{...old,accountId:'bank1'}]),secondSale:invalid([asset,old,sale,{...sale,id:'sale2'}]),
+      saleBeforePurchase:invalid([asset,{...sale,assetId:'pc',date:'2024-12-31'}]),voidBlocked,writeOff,
+      afterWriteOff:bookkeepingData(state,all,'2025-07-02').assetLossCents,
+      sheet,writtenOffSheet:renderBookkeepingReport('balance-sheet',all),pl:renderBookkeepingReport('profit-loss',all),tab:renderBookkeeping()});
+  })()`, context));
+  // 182 of 365 days used; the old desk is 548 of 731 days into a 2-year life when sold.
+  assert.deepEqual(result.rows, { pc: { book: 1830, dep: 1820, result: 0 }, old: { book: 0, dep: 5473, result: 3173 } });
+  assert.equal(result.depreciation, 1820 + 5473 - 3645);
+  assert.equal(result.openingAssets, 7300 - 3645);
+  assert.deepEqual([result.gain, result.loss], [3173, 0]);
+  assert.equal(result.bank1, 8800 + 1200 - 3650);
+  assert.equal(result.cash, 500 + 5000);
+  assert.deepEqual([result.preOpeningWithAccount, result.secondSale, result.saleBeforePurchase], [true, true, true]);
+  assert.match(result.voidBlocked, /Reverse this asset’s sale or write-off before reversing the purchase/);
+  assert.equal(result.writeOff.type, 'asset-sell');
+  assert.equal(result.writeOff.accountId, '');
+  assert.equal(result.afterWriteOff, 1830);
+  assert.match(result.sheet, /Balanced ✔/);
+  assert.match(result.sheet, /Computers \(book value after depreciation\)/);
+  assert.match(result.writtenOffSheet, /Balanced ✔/);
+  assert.doesNotMatch(result.writtenOffSheet, /Computers \(book value/);
+  assert.match(result.pl, /Depreciation on assets/);
+  assert.match(result.pl, /Loss on sale \/ write-off of assets/);
+  assert.match(result.tab, /Asset register/);
+  assert.match(result.tab, /Written off 2025-07-02/);
 });
 
 test('added banks start on their own dates and reject transactions before opening', () => {
@@ -914,8 +972,8 @@ test('both sample paths use the configured ledger accounts for expenses, income 
     const base = makeDefaultState();
     base.settings.expenseCategories.push(...[
       ['contractor','Contractor','expense'],['rent','Office rent','expense'],['payroll','Payroll','expense'],
-      ['fees','Consultation fees','income'],['bank-loan','Bank loan','liability']
-    ].map(([id,name,type]) => ({id,name,type,active:true,updatedAt:new Date().toISOString()})));
+      ['fees','Consultation fees','income'],['bank-loan','Bank loan','liability'],['computers','Computers','asset']
+    ].map(([id,name,type]) => ({id,name,type,active:true,updatedAt:new Date().toISOString(),...(type === 'asset' ? {lifeYears:3} : {})})));
     return JSON.stringify([makeSampleHistory(base),makeDemoData()].map((sample) => {
       const data = bookkeepingData(sample,{preset:'all',start:'',end:''},localDateString());
       const ledger = sample.bookkeeping.entries.filter((entry) => entry.ledgerAccountId);
@@ -934,7 +992,7 @@ test('both sample paths use the configured ledger accounts for expenses, income 
     }));
   })()`, context));
   for (const result of results) assert.deepEqual(result, {
-    accounts:true,custom:true,kinds:['expense','income','liability-in','liability-out'],vendorProjects:true,
+    accounts:true,custom:true,kinds:['asset-buy','expense','income','liability-in','liability-out'],vendorProjects:true,
     spending:1600000,otherIncome:150000,liabilities:1500000,pending:500000,unallocated:0,workSplit:true
   });
 });
@@ -1367,7 +1425,7 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
     const duplicate=message;
     saveExpenseCategory(form({id:category.id,name:'Changed type',type:'income',active:'on'}));
     const immutable=message;
-    saveExpenseCategory(form({name:'Fixed assets',type:'asset',active:'on'}));
+    saveExpenseCategory(form({name:'Owner equity',type:'equity',active:'on'}));
     const otherType=message;
     saveState=()=>false;
     saveExpenseCategory(form({id:category.id,name:'Unsaved',type:'expense',active:'on'}));
@@ -1390,7 +1448,7 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
   assert.equal(result.disabled.active, false);
   assert.match(result.duplicate, /unique/);
   assert.match(result.immutable, /type cannot be changed/);
-  assert.match(result.otherType, /Income, Expense or Liability/);
+  assert.match(result.otherType, /Income, Expense, Liability or Asset/);
   assert.equal(result.rollback, true);
   assert.match(result.denied, /Only an Admin/);
   assert.deepEqual(result.types, ['expense', 'expense', 'expense', 'expense', 'income', 'income', 'liability', 'liability']);
@@ -1400,7 +1458,8 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
     ['other-income', 'income', true], ['loans', 'liability', true]]);
   assert.match(result.html, /Rent and utilities \(disabled\)/);
   assert.match(result.html, /<h3>Income accounts<\/h3>[\s\S]*Consultation fees[\s\S]*<h3>Liability accounts<\/h3>[\s\S]*Bank loan/);
-  assert.doesNotMatch(result.html, /Vendor payment - project required|<option value="(?:asset|equity)"/);
+  assert.doesNotMatch(result.html, /Vendor payment - project required|<option value="equity"/);
+  assert.match(result.html, /<option value="asset">Asset<\/option>[\s\S]*name="lifeYears"/);
 });
 
 test('ledger accounts drive the entry form and reports keep the account name saved with each entry', () => {
