@@ -208,9 +208,13 @@ test('bookkeeping calculates period activity, allocations, partial bills and his
   assert.match(result.reports.income, /Customer income is counted as work is completed/);
   assert.match(result.reports.liabilities, /What the business owes as of 2025-01-31/);
   assert.match(result.reports['profit-loss'], /Income is counted when work is completed, not when money arrives/);
-  assert.match(result.reports['profit-loss'], /Expenses paid: <strong>₹30\.00<\/strong>/);
+  assert.match(result.reports['profit-loss'], /Vendor bills \(project costs, by bill date\)<\/td><td>₹50\.00/);
+  assert.match(result.reports['profit-loss'], /Salary expense<\/td><td>₹10\.00/);
+  assert.match(result.reports['profit-loss'], /Net loss<\/strong><\/td><td><strong>-₹60\.00/);
   assert.match(result.reports.owners, /Contributions/);
-  assert.match(result.reports['balance-sheet'], /not a formal balance sheet/i);
+  assert.match(result.reports['balance-sheet'], /Not balanced: difference of -₹5\.00[\s\S]*unallocated/);
+  assert.match(result.reports['balance-sheet'], /Vendor bills due<\/td><td>₹30\.00/);
+  assert.match(result.reports['balance-sheet'], /Opening capital \(as of 2025-01-01\)<\/td><td>₹90\.00/);
 });
 
 test('added banks start on their own dates and reject transactions before opening', () => {
@@ -914,10 +918,11 @@ test('customer receipts stay a liability until project work is recorded, then be
   assert.ok(result.reports.liabilities.includes(`Customer advances</div><div class="stat-value">${ten}<`));
   assert.ok(result.reports.liabilities.includes(`<td>${twenty}</td><td>${ten}</td><td>${ten}</td>`));
   assert.ok(result.reports.income.includes(`<td>50%</td><td>${fifty}</td><td>${fifty}</td>`));
-  assert.ok(result.reports['profit-loss'].includes(`Customer income (work completed): <strong>${fifty}</strong>`));
+  assert.ok(result.reports['profit-loss'].includes(`Customer income (work completed)</td><td>${fifty}</td>`));
   assert.ok(result.reports['profit-loss'].includes(`Money received from customers in this period: ${twenty}`));
-  assert.ok(result.reports['balance-sheet'].includes(`Due from customers for work done: <strong>${thirty}</strong>`));
-  assert.ok(result.reports['balance-sheet'].includes(`Net of listed amounts: <strong>${fifty}</strong>`));
+  assert.ok(result.reports['balance-sheet'].includes(`Due from customers for work done</td><td>${thirty}</td>`));
+  assert.ok(result.reports['balance-sheet'].includes(`Total equity</strong></td><td><strong>${fifty}</strong>`));
+  assert.match(result.reports['balance-sheet'], /Balanced ✔/);
   assert.ok(result.reports['balance-sheet'].includes(`payment pending): ${eighty}`));
   assert.ok(result.accounts.includes(`Customer advances held (liability)</div><div class="stat-value">${zero}<`));
   assert.match(result.unlinkedReport, /1 invoice\(s\) have no single linked project/);
@@ -1205,14 +1210,25 @@ test('old project dues can be billed and paid without a project, customer or inv
     const payment=state.bookkeeping.entries.at(-1);
     const data=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
     const report=bookkeepingVendorReportData(data,{preset:'all',start:'',end:''},'2025-01-31');
+    invoice.payments=invoice.payments.filter((entry)=>['old','paid'].includes(entry.id));
+    hasPermission=()=>true;
+    businessReportPeriod=period;
+    const reports={};
+    for (const tab of ['profit-loss','balance-sheet']) { businessReportTab=tab; reports[tab]=renderReports(); }
+    const periodData=bookkeepingData(state,period,period.end);
     return JSON.stringify({bill:[bill.type,bill.projectId,bill.projectName],payment:[payment.type,payment.projectId],
-      projectsUnchanged:projects===state.projects.length,
+      projectsUnchanged:projects===state.projects.length,reports,billExpense:periodData.billExpenseCents,
       group:report.groups.find((group)=>group.vendor==='Shankar Timbers')});
   })()`, context));
   assert.deepEqual(result.bill, ['bill', 'old-project-dues', 'Old projects – pending dues']);
   assert.deepEqual(result.payment, ['vendor-payment', 'old-project-dues']);
   assert.equal(result.projectsUnchanged, true);
   assert.deepEqual(result.group, { vendor: 'Shankar Timbers', project: 'Old projects – pending dues', billed: 5000, paid: 2000, pending: 3000, periodPaid: 2000 });
+  assert.equal(result.billExpense, 5000);
+  assert.match(result.reports['profit-loss'], /Vendor bills \(project costs, by bill date\)<\/td><td>₹50\.00/);
+  assert.match(result.reports['balance-sheet'], /Balanced ✔/);
+  assert.match(result.reports['balance-sheet'], /Vendor bills due<\/td><td>₹60\.00/);
+  assert.match(result.reports['balance-sheet'], /Old project dues recorded after opening[^<]*<\/td><td>-₹50\.00/);
 });
 
 test('dashboard reports recorded bank balances and accepted order values without adding linked invoices twice', () => {
@@ -1361,8 +1377,8 @@ test('ledger accounts drive the entry form and reports keep the account name sav
   assert.doesNotMatch(result.reports.spending, /Renamed rent<\/td>/);
   assert.match(result.reports.income, /Consultation fees/);
   assert.match(result.reports.income, /Other income in period: ₹12\.50/);
-  assert.match(result.reports['profit-loss'], /Other income: <strong>₹12\.50<\/strong>/);
-  assert.match(result.reports['profit-loss'], /Expenses paid: <strong>₹42\.50<\/strong>/);
+  assert.match(result.reports['profit-loss'], /Other income<\/td><td>₹12\.50/);
+  assert.match(result.reports['profit-loss'], /Total expenses<\/strong><\/td><td><strong>₹72\.50/);
   assert.equal(result.persisted, 'Office rent');
 });
 

@@ -1108,6 +1108,8 @@ function bookkeepingData(data, period, through) {
   const incomeStart = period.preset === 'all' || !validAccountingDate(period.start) || period.start < book.openingDate
     ? book.openingDate : period.start;
   const beforeIncomeStart = previousAccountingDate(incomeStart);
+  const beforeOpening = previousAccountingDate(book.openingDate);
+  let openingCustomerNetCents = 0;
   const receipts = [];
   const customerRows = [];
   let missingPaymentDates = 0;
@@ -1116,6 +1118,7 @@ function bookkeepingData(data, period, through) {
   for (const invoice of data.invoices.filter((item) => item.snapshot.companyDetails.currency === book.currency)) {
     const issued = invoice.snapshot.issueDate;
     let receivedThrough = 0;
+    let receivedBeforeOpening = 0;
     for (const payment of invoice.payments) {
       const cents = invoicePaymentCents(invoice, payment);
       if (!validAccountingDate(payment.date)) {
@@ -1124,6 +1127,7 @@ function bookkeepingData(data, period, through) {
       }
       if (payment.date > through) continue;
       receivedThrough += cents;
+      if (payment.date < book.openingDate) receivedBeforeOpening += cents;
       let accountId = allocations.get(`${invoice.id}\u0000${payment.id}`) || '';
       const invalidAccountId = accountId && payment.date >= book.openingDate && payment.date < accountDates.get(accountId) ? accountId : '';
       if (invalidAccountId) accountId = '';
@@ -1145,6 +1149,9 @@ function bookkeepingData(data, period, through) {
     const earned = Math.round(total * workPercent / 100);
     const earnedBefore = project && issued <= beforeIncomeStart
       ? Math.round(total * projectWorkPercentAt(project, beforeIncomeStart) / 100) : 0;
+    const earnedAtOpening = project && issued <= beforeOpening
+      ? Math.round(total * projectWorkPercentAt(project, beforeOpening) / 100) : 0;
+    openingCustomerNetCents += earnedAtOpening - receivedBeforeOpening;
     customerRows.push({ invoiceId: invoice.id, number: invoice.number, party: invoice.clientName,
       projectName: project ? project.name : '', linked: Boolean(project), totalCents: total, receivedCents: receivedThrough,
       workPercent, earnedCents: earned, periodEarnedCents: earned - earnedBefore,
@@ -1181,8 +1188,17 @@ function bookkeepingData(data, period, through) {
   const spending = periodEntries.filter((entry) => BOOK_EXPENSE_TYPES.includes(entry.type));
   const otherIncome = periodEntries.filter((entry) => entry.type === 'income');
   const unallocated = receipts.filter((entry) => entry.date >= book.openingDate && !entry.accountId);
+  // Accrual view: vendor bills are costs on their bill date; paying a bill only settles the liability.
+  const priorPeriodBill = (bill) => bill.date < book.openingDate || bill.projectId === OLD_DUES_PROJECT.id;
+  const billExpenses = bills.filter((bill) => !priorPeriodBill(bill) && dateInReportPeriod(bill.date, period));
+  const directExpenses = spending.filter((entry) => entry.type !== 'vendor-payment');
+  const openingBillsCents = sum(bills.filter((bill) => bill.date < book.openingDate));
+  const oldDuesAfterOpeningCents = sum(bills.filter((bill) => bill.date >= book.openingDate && bill.projectId === OLD_DUES_PROJECT.id));
+  const openingCashCents = book.accounts.reduce((total, account) => total + (through >= accountDates.get(account.id) ? account.openingCents : 0), 0);
   return { book, entries, balances, receipts, periodReceipts, periodEntries, spending, otherIncome, billRows, customerRows,
-    liabilities: [...liabilities.values()], unlinkedInvoices,
+    liabilities: [...liabilities.values()], unlinkedInvoices, billExpenses, directExpenses,
+    billExpenseCents: sum(billExpenses), directExpenseCents: sum(directExpenses),
+    openingCashCents, openingBillsCents, oldDuesAfterOpeningCents, openingCustomerNetCents,
     collectionsCents: sum(periodReceipts), spendingCents: sum(spending), otherIncomeCents: sum(otherIncome),
     customerIncomeCents: sum(customerRows, 'periodEarnedCents'), liabilitiesCents: sum([...liabilities.values()], 'balanceCents'),
     receivables: sum(customerRows, 'pendingCents'), workDue: sum(customerRows, 'workDueCents'),
@@ -4420,6 +4436,7 @@ function bookkeepingEntry(type, values = {}) {
 }
 
 // Reserved bucket for vendor debts from projects that predate the app, so no dummy customer/invoice/project is needed.
+// These bills are prior-period costs: balance-sheet liabilities that never enter profit & loss.
 const OLD_DUES_PROJECT = { id: 'old-project-dues', name: 'Old projects – pending dues' };
 
 function bookkeepingVendorProject(read, bill = null) {
@@ -4879,29 +4896,60 @@ function renderBookkeepingReport(tab, period) {
     } else if (tab === 'profit-loss') {
       title = 'Profit & loss';
       const income = data.customerIncomeCents + data.otherIncomeCents;
-      content = `<p>Income is counted when work is completed, not when money arrives. Expenses are counted when paid. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is not a statutory or tax statement.</p>
-        <p>Customer income (work completed): <strong>${format(data.customerIncomeCents)}</strong></p><p>Other income: <strong>${format(data.otherIncomeCents)}</strong></p>
-        <p>Expenses paid: <strong>${format(data.spendingCents)}</strong></p>
-        <p>Profit / loss: <strong>${format(income - data.spendingCents)}</strong></p>
-        <p class="field-help">Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income.</p>`;
+      const expenses = data.billExpenseCents + data.directExpenseCents;
+      const groups = new Map();
+      for (const entry of data.directExpenses) groups.set(bookkeepingLedgerName(entry), (groups.get(bookkeepingLedgerName(entry)) || 0) + entry.amountCents);
+      const line = (label, cents, strong = false) => `<tr><td>${strong ? `<strong>${label}</strong>` : label}</td><td>${strong ? `<strong>${format(cents)}</strong>` : format(cents)}</td></tr>`;
+      const rows = [
+        '<tr><th colspan="2">Income</th></tr>',
+        line('Customer income (work completed)', data.customerIncomeCents), line('Other income', data.otherIncomeCents),
+        line('Total income', income, true),
+        '<tr><th colspan="2">Expenses</th></tr>',
+        line('Vendor bills (project costs, by bill date)', data.billExpenseCents),
+        ...[...groups].map(([label, cents]) => line(escapeHtml(label), cents)),
+        line('Total expenses', expenses, true),
+        line(income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, true)
+      ].join('');
+      content = `<p>Income is counted when work is completed, not when money arrives. Vendor bills are costs on their bill date; paying a bill only reduces vendor dues. Other expenses are counted when paid. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is a management report, not a statutory or tax statement.</p>
+        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="field-help">Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
     } else if (tab === 'owners') {
       title = 'Owners';
       const contributions = data.periodEntries.filter((entry) => entry.type === 'owner-in');
       const withdrawals = data.periodEntries.filter((entry) => entry.type === 'owner-out');
       content = `<p>Contributions: <strong>${format(sum(contributions))}</strong> · Withdrawals: <strong>${format(sum(withdrawals))}</strong></p>${table(itemRows([...contributions, ...withdrawals]))}`;
     } else if (tab === 'balance-sheet') {
-      title = 'Balance sheet (simplified)';
-      const cash = [...data.balances.values()].reduce((total, balance) => total + balance, 0);
-      const net = cash + data.workDue - payable - data.customerAdvances - data.liabilitiesCents;
-      if (![cash, payable, net].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
-      content = `<p>Snapshot as of ${escapeHtml(through)} using current invoice details and recorded project work. It excludes unrecorded assets, taxes and opening owner equity; it is not a formal balance sheet.</p>
-        <h3>What the business has</h3>
-        <p>Cash and bank: <strong>${format(cash)}</strong></p><p>Due from customers for work done: <strong>${format(data.workDue)}</strong></p>
-        <h3>What the business owes (liabilities)</h3>
-        <p>Customer advances: <strong>${format(data.customerAdvances)}</strong></p><p>Vendor dues: <strong>${format(payable)}</strong></p>
-        <p>Other liabilities: <strong>${format(data.liabilitiesCents)}</strong></p>
-        <p>Net of listed amounts: <strong>${format(net)}</strong></p>
-        <p class="field-help">Invoice balance still to be received (payment pending): ${format(data.receivables)}. This includes work not yet done, so it is not counted above.</p>`;
+      title = 'Balance sheet';
+      // Equity always uses everything since the opening date, whatever report period is selected.
+      const all = period.preset === 'all' ? data : bookkeepingData(state, { preset: 'all', start: '', end: '' }, through);
+      const allPayable = all.billRows.reduce((total, bill) => total + bill.dueCents, 0);
+      const cash = [...all.balances.values()].reduce((total, balance) => total + balance, 0);
+      const assets = cash + all.workDue;
+      const liabilities = all.customerAdvances + allPayable + all.liabilitiesCents;
+      const ownerIn = sum(all.periodEntries.filter((entry) => entry.type === 'owner-in'));
+      const ownerOut = sum(all.periodEntries.filter((entry) => entry.type === 'owner-out'));
+      const openingCapital = all.openingCashCents + all.openingCustomerNetCents - all.openingBillsCents;
+      const profit = all.customerIncomeCents + all.otherIncomeCents - all.billExpenseCents - all.directExpenseCents;
+      const equity = openingCapital + ownerIn - ownerOut - all.oldDuesAfterOpeningCents + profit;
+      const difference = assets - liabilities - equity;
+      if (![cash, assets, liabilities, equity, difference].every(Number.isSafeInteger)) throw new Error('Bookkeeping totals exceed the supported precision.');
+      const line = (label, cents, strong = false) => `<tr><td>${strong ? `<strong>${label}</strong>` : label}</td><td>${strong ? `<strong>${format(cents)}</strong>` : format(cents)}</td></tr>`;
+      const section = (heading, rows) => `<tr><th colspan="2">${heading}</th></tr>${rows.join('')}`;
+      const rows = [
+        section('Assets', [...book.accounts.map((account) => line(escapeHtml(account.name), all.balances.get(account.id))),
+          line('Due from customers for work done', all.workDue), line('Total assets', assets, true)]),
+        section('Liabilities', [line('Vendor bills due', allPayable), line('Customer advances', all.customerAdvances),
+          ...all.liabilities.map((entry) => line(escapeHtml(entry.name), entry.balanceCents)), line('Total liabilities', liabilities, true)]),
+        section('Owner equity', [line(`Opening capital (as of ${escapeHtml(book.openingDate)})`, openingCapital),
+          line('Owner contributions', ownerIn), line('Owner withdrawals', -ownerOut),
+          ...(all.oldDuesAfterOpeningCents ? [line('Old project dues recorded after opening (earlier years\' costs)', -all.oldDuesAfterOpeningCents)] : []),
+          line(`Profit / loss since ${escapeHtml(book.openingDate)}`, profit), line('Total equity', equity, true)]),
+        line('Total liabilities and equity', liabilities + equity, true)
+      ].join('');
+      content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from the opening account balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
+        <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; assign them to an account in Bookkeeping > Collections.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
+        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="field-help">Invoice balance still to be received (payment pending): ${format(all.receivables)}. This includes work not yet done, so it is not an asset yet.</p>`;
     }
   } catch (error) {
     return `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'The report could not be calculated.')}</p>`;
