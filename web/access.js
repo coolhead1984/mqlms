@@ -8,6 +8,7 @@ const QuoteStudioAccess = (() => {
     ['customers', 'Customers', ['view.customers'], ['customers.edit']],
     ['leads', 'Lead management', ['view.leads'], ['leads.edit', 'leads.export']],
     ['projects', 'Projects', ['view.projects'], ['projects.edit']],
+    ['inventory', 'Factory inventory', ['view.inventory'], ['inventory.edit']],
     ['bookkeeping', 'Bookkeeping', ['view.accounting'], ['accounting.edit']],
     ['reports', 'Reports', ['view.reports'], []],
     ['catalog', 'Line item library', ['view.catalog'], ['catalog.edit']],
@@ -20,6 +21,7 @@ const QuoteStudioAccess = (() => {
     customers: ['customers', 'deletedCustomerIds'],
     leads: ['leads', 'deletedLeadIds'],
     projects: ['projects', 'deletedProjectIds'],
+    inventory: ['inventory'],
     bookkeeping: ['bookkeeping'],
     settings: ['ledgerVendors', 'deletedCatalogItemIds'],
     catalog: ['deletedCatalogItemIds']

@@ -282,6 +282,71 @@ test('a concurrent demo initialization opens the existing sample workspace inste
   assert.equal(demo.remote.calls.filter((url) => url.endsWith('/quote_studio_reset_demo')).length, 1);
 });
 
+test('factory inventory saves opening stock and movements and rejects stale or excessive issues', async () => {
+  const {context,handlers,remote} = harness();
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', context));
+  vm.runInContext("showView('inventory', {syncDrive:false}); window.inventoryNotices=[]; showToast=(text,error)=>inventoryNotices.push({text,error})", context);
+  context.testForm = {dataset:{inventoryForm:'item'},reportValidity:()=>true,
+    values:{name:'18 mm plywood',category:'Plywood',unit:'sheets',quantity:'2.5',date:'2026-01-01'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.equal(remote.data.inventory.items.length, 1);
+  assert.equal(remote.data.inventory.movements[0].quantity, 2500);
+  const itemId = remote.data.inventory.items[0].id;
+  context.testForm = {dataset:{inventoryForm:'movement'},reportValidity:()=>true,
+    values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'Site A',notes:'Issued'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.equal(remote.data.inventory.movements.length, 2);
+  assert.equal(vm.runInContext('inventoryBalances(state.inventory).get(state.inventory.items[0].id)', context), 1250);
+  assert.match(vm.runInContext('renderInventory()', context), /Site A/);
+  context.testForm.values.quantity = '2';
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.equal(remote.data.inventory.movements.length, 2);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /cannot become negative/);
+  remote.data.inventory.movements.push({id:'remote-return',itemId,type:'return',quantity:500,date:'2026-01-02',
+    createdAt:'2026-01-02T23:00:00.000Z',project:'Site B',notes:'',actor:'Other'});
+  remote.revision += 1;
+  context.testForm.values.quantity = '1';
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.equal(remote.data.inventory.movements.length, 3);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /changed elsewhere/);
+
+  const reopened = harness(storage(), true, 'https://project.example', 'real', remote);
+  reopened.handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault() {}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady', reopened.context));
+  assert.equal(vm.runInContext('inventoryBalances(state.inventory).get(state.inventory.items[0].id)', reopened.context), 1750);
+});
+
+test('factory inventory-only roles can open the register and only editors can change it', async () => {
+  for (const access of ['view','edit']) {
+    const {context,handlers,remote} = harness(storage(), 'designer');
+    remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
+    remote.modules = {inventory:access};
+    remote.revision = 1;
+    remote.projectRead = ({version,workspaceResetId,inventory,settings}) => ({
+      version,workspaceResetId,inventory,settings:{companyName:settings.companyName,currency:settings.currency}
+    });
+    handlers.submit.find((entry) => entry.capture).handler({
+      target:{id:'webSignInForm',values:{email:'stock@example.test',password:'password'},querySelector:()=>({disabled:false})},
+      preventDefault() {}
+    });
+    await waitFor(() => vm.runInContext('driveHistoryReady', context));
+    assert.equal(vm.runInContext('currentView', context), 'inventory');
+    assert.equal(vm.runInContext("renderInventory().includes('data-inventory-form')", context), access === 'edit');
+    context.testForm = {dataset:{inventoryForm:'item'},reportValidity:()=>true,
+      values:{name:'Hinges',category:'Hardware',unit:'pieces',quantity:'4',date:'2026-01-01'}};
+    await vm.runInContext('saveInventoryForm(testForm)', context);
+    assert.equal(remote.data.inventory.items.length, access === 'edit' ? 1 : 0);
+    if (access === 'edit') assert.deepEqual(Object.keys(remote.lastWrite), ['inventory']);
+  }
+});
+
 test('bookkeeping setup and entries persist through the web workspace and reload', async () => {
   const { context, handlers, remote } = harness();
   const submit = handlers.submit.find((entry) => entry.capture).handler;

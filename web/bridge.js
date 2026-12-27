@@ -172,7 +172,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       : page === 'site-work' ? window.quoteStudioSiteWorkAvailable()
         : page === 'whatsapp' ? window.quoteStudioWhatsAppAvailable()
         : page === 'utility-tools' ? window.quoteStudioUtilityToolsAvailable() : hasPermission(permissionForView(page));
-    const home = ['dashboard','quotes','invoices','leads','customers','projects','bookkeeping','reports','catalog','settings','project-files','site-work','whatsapp']
+    const home = ['dashboard','quotes','invoices','leads','customers','projects','inventory','bookkeeping','reports','catalog','settings','project-files','site-work','whatsapp']
       .find(canOpen);
     if (driveHistoryReady && !home) {
       updateNavigation();

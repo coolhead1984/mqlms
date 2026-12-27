@@ -9124,6 +9124,11 @@ td > span.field-help,
   border-bottom: 1px solid var(--line);
 }
 
+.wa-thread-head > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .wa-thread-head span {
   display: block;
   color: var(--muted);

@@ -2,7 +2,10 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const access = require('../web/access.js');
 
 async function fixture(options = {}) {
@@ -120,6 +123,7 @@ test('free-text replies are allowed only within 24 hours of the last customer me
   assert.equal((await request(reply)).status, 409);
   state.lastInbound = '2025-01-02T08:00:00Z';
   assert.equal((await request(reply)).status, 202);
+  assert.match(state.calls.findLast(({target}) => target.includes('select=created_at')).target, /group_id=is\.null/);
   assert.deepEqual(JSON.parse(graphCalls(state)[0].request.body).text, {body:'Thanks, we will visit tomorrow.', preview_url:false});
   assert.equal(state.logged[0].kind, 'reply');
 });
@@ -198,11 +202,67 @@ test('the WhatsApp payment inbox needs Bookkeeping access, reports conflicts and
     context:{message_id:'wamid.g1'}, text:{body:'✅ Booked in accounts: ₹100 paid to X', preview_url:false}});
   assert.equal(state.calls.at(-1).request.method, 'PATCH');
 
-  // The customer inbox leaves group posts out.
+  // WhatsApp viewers can see group posts, but cannot access the bookkeeping inbox.
   state.modules = {whatsapp:'view'};
-  assert.equal((await request({action:'list'})).status, 200);
-  assert.match(state.calls.findLast(({target}) => target.includes('/quote_studio_whatsapp_messages?select=id,')).target, /group_id=is\.null/);
+  const direct = {id:'direct', contact:'919876543210', group_id:null};
+  const group = {id:'group', contact:'919876543210', group_id:'Grp_1='};
+  const originalExtra = state.extra;
+  state.extra = (target, req) => target.includes('select=id,') && target.includes('group_id=is.null') ? Response.json([direct])
+    : target.includes('select=id,') && target.includes('group_id=not.is.null') ? Response.json([group]) : originalExtra(target, req);
+  const inbox = await request({action:'list'});
+  assert.equal(inbox.status, 200);
+  assert.deepEqual(await inbox.json(), {messages:[direct, group]});
+  const queries = state.calls.filter(({target}) => target.includes('/quote_studio_whatsapp_messages?select=id,')).map(({target}) => target);
+  assert.ok(queries.some((target) => target.includes('group_id=is.null') && target.includes('limit=500')));
+  assert.ok(queries.some((target) => target.includes('group_id=not.is.null') && target.includes('direction=eq.in') && target.includes('limit=500')));
   assert.equal((await request({action:'payments-list'})).status, 403);
+});
+
+test('the customer inbox separates group posts from direct conversations and makes groups read-only', async () => {
+  const handlers = {}, container = {innerHTML:'', querySelector:() => null};
+  class Element {
+    constructor(key) { this.dataset = {waSelect:key}; }
+    closest(selector) { return selector === '[data-wa-select]' ? this : null; }
+  }
+  const now = new Date().toISOString();
+  const base = {direction:'in', contact:'919876543210', contact_name:'Asha', kind:'inbound', status:'received', created_at:now};
+  const messages = [
+    {...base, id:'direct', group_id:null, body:'Direct message'},
+    {...base, id:'group-one', group_id:'Grp_1=', body:'Group message'},
+    {...base, id:'group-one-again', group_id:'Grp_1=', contact:'919876543211', contact_name:'Ravi <Team>', body:'Another sender'},
+    {...base, id:'group-two', group_id:'Grp_2=', contact_name:'Ravi', body:'Another group'},
+    {...base, id:'bad', group_id:'invalid group', body:'Invalid group'}
+  ];
+  const context = vm.createContext({
+    Element, HTMLFormElement:class {}, SETTINGS_PAGES:[], settingsPage:'studio', currentView:'whatsapp',
+    setDriveStatus:() => {}, renderSettings:() => '', setInterval:() => 1, queueMicrotask,
+    document:{getElementById:() => null, querySelectorAll:() => [], addEventListener:(type, handler) => {handlers[type] = handler;}, activeElement:null},
+    pageContent:{querySelector:(selector) => selector === '[data-wa-inbox]' ? container : null},
+    escapeHtml:(value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  });
+  context.window = context;
+  context.quoteStudioWhatsAppAvailable = () => true;
+  context.client = {whatsApp:async ({action}) => action === 'status'
+    ? {configured:true, canSend:true, kinds:[]} : {messages}};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'whatsapp.js'), 'utf8'), context);
+  vm.runInContext("installQuoteStudioWhatsApp({client,userId:()=> 'user',workspace:()=> 'real',sessionVersion:()=>1,isAdmin:()=>false})", context);
+  vm.runInContext('renderQuoteStudioWhatsApp()', context);
+  await new Promise(setImmediate);
+  assert.match(container.innerHTML, /3 conversation\(s\)/);
+  assert.match(container.innerHTML, /Group · Grp_1=/);
+  assert.doesNotMatch(container.innerHTML, /Invalid group/);
+  handlers.click({target:new Element('group:Grp_1=')});
+  assert.match(container.innerHTML, /Group message/);
+  assert.match(container.innerHTML, /<strong>Asha<\/strong>/);
+  assert.match(container.innerHTML, /<strong>Ravi &lt;Team&gt;<\/strong>/);
+  assert.match(container.innerHTML, /Group conversations are read-only here/);
+  assert.doesNotMatch(container.innerHTML, /data-wa-reply/);
+  handlers.click({target:new Element('direct:919876543210')});
+  const directThread = container.innerHTML.match(/<ol class="wa-thread">([\s\S]*?)<\/ol>/)[1];
+  assert.match(directThread, /Direct message/);
+  assert.doesNotMatch(directThread, /Group message|Another sender/);
+  assert.match(container.innerHTML, /data-wa-reply/);
+  assert.doesNotMatch(container.innerHTML, /Group conversations are read-only here/);
 });
 
 test('the browser copy of WhatsApp message fields matches the server order', async () => {

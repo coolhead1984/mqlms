@@ -113,11 +113,13 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
   const conversations = () => {
     const map = new Map();
     for (const message of messages) {
-      const entry = map.get(message.contact) || {contact:message.contact, name:'', items:[], lastInbound:0};
+      const groupId = message.group_id || '';
+      const key = groupId ? `group:${groupId}` : `direct:${message.contact}`;
+      const entry = map.get(key) || {key, groupId, contact:message.contact, name:'', items:[], lastInbound:0};
       entry.items.push(message);
-      if (!entry.name && message.contact_name) entry.name = message.contact_name;
+      if (!groupId && !entry.name && message.contact_name) entry.name = message.contact_name;
       if (message.direction === 'in') entry.lastInbound = Math.max(entry.lastInbound, Date.parse(message.created_at) || 0);
-      map.set(message.contact, entry);
+      map.set(key, entry);
     }
     return [...map.values()].map((entry) => ({...entry, items:entry.items.sort((a, b) => a.created_at.localeCompare(b.created_at))}))
       .sort((a, b) => b.items.at(-1).created_at.localeCompare(a.items.at(-1).created_at));
@@ -125,6 +127,7 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
 
   const validMessage = (message) => message && typeof message === 'object' && typeof message.id === 'string'
     && ['in','out'].includes(message.direction) && /^[1-9][0-9]{7,14}$/.test(message.contact || '')
+    && (message.group_id == null || (typeof message.group_id === 'string' && /^[A-Za-z0-9_=+/-]{1,256}$/.test(message.group_id)))
     && typeof message.created_at === 'string' && Number.isFinite(Date.parse(message.created_at));
 
   const refresh = async () => {
@@ -149,10 +152,11 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
 
   const threadMarkup = (conversation) => {
     if (!conversation) return '<p class="wa-empty">Choose a conversation.</p>';
-    const canReply = info?.canSend && info?.configured && Date.now() - conversation.lastInbound < replyWindow;
+    const canReply = !conversation.groupId && info?.canSend && info?.configured && Date.now() - conversation.lastInbound < replyWindow;
     return `<div class="wa-thread-head"><button class="table-action wa-back" type="button" data-wa-select="">Back</button>
-        <div><strong>${escapeHtml(conversation.name || `+${conversation.contact}`)}</strong><span>+${escapeHtml(conversation.contact)}</span></div></div>
+        <div><strong>${escapeHtml(conversation.groupId ? 'WhatsApp group' : conversation.name || `+${conversation.contact}`)}</strong><span>${escapeHtml(conversation.groupId || `+${conversation.contact}`)}</span></div></div>
       <ol class="wa-thread">${conversation.items.map((message) => `<li class="wa-bubble wa-${message.direction}${message.status === 'failed' ? ' wa-failed' : ''}">
+        ${conversation.groupId ? `<strong>${escapeHtml(message.contact_name || `+${message.contact}`)}</strong>` : ''}
         ${message.kind && KINDS[message.kind] ? `<span class="wa-kind">${escapeHtml(KINDS[message.kind].label)}</span>` : ''}
         <p>${escapeHtml(message.body || '')}</p>
         <span class="wa-meta">${escapeHtml(when(message.created_at))}${message.direction === 'out' ? ` · ${escapeHtml(statusLabel[message.status] || message.status || '')}` : ''}${message.created_by ? ` · ${escapeHtml(message.created_by)}` : ''}</span>
@@ -161,22 +165,22 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
           <label class="wa-visually-hidden" for="waReplyText">Reply</label>
           <textarea class="form-control" id="waReplyText" name="text" rows="2" maxlength="4096" required placeholder="Type a reply">${escapeHtml(replyDraft)}</textarea>
           <button class="button button-primary button-small" type="submit" ${replying ? 'disabled' : ''}>Send</button></form>`
-        : `<p class="wa-note">${info?.canSend ? 'Free-text replies open for 24 hours after the customer messages you. Otherwise send an approved template from the invoice, quotation, project or lead.' : 'Your role can view WhatsApp messages but cannot send them.'}</p>`}`;
+        : `<p class="wa-note">${conversation.groupId ? 'Group conversations are read-only here.' : info?.canSend ? 'Free-text replies open for 24 hours after the customer messages you. Otherwise send an approved template from the invoice, quotation, project or lead.' : 'Your role can view WhatsApp messages but cannot send them.'}</p>`}`;
   };
 
   const inboxMarkup = () => {
     const list = conversations();
-    if (selected && !list.some((entry) => entry.contact === selected)) selected = '';
-    const active = list.find((entry) => entry.contact === selected);
+    if (selected && !list.some((entry) => entry.key === selected)) selected = '';
+    const active = list.find((entry) => entry.key === selected);
     const status = listError || infoError || (!loaded ? 'Loading messages...' : `${list.length} conversation(s).`);
     return `<p class="wa-status" role="status" aria-live="polite">${escapeHtml(status)}</p>
       ${info && !info.configured ? `<p class="cloud-migration-note">WhatsApp Business is not connected on the server yet.${isAdmin() ? ' Open Settings > WhatsApp Business for the setup steps.' : ' Ask an Admin to finish the Meta setup.'}</p>` : ''}
       <div class="wa-inbox${active ? ' wa-has-thread' : ''}">
         <ul class="wa-list" aria-label="Conversations">${list.map((entry) => {
           const last = entry.items.at(-1);
-          return `<li><button type="button" class="wa-contact${entry.contact === selected ? ' is-active' : ''}" data-wa-select="${escapeHtml(entry.contact)}">
-            <strong>${escapeHtml(entry.name || `+${entry.contact}`)}</strong><span class="wa-meta">${escapeHtml(when(last.created_at))}</span>
-            <span class="wa-preview">${last.direction === 'in' ? '' : 'You: '}${escapeHtml(String(last.body || '').slice(0, 90))}</span></button></li>`;
+          return `<li><button type="button" class="wa-contact${entry.key === selected ? ' is-active' : ''}" data-wa-select="${escapeHtml(entry.key)}">
+            <strong>${escapeHtml(entry.groupId ? `Group · ${entry.groupId}` : entry.name || `+${entry.contact}`)}</strong><span class="wa-meta">${escapeHtml(when(last.created_at))}</span>
+            <span class="wa-preview">${entry.groupId ? `${escapeHtml(last.contact_name || `+${last.contact}`)}: ` : last.direction === 'in' ? '' : 'You: '}${escapeHtml(String(last.body || '').slice(0, 90))}</span></button></li>`;
         }).join('') || (loaded ? '<li class="wa-empty">No WhatsApp messages yet.</li>' : '')}</ul>
         <section class="wa-thread-panel" aria-label="Conversation">${threadMarkup(active)}</section>
       </div>`;
@@ -202,7 +206,7 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
     startPolling();
     if (!loaded && !loading) queueMicrotask(() => void refresh());
     return `<div class="page-heading"><div><p class="eyebrow">Customer messages</p><h1>WhatsApp</h1>
-        <p>Sent templates, delivery status and customer replies.</p></div>
+        <p>Sent templates, customer replies and messages from supported WhatsApp groups.</p></div>
         <button class="button button-secondary button-small" type="button" data-wa-refresh-inbox>Refresh</button></div>
       <div data-wa-inbox>${inboxMarkup()}</div>`;
   };
@@ -224,7 +228,7 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
     replying = true;
     form.querySelector('button[type="submit"]').disabled = true;
     try {
-      const name = conversations().find((entry) => entry.contact === contact)?.name || '';
+      const name = conversations().find((entry) => !entry.groupId && entry.contact === contact)?.name || '';
       const result = await client.whatsApp({action:'reply', to:contact, contactName:name, text});
       if (!current(requestOwner, requestSession)) return;
       if (result?.accepted !== true) throw new Error('WhatsApp did not confirm the reply. Refresh the inbox before retrying.');

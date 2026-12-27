@@ -407,6 +407,7 @@ as $$ select coalesce(array_agg(distinct field),array[]::text[]) from (
     when 'customers' then array['customers','deletedCustomerIds']
     when 'leads' then array['leads','deletedLeadIds']
     when 'projects' then array['projects','deletedProjectIds']
+    when 'inventory' then array['inventory']
     when 'bookkeeping' then case when writable then array['bookkeeping'] else array['bookkeeping','ledgerVendors'] end
     when 'settings' then array['ledgerVendors','deletedCatalogItemIds']
     when 'catalog' then array['deletedCatalogItemIds']
@@ -692,6 +693,10 @@ begin
     or expected_revision is null or expected_revision < 0 then
     raise exception 'Invalid workspace or revision' using errcode = '22023';
   end if;
+  if expected_revision > 0 then
+    if ctx = 'real' then select w.data into old_data from public.quote_studio_workspace w where w.id;
+    else select w.data into old_data from public.quote_studio_demo_workspace w where w.id; end if;
+  end if;
   if not public.quote_studio_is_admin() then
     if public.quote_studio_current_role() = 'viewer' then
       raise exception 'Workspace access denied' using errcode='42501';
@@ -711,6 +716,25 @@ begin
       workspace_data := public.quote_studio_append_sales_leads(old_data,workspace_data);
     else
       workspace_data := scoped_data;
+    end if;
+  end if;
+  if old_data ? 'inventory' and not workspace_data ? 'inventory'
+    and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '') then
+    workspace_data := workspace_data || jsonb_build_object('inventory', old_data->'inventory');
+  end if;
+  if workspace_data ? 'inventory' then
+    if jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
+      or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
+      or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array' then
+      raise exception 'Factory inventory data is invalid' using errcode='22023';
+    end if;
+    if old_data ? 'inventory'
+      and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
+      and (exists(select 1 from jsonb_array_elements(old_data->'inventory'->'items') old
+          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'items') item where item=old))
+        or exists(select 1 from jsonb_array_elements(old_data->'inventory'->'movements') old
+          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))) then
+      raise exception 'Factory inventory history cannot be removed or changed; record a correction instead' using errcode='42501';
     end if;
   end if;
   if ctx = 'real' then
@@ -801,7 +825,7 @@ begin
     raise exception 'Invalid role configuration' using errcode='22023';
   end if;
   if exists(select 1 from jsonb_each_text(role_modules) p where p.key <> all(array[
-    'dashboard','quotes','invoices','customers','leads','projects','bookkeeping','reports','catalog','settings','whatsapp'])
+    'dashboard','quotes','invoices','customers','leads','projects','inventory','bookkeeping','reports','catalog','settings','whatsapp'])
     or p.value is null or p.value not in ('view','edit'))
     or (role_modules ? 'bookkeeping' and not role_modules ? 'invoices') then
     raise exception 'Invalid modules; bookkeeping requires invoice access' using errcode='22023';

@@ -389,6 +389,7 @@ function permissionForView(view) {
     customers: 'view.customers',
     leads: 'view.leads',
     projects: 'view.projects',
+    inventory: 'view.inventory',
     reports: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.reports' : 'view.dashboard',
     bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
@@ -530,6 +531,7 @@ function permissionForInput(target) {
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
   if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
   if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('[data-inventory-form]')) return 'inventory.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]') || target.closest('[data-payment-inbox-form]') || target.closest('[data-payment-inbox-paste]')) return 'accounting.edit';
   if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
@@ -1107,6 +1109,89 @@ function mergeBookkeeping(local, remote) {
   return normalizeBookkeeping({ ...first, entries: mergeLedgerRecords(first.entries, second.entries, 'Bookkeeping') });
 }
 
+const INVENTORY_CATEGORIES = ['Hardware', 'Plywood', 'Laminate', 'Other'];
+
+function inventoryQuantity(value, allowZero = false) {
+  const text = String(value).trim();
+  if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(text)) throw new Error('Enter a quantity with up to 3 decimal places.');
+  const [whole, fraction = ''] = text.split('.');
+  const quantity = Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
+  if (!Number.isSafeInteger(quantity) || (!allowZero && quantity === 0)) throw new Error('Enter a quantity greater than zero.');
+  return quantity;
+}
+
+function normalizeInventory(value) {
+  if (value === undefined) return { items: [], movements: [] };
+  if (!value || !Array.isArray(value.items) || !Array.isArray(value.movements)) throw new Error('Factory inventory data is invalid.');
+  const ids = new Set(), names = new Set();
+  const items = value.items.map((item) => {
+    if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 260
+      || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120
+      || !INVENTORY_CATEGORIES.includes(item.category)
+      || typeof item.unit !== 'string' || !item.unit.trim() || item.unit.length > 30) {
+      throw new Error('Factory inventory contains an invalid item.');
+    }
+    const key = `${item.name.trim().toLocaleLowerCase()}\u0000${item.unit.trim().toLocaleLowerCase()}`;
+    if (ids.has(item.id) || names.has(key)) throw new Error('Factory inventory contains duplicate items.');
+    ids.add(item.id);
+    names.add(key);
+    return { id: item.id, name: item.name.trim(), category: item.category, unit: item.unit.trim() };
+  }).sort((a, b) => a.id.localeCompare(b.id));
+  const movementIds = new Set();
+  const movements = value.movements.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 260 || movementIds.has(entry.id)
+      || !ids.has(entry.itemId) || !['opening', 'return', 'issue'].includes(entry.type)
+      || !Number.isSafeInteger(entry.quantity) || entry.quantity <= 0 || entry.quantity > 999999999999
+      || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt))
+      || typeof entry.project !== 'string' || entry.project.length > 120
+      || typeof entry.notes !== 'string' || entry.notes.length > 300
+      || typeof entry.actor !== 'string' || entry.actor.length > 200) {
+      throw new Error('Factory inventory contains an invalid stock movement.');
+    }
+    movementIds.add(entry.id);
+    return { id: entry.id, itemId: entry.itemId, type: entry.type, quantity: entry.quantity,
+      date: entry.date, createdAt: entry.createdAt, project: entry.project, notes: entry.notes, actor: entry.actor };
+  }).sort((a, b) => a.date.localeCompare(b.date)
+    || Number(b.type === 'opening') - Number(a.type === 'opening')
+    || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  const balances = new Map(items.map((item) => [item.id, 0]));
+  const moved = new Set();
+  for (const entry of movements) {
+    if (entry.type === 'opening' && moved.has(entry.itemId)) throw new Error('Opening stock must precede other movements.');
+    moved.add(entry.itemId);
+    const balance = balances.get(entry.itemId) + (entry.type === 'issue' ? -entry.quantity : entry.quantity);
+    if (!Number.isSafeInteger(balance) || balance < 0) throw new Error('Stock cannot become negative. Review the movement dates and quantities.');
+    balances.set(entry.itemId, balance);
+  }
+  return { items, movements };
+}
+
+function mergeInventory(local, remote) {
+  const first = normalizeInventory(local), second = normalizeInventory(remote);
+  const merge = (a, b) => {
+    const records = new Map();
+    for (const record of [...a, ...b]) {
+      const previous = records.get(record.id);
+      if (previous && !sameJsonData(previous, record)) throw new Error('Factory inventory contains conflicting history. Reconnect and review it.');
+      records.set(record.id, record);
+    }
+    return [...records.values()];
+  };
+  return normalizeInventory({ items: merge(first.items, second.items), movements: merge(first.movements, second.movements) });
+}
+
+function inventoryBalances(inventory) {
+  const balances = new Map(inventory.items.map((item) => [item.id, 0]));
+  for (const entry of inventory.movements) {
+    balances.set(entry.itemId, balances.get(entry.itemId) + (entry.type === 'issue' ? -entry.quantity : entry.quantity));
+  }
+  return balances;
+}
+
+function formatInventoryQuantity(quantity) {
+  return (quantity / 1000).toLocaleString('en-IN', { maximumFractionDigits: 3 });
+}
+
 function previousAccountingDate(value) {
   const date = new Date(`${value}T00:00:00`);
   date.setDate(date.getDate() - 1);
@@ -1676,7 +1761,7 @@ function withoutSharedImages(settings) {
 }
 
 function workspaceHasHistory(data) {
-  return data.ledgerEnabled === true || data.bookkeeping != null || [
+  return data.ledgerEnabled === true || data.bookkeeping != null || (data.inventory?.items?.length > 0) || [
     'quotes', 'invoices', 'customers', 'leads', 'projects', 'accountingEntries',
     'ledgerAccounts', 'ledgerJournals', 'ledgerVendors', 'hrEvents', 'activityLog',
     'deletedQuoteIds', 'deletedInvoiceIds', 'deletedCustomerIds', 'deletedLeadIds', 'deletedProjectIds',
@@ -1949,6 +2034,7 @@ function mergeDriveData(local, remote) {
     ledgerVendors,
     accountingEntries,
     bookkeeping: mergeBookkeeping(local.bookkeeping, remote.bookkeeping),
+    inventory: mergeInventory(local.inventory, remote.inventory),
     deletedAccountingEntryIds,
     hrEvents: mergeHrEvents(local.hrEvents, remote.hrEvents),
     deletedActivityIds,
@@ -1981,6 +2067,7 @@ function makeDefaultState() {
     invoices: [],
     accountingEntries: [],
     bookkeeping: null,
+    inventory: { items: [], movements: [] },
     deletedAccountingEntryIds: [],
     ledgerEnabled: false,
     ledgerAccounts: [],
@@ -2743,7 +2830,7 @@ function hydrateState(value) {
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
     bookkeepingResetId: value.bookkeepingResetId || '',
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -2758,6 +2845,7 @@ function hydrateState(value) {
     ledgerVendors,
     accountingEntries: normalizeAccountingEntries(value.accountingEntries),
     bookkeeping: normalizeBookkeeping(value.bookkeeping),
+    inventory: normalizeInventory(value.inventory),
     hrEvents: normalizeHrEvents(value.hrEvents),
     leads,
     projects,
@@ -3001,6 +3089,7 @@ function saveState({ syncDrive = true } = {}) {
           invoices: [],
           accountingEntries: [],
           bookkeeping: null,
+          inventory: { items: [], movements: [] },
           ledgerAccounts: [],
           ledgerJournals: [],
           ledgerVendors: [],
@@ -3517,7 +3606,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
     : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
@@ -3604,6 +3693,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     customers: 'Customers',
     leads: 'Lead management',
     projects: 'Project management',
+    inventory: 'Factory inventory',
     'project-files': 'Project Files',
     'site-work': 'Site work',
     'utility-tools': 'WhatsApp groups',
@@ -3619,6 +3709,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
+  else if (currentView === 'inventory') pageContent.innerHTML = renderInventory();
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
   else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
@@ -4020,16 +4111,98 @@ function deleteAccountingEntry(entryId) {
   showToast('Cashbook entry deleted.');
 }
 
-async function commitLedgerChange(applyChange, successMessage, permission = 'accounting.edit') {
+function renderInventory() {
+  const inventory = normalizeInventory(state.inventory);
+  const balances = inventoryBalances(inventory);
+  const canEdit = hasPermission('inventory.edit');
+  const today = localDateString();
+  const items = [...inventory.items].sort((a, b) => a.name.localeCompare(b.name));
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const stockRows = items.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.category)}</td>
+    <td>${escapeHtml(item.unit)}</td><td class="record-money">${formatInventoryQuantity(balances.get(item.id))}</td></tr>`).join('');
+  const movementRows = [...inventory.movements].reverse().map((entry) => {
+    const item = itemById.get(entry.itemId);
+    const label = { opening: 'Opening', return: 'Stock in / return', issue: 'Stock out / issue' }[entry.type];
+    return `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(item.name)}</td><td>${label}</td>
+      <td class="record-money">${entry.type === 'issue' ? '−' : '+'}${formatInventoryQuantity(entry.quantity)} ${escapeHtml(item.unit)}</td>
+      <td>${escapeHtml(entry.project || '—')}</td><td>${escapeHtml(entry.notes || '—')}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
+  }).join('');
+  return `<div class="page-heading"><div><p class="eyebrow">Factory stock</p><h1>Factory inventory</h1>
+    <p>Track quantities returned from sites and issued from the factory. This register does not affect bookkeeping.</p></div></div>
+    ${canEdit ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add material</h2>
+      <p>Use a distinct name for each size, finish or hardware type. Names and units cannot be changed later. Enter existing stock as the opening balance.</p></div></div>
+      <div class="section-card-body"><form data-inventory-form="item"><div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required></label>
+        <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets or pieces" required></label>
+        <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
+        <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
+        <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add material</button></div></form></div></section>` : ''}
+    <section class="section-card"><div class="section-card-heading"><div><h2>Stock on hand</h2></div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Available</th></tr></thead>
+        <tbody>${stockRows || '<tr><td colspan="4">No materials added yet.</td></tr>'}</tbody></table></div></div></section>
+    ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
+      <p>Use stock in for site returns, and stock out when materials leave the factory. Record a reverse movement to correct a mistake.</p></div></div>
+      <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Movement</span><select class="form-control" name="type"><option value="return">Stock in / return</option><option value="issue">Stock out / issue</option></select></label>
+        <label class="field-group"><span class="field-label">Quantity</span><input class="form-control" type="number" name="quantity" min="0.001" max="999999999.999" step="0.001" required></label>
+        <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+        <label class="field-group"><span class="field-label">Site or project (optional)</span><input class="form-control" name="project" maxlength="120"></label>
+        <label class="field-group"><span class="field-label">Notes (optional)</span><input class="form-control" name="notes" maxlength="300"></label>
+      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save movement</button></div></form></div></section>` : ''}
+    <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
+        <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
+}
+
+async function saveInventoryForm(form) {
+  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot edit factory inventory.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  let next;
+  try {
+    const inventory = normalizeInventory(state.inventory);
+    const date = read('date');
+    if (!validAccountingDate(date) || date > localDateString()) throw new Error('Choose a valid date no later than today.');
+    const actor = currentActor().actor.slice(0, 200);
+    const createdAt = new Date().toISOString();
+    if (form.dataset.inventoryForm === 'item') {
+      const item = { id: makeId('stock-item'), name: read('name'), category: read('category'), unit: read('unit') };
+      const quantity = inventoryQuantity(read('quantity'), true);
+      const movements = quantity ? [...inventory.movements, { id: makeId('stock-movement'), itemId: item.id, type: 'opening',
+        quantity, date, createdAt, project: '', notes: '', actor }] : inventory.movements;
+      next = normalizeInventory({ items: [...inventory.items, item], movements });
+    } else if (form.dataset.inventoryForm === 'movement') {
+      const type = read('type');
+      if (!['return', 'issue'].includes(type)) throw new Error('Choose a stock movement.');
+      const movement = { id: makeId('stock-movement'), itemId: read('itemId'), type, quantity: inventoryQuantity(read('quantity')),
+        date, createdAt, project: read('project'), notes: read('notes'), actor };
+      next = normalizeInventory({ ...inventory, movements: [...inventory.movements, movement] });
+    } else {
+      throw new Error('This inventory action is not supported.');
+    }
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Inventory could not be validated.', true);
+  }
+  return commitSharedChange((data) => { data.inventory = next; }, 'Factory inventory saved and verified.', 'inventory.edit',
+    'factory inventory', (data) => normalizeInventory(data.inventory));
+}
+
+async function commitSharedChange(applyChange, successMessage, permission, label, selectRecords) {
   if (!hasPermission(permission) || replacingHistory || driveSyncInProgress || !driveHistoryReady || !navigator.onLine) {
-    showToast(storageCopy('Connect to Drive and wait for sync before changing the ledger.', 'Connect to the cloud workspace and wait for saving before changing the ledger.', 'The ledger is unavailable while the demo cannot save changes.'), true);
+    showToast(storageCopy(`Connect to Drive and wait for sync before changing ${label}.`, `Connect to the cloud workspace and wait for saving before changing ${label}.`, `${label} is unavailable while the demo cannot save changes.`), true);
     return false;
   }
-  const expected = JSON.stringify([state.ledgerEnabled, state.ledgerAccounts, state.ledgerJournals, state.ledgerVendors]);
+  const expected = JSON.parse(JSON.stringify(selectRecords(state)));
   replacingHistory = true;
   driveSyncInProgress = true;
   window.clearTimeout(driveSaveTimer);
-  setDriveStatus('Saving ledger to Google Drive…');
+  setDriveStatus(storageCopy(`Saving ${label} to Google Drive…`, `Saving ${label} to the cloud workspace…`, `Saving ${label} in this demo tab…`));
   let uploaded = false;
   let failure = '';
   try {
@@ -4045,9 +4218,9 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
     const merged = mergeDriveData(snapshot, remote);
     verifyPendingInvoiceChanges(snapshot, merged, remote);
     verifyPendingQuoteDeletions(merged);
-    if (!hasPermissionForSettings(merged.settings, permission)) throw new Error('Your permission to change the ledger changed.');
-    if (JSON.stringify([merged.ledgerEnabled, merged.ledgerAccounts, merged.ledgerJournals, merged.ledgerVendors]) !== expected) {
-      throw new Error('The ledger changed elsewhere. Reconnect and review it before saving.');
+    if (!hasPermissionForSettings(merged.settings, permission)) throw new Error(`Your permission to change ${label} changed.`);
+    if (!sameJsonData(selectRecords(merged), expected)) {
+      throw new Error(`${label} changed elsewhere. Reconnect and review it before saving.`);
     }
     applyChange(merged);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
@@ -4068,13 +4241,18 @@ async function commitLedgerChange(applyChange, successMessage, permission = 'acc
   }
   if (failure) {
     setDriveStatus('Reconnect and inspect Drive', true);
-    showToast(`${uploaded ? storageCopy('Ledger save was not confirmed; Drive may have changed.', 'Ledger save was not confirmed; the workspace may have changed.', 'Ledger save was not confirmed; demo data may have changed.') : 'No ledger update was uploaded.'} ${storageCopy('Reconnect and review before retrying.', 'Reconnect and review before retrying.', 'Review the demo data before retrying.')} ${failure}`, true);
+    showToast(`${uploaded ? storageCopy(`${label} save was not confirmed; Drive may have changed.`, `${label} save was not confirmed; the workspace may have changed.`, `${label} save was not confirmed; demo data may have changed.`) : `No ${label} update was uploaded.`} ${storageCopy('Reconnect and review before retrying.', 'Reconnect and review before retrying.', 'Review the demo data before retrying.')} ${failure}`, true);
     return false;
   }
   setDriveStatus('Saved in Google Drive');
   showView(currentView, { syncDrive: false });
   showToast(successMessage);
   return true;
+}
+
+function commitLedgerChange(applyChange, successMessage, permission = 'accounting.edit') {
+  return commitSharedChange(applyChange, successMessage, permission, 'ledger',
+    (data) => [data.ledgerEnabled, data.ledgerAccounts, data.ledgerJournals, data.ledgerVendors]);
 }
 
 async function activateLedger() {
@@ -5288,11 +5466,11 @@ function loadPaymentInbox(force = false) {
   const key = source.key();
   if (paymentInboxRemote.key !== key) paymentInboxRemote = { key, loading: null, loaded: false, error: '', messages: [], userId: '' };
   if (paymentInboxRemote.loading) return paymentInboxRemote.loading;
-  if (paymentInboxRemote.loaded && !force) return Promise.resolve();
+  if ((paymentInboxRemote.loaded || paymentInboxRemote.error) && !force) return Promise.resolve();
   const target = paymentInboxRemote;
   const request = (async () => {
     try {
-      const result = await source.list();
+      const result = await Promise.resolve().then(() => source.list());
       if (paymentInboxRemote !== target) return;
       target.messages = (Array.isArray(result?.messages) ? result.messages : [])
         .filter((item) => item && typeof item.id === 'string' && typeof item.wa_message_id === 'string' && typeof item.body === 'string'
@@ -5305,7 +5483,7 @@ function loadPaymentInbox(force = false) {
       target.error = '';
       await reconcilePaymentInbox(source, target);
     } catch (error) {
-      if (paymentInboxRemote === target) target.error = error instanceof Error ? error.message : 'The WhatsApp payment inbox could not be loaded.';
+      if (paymentInboxRemote === target) target.error = error instanceof Error && error.message.trim() ? error.message : 'The WhatsApp payment inbox could not be loaded.';
     } finally {
       target.loading = null;
       if (currentView === 'bookkeeping' && bookkeepingTab === 'inbox' && paymentInboxRemote === target && !paymentInboxOpen) showView('bookkeeping', { syncDrive: false });
@@ -6363,7 +6541,7 @@ function makeSampleHistory(base) {
   const data = {
     ...base, sampleData: true,
     currentQuoteId: '', currentInvoiceId: '', quotes: [], invoices: [], customers: [], leads: [], projects: [],
-    accountingEntries: [], bookkeeping: null, deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
+    accountingEntries: [], bookkeeping: null, inventory: { items: [], movements: [] }, deletedAccountingEntryIds: [], ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
     deletedQuoteIds: [], deletedInvoiceIds: [], deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedActivityIds: [], activityLog: []
   };
   const packages = base.settings.packages;
@@ -6444,6 +6622,21 @@ function makeSampleHistory(base) {
       tasks: [{ id: makeId('sample-task'), title: 'Sample site review', dueDate: '', done: workCompleted || index % 2 === 0, remarks: '' }], createdAt: invoiceTime, updatedAt: invoiceTime });
     if (index <= 3) data.quotes.push({ ...quote, id: makeId('sample-quote'), number: `DEMO-PIPE-${suffix}`, status: index === 1 ? 'draft' : 'saved', items: quote.items.map((item) => ({ ...item, id: makeId('sample-line') })) });
   }
+  const sampleItems = [
+    { id: 'sample-stock-hinges', name: 'Sample cabinet hinges', category: 'Hardware', unit: 'pieces' },
+    { id: 'sample-stock-plywood', name: 'Sample 18 mm plywood', category: 'Plywood', unit: 'sheets' },
+    { id: 'sample-stock-laminate', name: 'Sample oak laminate', category: 'Laminate', unit: 'sheets' }
+  ];
+  data.inventory = normalizeInventory({ items: sampleItems, movements: [
+    { id: 'sample-stock-opening', itemId: sampleItems[0].id, type: 'opening', quantity: 12000,
+      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: 'Existing factory stock', actor: 'Sample user' },
+    { id: 'sample-stock-return', itemId: sampleItems[1].id, type: 'return', quantity: 2500,
+      date: dateDaysAgo(3), createdAt: `${dateDaysAgo(3)}T12:00:00.000Z`, project: data.projects[0].name, notes: 'Returned from site', actor: 'Sample user' },
+    { id: 'sample-stock-issue', itemId: sampleItems[0].id, type: 'issue', quantity: 3000,
+      date: dateDaysAgo(1), createdAt: `${dateDaysAgo(1)}T12:00:00.000Z`, project: data.projects[1].name, notes: 'Issued to site', actor: 'Sample user' },
+    { id: 'sample-stock-laminate-opening', itemId: sampleItems[2].id, type: 'opening', quantity: 4000,
+      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: '', actor: 'Sample user' }
+  ] });
   addSampleBookkeeping(data);
   return hydrateState(data);
 }
@@ -9857,7 +10050,7 @@ function renderSettings() {
         <section class="section-card" data-settings-panel ${settingsPage === 'sample' && !window.quoteStudioDemoEnabled ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Start with empty business history</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
           <div class="section-card-body">
-            <p>Remove all customers, quotations, invoices and payments, leads, projects, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
+            <p>Remove all customers, quotations, invoices and payments, leads, projects, factory inventory, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
             <p>${storageCopy('Back up your workspace first. Close all other installations and update them before reconnecting. Older versions can restore deleted history; Drive writes are not transactional. Existing exported files and old Drive file versions are not deleted.', 'Back up your workspace first. Close other sessions before continuing. Existing exported files are not deleted.', '')}</p>
             ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="clear-workspace-history">Clear business history</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to clear history.', 'Connect as an Admin to clear history.', '')}</p>`}
           </div>
@@ -12356,7 +12549,7 @@ async function replaceWithSampleData() {
   }
   if (!window.confirm(window.quoteStudioCloudDemo
     ? 'Replace the entire demo workspace, including its settings and library, with fictional samples? The real workspace is not affected. Close other demo sessions first.'
-    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
+    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects, factory inventory and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
   if (!window.confirm('Final confirmation: replace the shared business history now? This removes the current records from the active workspace.')) return;
 
   replacingHistory = true;
@@ -12426,7 +12619,7 @@ async function clearWorkspaceHistory() {
     showToast(storageCopy('Connect to Drive as an Admin and wait for sync before clearing history.', 'Sign in as an Admin and wait for saving before clearing history.', 'Wait for demo storage to be available before clearing history.'), true);
     return;
   }
-  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
+  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, factory inventory, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
   if (!window.confirm('Final confirmation: permanently clear the active workspace history? This cannot be undone in the app.')) return;
 
   replacingHistory = true;
@@ -12452,6 +12645,7 @@ async function clearWorkspaceHistory() {
       ...merged, workspaceResetId: makeId('reset'), sampleData: false,
       currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '',
       quotes: [], invoices: [], customers: [], leads: [], projects: [],
+      inventory: { items: [], movements: [] },
       accountingEntries: [], bookkeeping: null, ledgerEnabled: false, ledgerAccounts: [], ledgerJournals: [], ledgerVendors: [],
       hrEvents: [], activityLog: [], deletedQuoteIds: [], deletedInvoiceIds: [],
       deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedAccountingEntryIds: [], deletedActivityIds: []
@@ -13998,6 +14192,10 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-inventory-form')) {
+    event.preventDefault();
+    return void saveInventoryForm(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'invoiceProcessSettingsForm') {
     event.preventDefault();
     return saveInvoiceProcessSettings(event.target);

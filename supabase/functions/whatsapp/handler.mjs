@@ -200,8 +200,13 @@ export function createWhatsAppHandler({url, publicKey, serviceKey, origin, phone
       }
 
       if (body.action === 'list') {
-        const messages = await database('/rest/v1/quote_studio_whatsapp_messages?select=id,direction,contact,contact_name,kind,record_type,record_id,body,status,error,created_by,created_at&group_id=is.null&order=created_at.desc&limit=500');
-        return reply(200, {messages:Array.isArray(messages) ? messages : []});
+        const fields = 'id,direction,contact,contact_name,kind,record_type,record_id,body,status,error,created_by,created_at,group_id';
+        const [direct, groups] = await Promise.all([
+          database(`/rest/v1/quote_studio_whatsapp_messages?select=${fields}&group_id=is.null&order=created_at.desc&limit=500`),
+          database(`/rest/v1/quote_studio_whatsapp_messages?select=${fields}&group_id=not.is.null&direction=eq.in&order=created_at.desc&limit=500`)
+        ]);
+        if (!Array.isArray(direct) || !Array.isArray(groups)) throw new RequestError(502, 'WhatsApp returned an invalid inbox.');
+        return reply(200, {messages:[...direct, ...groups]});
       }
 
       if (!configured) throw new RequestError(503, 'WhatsApp Business is not connected on the server. Ask an Admin to finish the Meta setup.');
@@ -212,7 +217,7 @@ export function createWhatsAppHandler({url, publicKey, serviceKey, origin, phone
       if (body.action === 'reply') {
         const text = typeof body.text === 'string' ? body.text.trim() : '';
         if (!text || [...text].length > 4096) throw new RequestError(400, 'Enter a reply of up to 4096 characters.');
-        const last = await database(`/rest/v1/quote_studio_whatsapp_messages?select=created_at&contact=eq.${to}&direction=eq.in&order=created_at.desc&limit=1`);
+        const last = await database(`/rest/v1/quote_studio_whatsapp_messages?select=created_at&contact=eq.${to}&direction=eq.in&group_id=is.null&order=created_at.desc&limit=1`);
         if (!last?.[0] || now() - Date.parse(last[0].created_at) > replyWindow) {
           throw new RequestError(409, 'Free-text replies are allowed only within 24 hours of the customer’s last message. Send an approved template instead.');
         }

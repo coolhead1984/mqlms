@@ -65,6 +65,35 @@ const bookkeepingFixture = `
   const period = {preset:'custom', start:'2025-01-01', end:'2025-01-31'};
 `;
 
+test('factory inventory keeps precise stock balances and rejects conflicting or negative history', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const sample = makeSampleHistory(makeDefaultState());
+    const balances = inventoryBalances(sample.inventory);
+    const base = {items:[{id:'one',name:'Plywood 18 mm',category:'Plywood',unit:'sheets'}],movements:[
+      {id:'open',itemId:'one',type:'opening',quantity:5000,date:'2026-01-01',createdAt:'2026-01-01T10:00:00Z',project:'',notes:'',actor:'User'}
+    ]};
+    const movement = (id, quantity) => ({id,itemId:'one',type:'issue',quantity,date:'2026-01-02',
+      createdAt:'2026-01-02T10:00:00Z',project:'Site',notes:'',actor:'User'});
+    const local = {...base,movements:[...base.movements,movement('one-out',2000)]};
+    const remote = {...base,movements:[...base.movements,movement('two-out',2000)]};
+    const merged = mergeInventory(local,remote);
+    let conflict = '', negative = '', invalid = '';
+    try { mergeInventory(local,{...base,movements:[...base.movements,movement('one-out',1000)]}); } catch (e) { conflict=e.message; }
+    try { mergeInventory({...base,movements:[...base.movements,movement('one-out',4000)]},
+      {...base,movements:[...base.movements,movement('two-out',4000)]}); } catch (e) { negative=e.message; }
+    try { inventoryQuantity('1.0001'); } catch (e) { invalid=e.message; }
+    return JSON.stringify({sample:[balances.get('sample-stock-hinges'),balances.get('sample-stock-plywood')],
+      quantity:inventoryQuantity('2.125'),merged:inventoryBalances(merged).get('one'),conflict,negative,invalid});
+  })()`, context));
+  assert.deepEqual(result.sample, [9000, 2500]);
+  assert.equal(result.quantity, 2125);
+  assert.equal(result.merged, 1000);
+  assert.match(result.conflict, /conflicting history/);
+  assert.match(result.negative, /cannot become negative/);
+  assert.match(result.invalid, /3 decimal places/);
+});
+
 test('isolated demo contains linked examples and a coherent bookkeeping example', () => {
   const context = appContext();
   const storage = new Map();
@@ -1412,6 +1441,60 @@ test('old project dues can be billed and paid without a project, customer or inv
   assert.match(result.reports['balance-sheet'], /Balanced ✔/);
   assert.match(result.reports['balance-sheet'], /Vendor bills due<\/td><td>₹60\.00/);
   assert.match(result.reports['balance-sheet'], /Old project dues recorded after opening[^<]*<\/td><td>-₹50\.00/);
+});
+
+test('WhatsApp payment inbox keeps load errors visible until an explicit retry', async () => {
+  for (const synchronous of [false, true]) {
+    const context = appContext();
+    vm.runInContext(`
+      state = makeSampleHistory(makeDefaultState());
+      hasPermission = () => true;
+      driveHistoryReady = true;
+      currentView = 'bookkeeping';
+      bookkeepingTab = 'inbox';
+      let calls = 0, renders = 0, fail = true, inboxKey = 'first', html = '';
+      window.quoteStudioPaymentInbox = {
+        available: () => true, key: () => inboxKey,
+        list: () => {
+          calls += 1;
+          if (fail && calls <= 5) {
+            if (${synchronous}) throw new Error('');
+            return Promise.reject(new Error('Inbox unavailable'));
+          }
+          return Promise.resolve({ messages: [], userId: 'user' });
+        }
+      };
+      showView = () => { renders += 1; html = renderBookkeeping(); };
+      html = renderBookkeeping();
+    `, context);
+    await new Promise(setImmediate);
+    assert.equal(vm.runInContext('calls', context), 1);
+    assert.equal(vm.runInContext('renders', context), 1);
+    const error = synchronous ? 'The WhatsApp payment inbox could not be loaded.' : 'Inbox unavailable';
+    assert.match(vm.runInContext('html', context), new RegExp(error.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(vm.runInContext('html', context), /data-action="payment-inbox-refresh"/);
+    vm.runInContext('html = renderBookkeeping();', context);
+    await new Promise(setImmediate);
+    assert.equal(vm.runInContext('calls', context), 1);
+
+    vm.runInContext('fail = false', context);
+    await vm.runInContext("handleAction({dataset:{action:'payment-inbox-refresh'}})", context);
+    assert.equal(vm.runInContext('calls', context), 2);
+    assert.equal(vm.runInContext('paymentInboxRemote.loaded', context), true);
+    assert.equal(vm.runInContext('paymentInboxRemote.error', context), '');
+    assert.doesNotMatch(vm.runInContext('html', context), /Inbox unavailable|could not be loaded/);
+
+    vm.runInContext("inboxKey = 'second'; html = renderBookkeeping();", context);
+    await new Promise(setImmediate);
+    assert.equal(vm.runInContext('calls', context), 3);
+    assert.equal(vm.runInContext('paymentInboxRemote.key', context), 'second');
+    vm.runInContext('fail = true', context);
+    await vm.runInContext("handleAction({dataset:{action:'payment-inbox-refresh'}})", context);
+    await new Promise(setImmediate);
+    assert.equal(vm.runInContext('calls', context), 4);
+    assert.equal(vm.runInContext('paymentInboxRemote.loaded', context), true);
+    assert.match(vm.runInContext('html', context), new RegExp(error.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
 });
 
 test('WhatsApp payment posts are read into drafts, booked once with their message id and flagged as possible duplicates', async () => {
