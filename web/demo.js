@@ -60,6 +60,10 @@ function makeDemoData() {
     base.settings.companyPhone = '2025550199';
     base.settings.companyAddress = 'Sample business address';
     base.settings.defaultTax = 18;
+    base.settings.expenseSubheads = [
+      { id: 'sample-project-expenses', name: 'Project expenses', active: true, updatedAt: '' },
+      { id: 'sample-administration-expenses', name: 'Administration expenses', active: true, updatedAt: '' }
+    ];
     base.settings.expenseCategories.push(...[
       ['sample-contractor', 'Sample contractor', 'expense'],
       ['sample-rent', 'Sample office rent', 'expense'],
@@ -68,6 +72,9 @@ function makeDemoData() {
       ['sample-loan', 'Sample bank loan', 'liability'],
       ['sample-computers', 'Sample computers', 'asset', 3]
     ].map(([id, name, type, lifeYears]) => ({ id, name, type, active: true, updatedAt: new Date().toISOString(),
+      ...(['sample-contractor', 'sample-rent', 'sample-payroll'].includes(id) ? {
+        expenseSubheadId: id === 'sample-contractor' ? 'sample-project-expenses' : 'sample-administration-expenses'
+      } : {}),
       ...(type === 'asset' ? { lifeYears } : {}) })));
     base.settings.quotationTemplate.customFields = [{ label: 'Design reference', value: 'SAMPLE-001' }];
     base.settings.invoiceTemplate.customFields = [{ label: 'Payment reference', value: 'SAMPLE-INV' }];

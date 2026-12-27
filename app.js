@@ -951,6 +951,36 @@ function defaultExpenseCategories() {
     .map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: '' }));
 }
 
+function normalizeExpenseSubheads(value = []) {
+  if (!Array.isArray(value)) throw new Error('Expense sub-heads are invalid.');
+  const heads = value.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
+      || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
+      || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
+      || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
+      throw new Error('Enter a valid expense sub-head name and availability.');
+    }
+    return { id: entry.id, name: entry.name.trim(), active: entry.active, updatedAt: entry.updatedAt };
+  });
+  if (new Set(heads.map((entry) => entry.id)).size !== heads.length
+    || new Set(heads.map((entry) => entry.name.toLocaleLowerCase())).size !== heads.length) {
+    throw new Error('Expense sub-head IDs and names must be unique.');
+  }
+  return heads;
+}
+
+function mergeExpenseSubheads(local, remote) {
+  const heads = new Map();
+  for (const entry of [...normalizeExpenseSubheads(remote), ...normalizeExpenseSubheads(local)]) {
+    const previous = heads.get(entry.id);
+    if (previous && previous.updatedAt === entry.updatedAt && !sameJsonData(previous, entry)) {
+      throw new Error('Expense sub-heads have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
+    }
+    if (!previous || entry.updatedAt > previous.updatedAt) heads.set(entry.id, entry);
+  }
+  return normalizeExpenseSubheads([...heads.values()]);
+}
+
 // Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense, Liability or Asset account.
 function normalizeExpenseCategories(value) {
   if (value === undefined) return defaultExpenseCategories();
@@ -970,11 +1000,14 @@ function normalizeExpenseCategories(value) {
       || !BOOK_ACCOUNT_TYPES.some(([type]) => type === entry.type)
       || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
       || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))
+      || (entry.expenseSubheadId !== undefined && (entry.type !== 'expense' || typeof entry.expenseSubheadId !== 'string'
+        || !entry.expenseSubheadId || entry.expenseSubheadId.length > 200))
       || (entry.lifeYears !== undefined && (entry.type !== 'asset' || !Number.isInteger(entry.lifeYears)
         || entry.lifeYears < 0 || entry.lifeYears > BOOK_ASSET_MAX_LIFE_YEARS))) {
       throw new Error('Enter a valid ledger account name, type (Income, Expense, Liability or Asset), useful life and availability.');
     }
     return { id: entry.id, name: entry.name.trim(), type: entry.type, active: entry.active, updatedAt: entry.updatedAt,
+      ...(entry.expenseSubheadId ? { expenseSubheadId: entry.expenseSubheadId } : {}),
       ...(entry.type === 'asset' ? { lifeYears: entry.lifeYears ?? 0 } : {}) };
   });
   if (new Set(categories.map((entry) => entry.id)).size !== categories.length
@@ -1809,6 +1842,7 @@ function mergeDriveData(local, remote) {
     local.settings.leadPipelineStages, remote.settings.leadPipelineStages, settings.deletedLeadPipelineStageIds
   );
   settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories);
+  settings.expenseSubheads = mergeExpenseSubheads(local.settings.expenseSubheads, remote.settings.expenseSubheads);
   settings.invoiceTeam = mergeInvoiceTeam(local.settings.invoiceTeam, remote.settings.invoiceTeam);
   settings.invoiceProcess = mergeInvoiceProcess(local.settings.invoiceProcess, remote.settings.invoiceProcess);
   for (const signature of SIGNATURE_IMAGES) {
@@ -2116,6 +2150,7 @@ function makeDefaultState() {
       leadPipelineStages: [],
       projectMilestones: defaultProjectMilestones(),
       expenseCategories: defaultExpenseCategories(),
+      expenseSubheads: [],
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
@@ -2919,6 +2954,7 @@ function hydrateState(value) {
       leadPipelineStages,
       projectMilestones,
       expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories),
+      expenseSubheads: normalizeExpenseSubheads(value.settings.expenseSubheads),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
         .filter((entry) => entry && typeof entry.email === 'string' && typeof entry.role === 'string')
@@ -4403,29 +4439,78 @@ function renderVendorSettings() {
 }
 
 function expenseCategoryForm(entry = {}) {
+  const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
   return `<form data-expense-category-form class="form-grid form-grid-three">
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Ledger account name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Account type</span>${entry.id
       ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1])}">`
       : `<select class="form-control" name="type">${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
+    ${!entry.id || entry.type === 'expense' ? `<label class="field-group"><span class="field-label">Expense sub-head${entry.id ? '' : ' (Expense accounts only)'}</span><select class="form-control" name="expenseSubheadId"><option value="">Unassigned</option>${entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId) ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — reconnect or choose another</option>` : ''}${heads.filter((head) => head.active || head.id === entry.expenseSubheadId).map((head) =>
+    `<option value="${escapeHtml(head.id)}" ${head.id === entry.expenseSubheadId ? 'selected' : ''}>${escapeHtml(head.name)}${head.active ? '' : ' (disabled)'}</option>`).join('')}</select></label>` : ''}
     ${!entry.id || entry.type === 'asset' ? `<label class="field-group"><span class="field-label">Useful life in years${entry.id ? '' : ' (Asset accounts only)'}</span><input class="form-control" type="number" name="lifeYears" min="0" max="${BOOK_ASSET_MAX_LIFE_YEARS}" step="1" value="${entry.lifeYears ?? 0}"><span class="field-help">Cost is depreciated evenly over this many years. Use 0 for deposits or land, which do not lose value. Changes apply to new purchases.</span></label>` : ''}
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new entries</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save ledger account' : 'Add ledger account'}</button>
   </form>`;
 }
 
+function expenseSubheadForm(entry = {}) {
+  return `<form data-expense-subhead-form class="form-grid form-grid-three">
+    <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
+    <label class="field-group"><span class="field-label">Expense sub-head name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
+    <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for assignment</span></label>
+    <button class="button button-secondary" type="submit">${entry.id ? 'Save sub-head' : 'Add sub-head'}</button>
+  </form>`;
+}
+
 function renderExpenseCategorySettings() {
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories);
+  const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const headNames = new Map(heads.map((head) => [head.id, head.name]));
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense, Liability or Asset account. Use your own names, such as Office rent (Expense), Consultation fees (Income), Bank loan (Liability) or Computers (Asset, 3 years). Asset accounts are for things the business owns and uses for years; their cost is depreciated over the useful life instead of being an expense. The type cannot change after the account is created.</p></div></div>
-    <div class="section-card-body"><h3>Add a ledger account</h3>${expenseCategoryForm()}
-    ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Status'],
+    <div class="section-card-body"><h3>Expense sub-heads</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled sub-heads retain their existing assignments.</p>
+    ${expenseSubheadForm()}
+    ${settingsRecordTable('expense-subhead', ['Sub-head', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
+      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
+      (head) => `<p class="record-form-title">Edit <strong>${escapeHtml(head.name)}</strong></p>${expenseSubheadForm(head)}`, 'No expense sub-heads yet.')}
+    <h3>Add a ledger account</h3>${expenseCategoryForm()}
+    ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Sub-head', 'Status'],
       [...accounts].sort((a, b) => BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === a.type) - BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === b.type) || a.name.localeCompare(b.name)),
       (entry) => [`<strong>${escapeHtml(entry.name)}</strong>`, escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1]),
         entry.type === 'asset' ? (entry.lifeYears ? `${entry.lifeYears} yr${entry.lifeYears === 1 ? '' : 's'}` : 'Not depreciated') : '—',
+        entry.type === 'expense' ? escapeHtml(entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing sub-head' : 'Unassigned') : '—',
         `<span class="status-pill ${entry.active ? 'status-paid' : 'status-unpaid'}">${entry.active ? 'Active' : 'Disabled'}</span>`],
       (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}`, 'No ledger accounts yet.')}
     <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
+}
+
+function saveExpenseSubhead(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure expense sub-heads.', true);
+  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing expense sub-heads.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  let heads;
+  try {
+    const current = normalizeExpenseSubheads(state.settings.expenseSubheads);
+    const id = String(values.get('id') || '');
+    const existing = current.find((head) => head.id === id);
+    if (id && !existing) throw new Error('This expense sub-head is unavailable. Reconnect and review Settings.');
+    const entry = { id: id || makeId('expense-subhead'), name: String(values.get('name') || '').trim(),
+      active: values.get('active') === 'on',
+      updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
+    heads = normalizeExpenseSubheads([...current.filter((head) => head.id !== entry.id), entry]);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Expense sub-heads could not be validated.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, expenseSubheads: heads, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    return showToast('Expense sub-head changes could not be saved.', true);
+  }
+  settingsEditRecord = '';
+  showView('settings', { syncDrive: false });
+  showToast('Expense sub-head saved. Past reports use the current classification.');
 }
 
 function saveExpenseCategory(form) {
@@ -4441,12 +4526,19 @@ function saveExpenseCategory(form) {
     if (id && !existing) throw new Error('This ledger account is unavailable. Reconnect and review Settings.');
     const type = String(values.get('type') || '');
     if (existing && existing.type !== type) throw new Error('An existing ledger account type cannot be changed. Add a new account instead.');
+    const expenseSubheadId = String(values.get('expenseSubheadId') || '');
+    if (expenseSubheadId) {
+      const head = normalizeExpenseSubheads(state.settings.expenseSubheads).find((item) => item.id === expenseSubheadId);
+      if (type !== 'expense' || !head || (!head.active && existing?.expenseSubheadId !== head.id)) {
+        throw new Error('Choose an available expense sub-head for an Expense account.');
+      }
+    }
     const lifeYears = Number(values.get('lifeYears') || 0);
     if (type === 'asset' && (!Number.isInteger(lifeYears) || lifeYears < 0 || lifeYears > BOOK_ASSET_MAX_LIFE_YEARS)) {
       throw new Error(`Enter a useful life between 0 and ${BOOK_ASSET_MAX_LIFE_YEARS} whole years.`);
     }
     const entry = { id: id || makeId('ledger-account'), name: String(values.get('name') || '').trim(),
-      type, active: values.get('active') === 'on', ...(type === 'asset' ? { lifeYears } : {}),
+      type, active: values.get('active') === 'on', ...(expenseSubheadId ? { expenseSubheadId } : {}), ...(type === 'asset' ? { lifeYears } : {}),
       updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
     categories = normalizeExpenseCategories([...current.filter((item) => item.id !== entry.id), entry]);
   } catch (error) {
@@ -4460,7 +4552,7 @@ function saveExpenseCategory(form) {
   }
   settingsEditRecord = '';
   showView('settings', { syncDrive: false });
-  showToast('Ledger accounts saved. Existing entries are unchanged.');
+  showToast('Ledger accounts saved. Existing entries are unchanged; reports use current sub-heads.');
 }
 
 function ledgerLineMarkup(accounts) {
@@ -4752,6 +4844,17 @@ function bookkeepingEntry(type, values = {}) {
 
 let bookkeepingSellAssetId = '';
 
+function updateBookkeepingAssetPurchaseDate(form) {
+  const date = form.querySelector('[name="date"]');
+  const account = form.querySelector('[name="accountId"]');
+  if (!date || !account) return;
+  const openingDate = form.dataset.openingDate;
+  if (!validAccountingDate(openingDate)) return;
+  const lastOwnedDate = new Date(`${openingDate}T12:00:00`);
+  lastOwnedDate.setDate(lastOwnedDate.getDate() - 1);
+  date.max = account.value ? localDateString() : localDateString(lastOwnedDate);
+}
+
 function saveBookkeepingAsset(form) {
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
     return showToast('A connected bookkeeping editor is required.', true);
@@ -4778,7 +4881,7 @@ function saveBookkeepingAsset(form) {
       const ledger = normalizeExpenseCategories(state.settings.expenseCategories)
         .find((item) => item.id === read('ledgerAccountId') && item.active && item.type === 'asset');
       if (!ledger) throw new Error('Choose an available Asset ledger account. An Admin adds them in Settings.');
-      if (date >= book.openingDate && !account) throw new Error('Choose the bank or cash account the asset was paid from.');
+      if (date >= book.openingDate && !account) throw new Error(`For an asset owned before opening (no payment), enter its original purchase date before ${book.openingDate}. For a later purchase, choose the bank or cash account it was paid from.`);
       if (date < book.openingDate && account) throw new Error('Assets owned before the opening date were paid for earlier; choose "Owned before opening date".');
       entry = bookkeepingEntry('asset-buy', { date, accountId, party, description: description || ledger.name, amountCents: bookkeepingAmount(read('amount')),
         ledgerAccountId: ledger.id, ledgerAccountName: ledger.name, lifeMonths: (ledger.lifeYears || 0) * 12 });
@@ -5868,7 +5971,7 @@ function renderBookkeepingAssets(book, data) {
     return `<label class="field-group"><span class="field-label">${label}</span><select class="form-control" name="accountId">${emptyFirst ? empty + options : options + empty}</select></label>`;
   };
   const buyForm = !canEdit ? '' : ledgers.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add asset purchase</h2><p>Use this for things the business keeps and uses for more than a year: computers, furniture, vehicles, machinery, deposits. The cost goes on the balance sheet, not the P&amp;L, and is spread over its useful life as depreciation.</p></div></div><div class="section-card-body">
-    <form data-bookkeeping-asset="buy"><div class="form-grid form-grid-three">
+    <form data-bookkeeping-asset="buy" data-opening-date="${escapeHtml(book.openingDate)}"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Purchase date</span><input class="form-control" type="date" name="date" value="${localDateString()}" max="${localDateString()}" required></label>
       <label class="field-group"><span class="field-label">Asset ledger account</span><select class="form-control" name="ledgerAccountId" required>${ledgers.map((entry) =>
         `<option value="${escapeHtml(entry.id)}">${escapeHtml(`${entry.name} · ${life((entry.lifeYears || 0) * 12)}`)}</option>`).join('')}</select></label>
@@ -5876,7 +5979,7 @@ function renderBookkeepingAssets(book, data) {
       <label class="field-group"><span class="field-label">Cost (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
       ${accountSelect('Paid from account', `Owned before ${book.openingDate} (no payment)`)}
       <label class="field-group"><span class="field-label">Bought from (optional)</span><input class="form-control" name="party" maxlength="160"></label>
-    </div><p class="field-help">Assets bought before the opening date (${escapeHtml(book.openingDate)}) are added at cost with "Owned before" — their value is part of opening capital. Useful life comes from the ledger account in Settings.</p>
+    </div><p class="field-help">For "Owned before" (no payment), enter the original purchase date before ${escapeHtml(book.openingDate)}; no paid account is needed. These assets are added at cost and their value is part of opening capital. Useful life comes from the ledger account in Settings.</p>
     <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save asset</button></div></form></div></section>`
     : '<p class="report-notice">No Asset ledger accounts yet. Ask an Admin to add one (for example "Computers & IT equipment", 3 years) in Settings &gt; Ledger accounts.</p>';
   const columns = canEdit ? 9 : 8;
@@ -6157,7 +6260,20 @@ function renderBookkeepingReport(tab, period) {
       const income = data.customerIncomeCents + data.otherIncomeCents + data.assetGainCents;
       const expenses = data.billExpenseCents + data.directExpenseCents + data.depreciationCents + data.assetLossCents;
       const groups = new Map();
-      for (const entry of data.directExpenses) groups.set(bookkeepingLedgerName(entry), (groups.get(bookkeepingLedgerName(entry)) || 0) + entry.amountCents);
+      const accounts = new Map(normalizeExpenseCategories(state.settings.expenseCategories).map((account) => [account.id, account]));
+      const heads = new Map(normalizeExpenseSubheads(state.settings.expenseSubheads).map((head) => [head.id, head]));
+      for (const entry of data.directExpenses) {
+        const account = accounts.get(entry.ledgerAccountId || entry.expenseCategoryId || entry.type);
+        const id = account?.expenseSubheadId || '';
+        const head = id && heads.get(id);
+        if (id && !head) throw new Error('An expense account refers to a missing sub-head. Reconnect and review Settings.');
+        if (!groups.has(id)) groups.set(id, { label: head ? head.name : 'Unassigned expenses', total: 0, accounts: new Map() });
+        const group = groups.get(id);
+        const label = bookkeepingLedgerName(entry);
+        group.total += entry.amountCents;
+        group.accounts.set(label, (group.accounts.get(label) || 0) + entry.amountCents);
+        if (!Number.isSafeInteger(group.total) || !Number.isSafeInteger(group.accounts.get(label))) throw new Error('Expense totals exceed supported precision.');
+      }
       const line = (label, cents, strong = false) => `<tr><td>${strong ? `<strong>${label}</strong>` : label}</td><td>${strong ? `<strong>${format(cents)}</strong>` : format(cents)}</td></tr>`;
       const rows = [
         '<tr><th colspan="2">Income</th></tr>',
@@ -6166,24 +6282,27 @@ function renderBookkeepingReport(tab, period) {
         line('Total income', income, true),
         '<tr><th colspan="2">Expenses</th></tr>',
         line('Vendor bills (project costs, by bill date)', data.billExpenseCents),
-        ...[...groups].map(([label, cents]) => line(escapeHtml(label), cents)),
+        ...[...groups.values()].flatMap((group) => [
+          line(escapeHtml(group.label), group.total, true),
+          ...[...group.accounts].map(([label, cents]) => line(`&nbsp;&nbsp;${escapeHtml(label)}`, cents))
+        ]),
         ...(data.depreciationCents ? [line('Depreciation on assets', data.depreciationCents)] : []),
         ...(data.assetLossCents ? [line('Loss on sale / write-off of assets', data.assetLossCents)] : []),
         line('Total expenses', expenses, true),
         line(income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, true)
       ].join('');
       const monthly = bookkeepingMonthlyProfit(state, period, through);
-      const expenseBars = [['Vendor bills', data.billExpenseCents], ...groups, ['Depreciation', data.depreciationCents], ['Asset losses', data.assetLossCents]]
+      const expenseBars = [['Vendor bills', data.billExpenseCents], ...[...groups.values()].map((group) => [group.label, group.total]), ['Depreciation', data.depreciationCents], ['Asset losses', data.assetLossCents]]
         .filter(([, cents]) => cents).sort((a, b) => b[1] - a[1]);
       const charts = `<div class="book-chart-grid">
         <article class="dashboard-chart-card"><h3>Income vs expenses</h3><p>Selected period</p>${renderBookChartBars([['Income', income, 'income'], ['Expenses', expenses, 'expense'], [income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, 'income']], format)}</article>
         <article class="dashboard-chart-card"><h3>Monthly profit trend</h3><p>Latest ${monthly.length} month${monthly.length === 1 ? '' : 's'} of the period</p>${renderBookChartTrend(monthly, format)}</article>
-        <article class="dashboard-chart-card"><h3>Where the money went</h3><p>Expenses by ledger account</p>${renderBookChartBars(expenseBars, format, 'expense')}</article>
+        <article class="dashboard-chart-card"><h3>Where the money went</h3><p>Expenses by sub-head and other costs</p>${renderBookChartBars(expenseBars, format, 'expense')}</article>
       </div>`;
       content = `<p>Income is counted when work is completed, not when money arrives. Vendor bills are costs on their bill date; paying a bill only reduces vendor dues. Other expenses are counted when paid. Asset purchases are not expenses: their cost is spread over their useful life as depreciation. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is a management report, not a statutory or tax statement.</p>
         ${charts}
         <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <p class="field-help">Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
+        <p class="field-help">Direct expenses use each ledger account's current sub-head, including in past periods. Vendor bills, depreciation and asset losses remain separate. Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
     } else if (tab === 'owners') {
       title = 'Owners';
       const contributions = data.periodEntries.filter((entry) => entry.type === 'owner-in');
@@ -6201,6 +6320,8 @@ function renderBookkeepingReport(tab, period) {
       }
       const assets = cash + all.workDue + all.assetBookCents;
       const liabilities = all.customerAdvances + allPayable + all.liabilitiesCents;
+      const currentAssets = cash + all.workDue;
+      const currentLiabilities = all.customerAdvances + allPayable;
       const ownerIn = sum(all.periodEntries.filter((entry) => entry.type === 'owner-in'));
       const ownerOut = sum(all.periodEntries.filter((entry) => entry.type === 'owner-out'));
       const openingCapital = all.openingCashCents + all.openingCustomerNetCents - all.openingBillsCents + all.openingAssetsCents;
@@ -6212,22 +6333,29 @@ function renderBookkeepingReport(tab, period) {
       const line = (label, cents, strong = false) => `<tr><td>${strong ? `<strong>${label}</strong>` : label}</td><td>${strong ? `<strong>${format(cents)}</strong>` : format(cents)}</td></tr>`;
       const section = (heading, rows) => `<tr><th colspan="2">${heading}</th></tr>${rows.join('')}`;
       const rows = [
-        section('Assets', [...book.accounts.map((account) => line(escapeHtml(account.name), all.balances.get(account.id))),
+        section('Current assets', [...book.accounts.map((account) => line(escapeHtml(account.name), all.balances.get(account.id))),
           line('Due from customers for work done', all.workDue),
+          line('Total current assets', currentAssets, true)]),
+        section('Non-current assets', [
           ...[...assetGroups.values()].map((group) => line(`${escapeHtml(group.name)} (book value after depreciation)`, group.cents)),
-          line('Total assets', assets, true)]),
-        section('Liabilities', [line('Vendor bills due', allPayable), line('Customer advances', all.customerAdvances),
-          ...all.liabilities.map((entry) => line(escapeHtml(entry.name), entry.balanceCents)), line('Total liabilities', liabilities, true)]),
+          line('Total non-current assets', all.assetBookCents, true)]),
+        line('Total assets', assets, true),
+        section('Current liabilities', [line('Vendor bills due', allPayable), line('Customer advances', all.customerAdvances),
+          line('Total current liabilities', currentLiabilities, true)]),
+        section('Non-current liabilities', [
+          '<tr><td>Maturity dates are not recorded; see unclassified liabilities below.</td><td>—</td></tr>']),
+        section('Other liabilities (maturity unclassified)', [
+          ...all.liabilities.map((entry) => line(escapeHtml(entry.name), entry.balanceCents)),
+          line('Total unclassified liabilities', all.liabilitiesCents, true)]),
+        line('Total liabilities', liabilities, true),
         section('Owner equity', [line(`Opening capital (as of ${escapeHtml(book.openingDate)})`, openingCapital),
           line('Owner contributions', ownerIn), line('Owner withdrawals', -ownerOut),
           ...(all.oldDuesAfterOpeningCents ? [line('Old project dues recorded after opening (earlier years\' costs)', -all.oldDuesAfterOpeningCents)] : []),
           line(`Profit / loss since ${escapeHtml(book.openingDate)}`, profit), line('Total equity', equity, true)]),
         line('Total liabilities and equity', liabilities + equity, true)
       ].join('');
-      const assetParts = [...book.accounts.map((account) => [account.name, all.balances.get(account.id)]), ['Due from customers', all.workDue],
-        ...[...assetGroups.values()].map((group) => [group.name, group.cents])];
-      const fundingParts = [['Vendor bills due', allPayable], ['Customer advances', all.customerAdvances],
-        ...all.liabilities.map((entry) => [entry.name, entry.balanceCents]), ['Owner equity', equity]];
+      const assetParts = [['Current assets', currentAssets], ['Non-current assets', all.assetBookCents]];
+      const fundingParts = [['Current liabilities', currentLiabilities], ['Unclassified liabilities', all.liabilitiesCents], ['Owner equity', equity]];
       const positive = (parts) => parts.reduce((total, [, cents]) => total + Math.max(0, cents), 0);
       const scale = Math.max(positive(assetParts), positive(fundingParts));
       const charts = `<div class="book-chart-grid">
@@ -6238,6 +6366,7 @@ function renderBookkeepingReport(tab, period) {
         <article class="dashboard-chart-card"><h3>What the business owes</h3><p>Liabilities by type</p>${renderBookChartBars(fundingParts.slice(0, -1).filter(([, cents]) => cents), format, 'expense')}</article>
       </div>`;
       content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from the opening account balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
+        <p class="field-help">Automatic report grouping: bank/cash balances and dues for completed work are current assets; Asset ledger accounts are non-current assets. Vendor dues and customer advances are current liabilities. Loans and other liabilities remain unclassified because repayment dates are not recorded; no non-current liability amount is assumed. This grouping assumes normal operating-cycle settlement and long-term use of assets; deposit maturity and restricted bank balances are not recorded. No transactions or Settings are changed.</p>
         <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; open the invoice and choose the received-in account on each payment.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
         ${charts}
         <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
@@ -6429,6 +6558,7 @@ function makeSampleBooks(data, today = localDateString()) {
   };
   const stamp = new Date().toISOString();
   const categories = normalizeExpenseCategories(data.settings.expenseCategories).map((entry) => ({ ...entry }));
+  const sampleHeads = new Set(normalizeExpenseSubheads(data.settings.expenseSubheads).filter((head) => head.active).map((head) => head.id));
   const ledgers = new Map();
   for (const [id, name, type, lifeYears] of SAMPLE_BOOK_LEDGERS) {
     let account = categories.find((entry) => entry.id === id && entry.type === type)
@@ -6436,6 +6566,9 @@ function makeSampleBooks(data, today = localDateString()) {
     if (!account) {
       const taken = (value) => categories.some((entry) => entry.id === value.id || entry.name.toLocaleLowerCase() === value.name.toLocaleLowerCase());
       account = { id, name, type, active: true, updatedAt: stamp, ...(type === 'asset' ? { lifeYears } : {}) };
+      const sampleHead = id === 'sample-book-labour' ? 'sample-project-expenses'
+        : ['sample-book-rent', 'sample-book-utilities'].includes(id) ? 'sample-administration-expenses' : '';
+      if (sampleHeads.has(sampleHead)) account.expenseSubheadId = sampleHead;
       if (taken(account)) account = { ...account, id: `sample-book-${id}-${type}`, name: `${name} (sample)` };
       if (!taken(account)) categories.push(account);
     }
@@ -14127,6 +14260,10 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.name === 'accountId' && target.closest('[data-bookkeeping-asset="buy"]')) {
+    updateBookkeepingAssetPurchaseDate(target.closest('form'));
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.dataset?.salesLeadStatus !== undefined) {
     updateSalesLeadStatus(target.dataset.leadId, target.value);
     return;
@@ -14219,6 +14356,10 @@ document.addEventListener('submit', (event) => {
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-expense-category-form')) {
     event.preventDefault();
     return saveExpenseCategory(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-expense-subhead-form')) {
+    event.preventDefault();
+    return saveExpenseSubhead(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-period-form')) {
     event.preventDefault();

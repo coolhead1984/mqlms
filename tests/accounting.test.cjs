@@ -133,6 +133,8 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
       catalogLinks:quote.items.filter((item) => item.type === 'item').every((item) => state.settings.items.some((entry) => entry.id === item.catalogId)),
       bookkeepingChart:renderDashboardBookkeeping().includes(money(fullData.collectionsCents / 100, 'INR'))
         && renderDashboardBookkeeping().includes(money(fullData.spendingCents / 100, 'INR')),
+      expenseSubheads:state.settings.expenseSubheads.every((head) => state.bookkeeping.entries.some((entry) =>
+        state.settings.expenseCategories.some((account) => account.id === entry.ledgerAccountId && account.expenseSubheadId === head.id))),
       approvalStatuses:['DEMO-03','DEMO-PIPE-03'].map((number) => quotePageStatus(state.quotes.find((entry) => entry.number === number))),
       quoteAuthors:state.quotes.every((entry) => entry.createdBy && entry.createdByEmail),
       quoteArea:quote.items.find((item) => item.catalogId === 'demo-kitchen-base').sft,
@@ -147,7 +149,7 @@ test('isolated demo contains linked examples and a coherent bookkeeping example'
     collections:3000000, spending:1600000, receivables:2000000, advances:3000000, payable:500000,
     counts:[10,13,10,13,10,16], linked:true, linkedProjects:7, matchedProjects:true, multiPackage:true,
     finishes:true, selectedFinishes:true, titledClients:true, leadStatuses:true, customLeadStage:true, projectTasks:true,
-    projectAddresses:true, pieceExample:true, watermarks:true, catalogLinks:true, bookkeepingChart:true,
+    projectAddresses:true, pieceExample:true, watermarks:true, catalogLinks:true, bookkeepingChart:true, expenseSubheads:true,
     approvalStatuses:['Final / Approved','Superseded'], quoteAuthors:true, unallocated:0});
   const subtotal = 2 * quoteArea * 1500 + 15 * 1300 + 40 * 1200;
   assert.equal(quoteTotals.subtotal, subtotal);
@@ -381,6 +383,77 @@ test('asset purchases are depreciated straight-line, sold or written off, and ke
   assert.match(result.pl, /Loss on sale \/ write-off of assets/);
   assert.match(result.tab, /Asset register/);
   assert.match(result.tab, /Written off 2025-07-02/);
+});
+
+test('balance sheet automatically groups current and non-current positions without guessing loan maturities', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseCategories.push({id:'computer',name:'Computers',type:'asset',lifeYears:0,active:true,updatedAt:''});
+    state.bookkeeping=normalizeBookkeeping({...book,entries:[...book.entries,
+      makeEntry('asset-buy','computer',{date:'2025-01-10',accountId:'bank1',amountCents:2000,
+        ledgerAccountId:'computer',ledgerAccountName:'Computers',lifeMonths:0}),
+      makeEntry('liability-in','loan',{date:'2025-01-10',accountId:'bank1',amountCents:4000,
+        ledgerAccountId:'loans',ledgerAccountName:'Loans and borrowings'})]});
+    const snapshot=JSON.stringify(state);
+    const data=bookkeepingData(state,{preset:'all',start:'',end:''},period.end);
+    const cash=[...data.balances.values()].reduce((total,value)=>total+value,0);
+    const payable=data.billRows.reduce((total,bill)=>total+bill.dueCents,0);
+    const html=renderBookkeepingReport('balance-sheet',period);
+    return JSON.stringify({html,unchanged:snapshot===JSON.stringify(state),
+      currentAssets:money((cash+data.workDue)/100,book.currency),
+      nonCurrentAssets:money(data.assetBookCents/100,book.currency),
+      currentLiabilities:money((payable+data.customerAdvances)/100,book.currency),
+      otherLiabilities:money(data.liabilitiesCents/100,book.currency),
+      assets:money((cash+data.workDue+data.assetBookCents)/100,book.currency),
+      liabilities:money((payable+data.customerAdvances+data.liabilitiesCents)/100,book.currency)});
+  })()`, context));
+  const tbody = result.html.match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+  assert.match(tbody, /Current assets<\/th>[\s\S]*Bank 1[\s\S]*Due from customers[\s\S]*Non-current assets<\/th>[\s\S]*Computers/);
+  assert.match(tbody, /Current liabilities<\/th>[\s\S]*Vendor bills due[\s\S]*Customer advances[\s\S]*Non-current liabilities<\/th>/);
+  assert.match(tbody, /Other liabilities \(maturity unclassified\)<\/th>[\s\S]*Loans and borrowings[\s\S]*Owner equity<\/th>/);
+  assert.match(tbody, /Maturity dates are not recorded[^<]*<\/td><td>—<\/td>/);
+  for (const [label, value] of [
+    ['Total current assets', result.currentAssets], ['Total non-current assets', result.nonCurrentAssets],
+    ['Total current liabilities', result.currentLiabilities], ['Total unclassified liabilities', result.otherLiabilities],
+    ['Total assets', result.assets], ['Total liabilities', result.liabilities]
+  ]) assert.ok(tbody.includes(`${label}</strong></td><td><strong>${value}</strong>`), label);
+  assert.equal(result.unchanged, true);
+});
+
+test('assets owned before opening need no paid account and use the original purchase date', () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key]; } };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseCategories.push({id:'desk',name:'Furniture',type:'asset',lifeYears:5,active:true,updatedAt:''});
+    driveHistoryReady=true; saveState=()=>true; showView=()=>{};
+    let message=''; showToast=(text)=>{message=text;};
+    const form=(date,accountId)=>({dataset:{bookkeepingAsset:'buy'},reportValidity:()=>true,
+      values:{date,accountId,ledgerAccountId:'desk',description:'Old desk',amount:'1000'}});
+    saveBookkeepingAsset(form('2024-06-01',''));
+    const saved=state.bookkeeping.entries.at(-1);
+    const before=state.bookkeeping.entries.length;
+    saveBookkeepingAsset(form('2025-01-01',''));
+    const invalid=message;
+    const unchanged=before===state.bookkeeping.entries.length;
+    saveBookkeepingAsset(form('2025-01-20','bank1'));
+    const paid=state.bookkeeping.entries.at(-1);
+    const dateInput={max:''},accountInput={value:''};
+    const dateForm={dataset:{openingDate:'2025-01-01'},
+      querySelector:(selector)=>selector==='[name="date"]'?dateInput:accountInput};
+    updateBookkeepingAssetPurchaseDate(dateForm); const ownedMax=dateInput.max;
+    accountInput.value='bank1'; updateBookkeepingAssetPurchaseDate(dateForm);
+    return JSON.stringify({saved,invalid,unchanged,paid,ownedMax,paidMax:dateInput.max,today:localDateString()});
+  })()`, context));
+  assert.equal(result.saved.type, 'asset-buy');
+  assert.equal(result.saved.accountId, '');
+  assert.equal(result.saved.date, '2024-06-01');
+  assert.match(result.invalid, /original purchase date before 2025-01-01/);
+  assert.equal(result.unchanged, true);
+  assert.equal(result.paid.accountId, 'bank1');
+  assert.equal(result.ownedMax, '2024-12-31');
+  assert.equal(result.paidMax, result.today);
 });
 
 test('added banks start on their own dates and reject transactions before opening', () => {
@@ -1772,5 +1845,86 @@ test('ledger account sync preserves independent additions and disabled accounts 
   assert.deepEqual(result.categories.map((entry) => [entry.id, entry.type]).sort(), [['fees', 'income'], ['loans', 'liability'],
     ['office-expense', 'expense'], ['other-income', 'income'], ['rent', 'expense'], ['salary', 'expense'], ['vendor-expense', 'expense']]);
   assert.equal(result.categories.find((entry) => entry.id === 'vendor-expense').active, false);
+  assert.match(result.conflict, /conflicting changes/);
+});
+
+test('expense sub-head settings validate assignments, disabled records and failed saves', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key]; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeDefaultState(); saveState=()=>true; showView=()=>{};
+    let message=''; showToast=(value)=>{message=value;};
+    const form=(values)=>({values,reportValidity:()=>true});
+    saveExpenseSubhead(form({name:'Administration',active:'on'}));
+    const head=state.settings.expenseSubheads[0];
+    saveExpenseSubhead(form({name:'administration',active:'on'})); const duplicate=message;
+    saveExpenseCategory(form({name:'Rent',type:'expense',expenseSubheadId:head.id,active:'on'}));
+    const account=state.settings.expenseCategories.find((item)=>item.name==='Rent');
+    saveExpenseCategory(form({name:'Invalid',type:'income',expenseSubheadId:head.id,active:'on'})); const invalid=message;
+    saveExpenseSubhead(form({id:head.id,name:'Admin costs'}));
+    saveExpenseCategory(form({id:account.id,name:'Rent',type:'expense',expenseSubheadId:head.id,active:'on'}));
+    const retained=state.settings.expenseCategories.find((item)=>item.id===account.id).expenseSubheadId;
+    saveExpenseCategory(form({name:'Another',type:'expense',expenseSubheadId:head.id,active:'on'})); const disabled=message;
+    const before=JSON.stringify(state.settings); saveState=()=>false;
+    saveExpenseSubhead(form({id:head.id,name:'Not saved',active:'on'})); const rollback=before===JSON.stringify(state.settings);
+    hasPermission=()=>false; saveExpenseSubhead(form({name:'Denied',active:'on'}));
+    const old=makeDefaultState(); delete old.settings.expenseSubheads;
+    return JSON.stringify({duplicate,invalid,disabled,retained,headId:head.id,rollback,denied:message,
+      html:renderExpenseCategorySettings(),old:hydrateState(old).settings.expenseSubheads});
+  })()`, context));
+  assert.match(result.duplicate, /unique/);
+  assert.match(result.invalid, /available expense sub-head/);
+  assert.match(result.disabled, /available expense sub-head/);
+  assert.equal(result.retained, result.headId);
+  assert.equal(result.rollback, true);
+  assert.match(result.denied, /Only an Admin/);
+  assert.match(result.html, /Admin costs/);
+  assert.deepEqual(result.old, []);
+});
+
+test('profit and loss uses current expense sub-heads without changing historical names or totals', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseSubheads=[{id:'admin',name:'Administration',active:true,updatedAt:''},
+      {id:'project',name:'Project expenses',active:true,updatedAt:''}];
+    state.settings.expenseCategories.push({id:'rent',name:'Current rent',type:'expense',active:true,updatedAt:'',expenseSubheadId:'admin'});
+    state.bookkeeping.entries.push(makeEntry('expense','rent-entry',{accountId:'cash',amountCents:1250,
+      ledgerAccountId:'rent',ledgerAccountName:'Old rent'}));
+    const before=renderBookkeepingReport('profit-loss',period);
+    state.settings.expenseCategories.find((entry)=>entry.id==='rent').expenseSubheadId='project';
+    const after=renderBookkeepingReport('profit-loss',period);
+    state.settings.expenseCategories.find((entry)=>entry.id==='rent').expenseSubheadId='missing';
+    const missing=renderBookkeepingReport('profit-loss',period);
+    return JSON.stringify({before,after,missing});
+  })()`, context));
+  assert.match(result.before, /Administration<\/strong><\/td><td><strong>₹12\.50/);
+  assert.match(result.before, /Old rent<\/td><td>₹12\.50/);
+  assert.match(result.before, /Unassigned expenses<\/strong><\/td><td><strong>₹10\.00/);
+  assert.match(result.after, /Project expenses<\/strong><\/td><td><strong>₹12\.50/);
+  assert.doesNotMatch(result.after, /Administration<\/strong>/);
+  assert.match(result.after, /Vendor bills \(project costs, by bill date\)<\/td><td>₹50\.00/);
+  for (const html of [result.before, result.after]) assert.match(html, /Total expenses<\/strong><\/td><td><strong>₹72\.50/);
+  assert.match(result.missing, /missing sub-head/);
+});
+
+test('expense sub-head sync preserves independent edits and rejects conflicting changes', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const first=makeDefaultState(), second=makeDefaultState();
+    first.settings.expenseSubheads=[{id:'one',name:'Project',active:true,updatedAt:'2025-01-01T00:00:00.000Z'}];
+    second.settings.expenseSubheads=[{id:'two',name:'Admin',active:true,updatedAt:'2025-01-02T00:00:00.000Z'}];
+    first.settings.expenseCategories[0]={...first.settings.expenseCategories[0],expenseSubheadId:'one',updatedAt:'2025-01-01T00:00:00.000Z'};
+    const merged=mergeDriveData(first,second);
+    let conflict='';
+    try { mergeExpenseSubheads(first.settings.expenseSubheads,[{...first.settings.expenseSubheads[0],name:'Changed'}]); }
+    catch (error) { conflict=error.message; }
+    return JSON.stringify({heads:merged.settings.expenseSubheads,account:merged.settings.expenseCategories[0],conflict});
+  })()`, context));
+  assert.deepEqual(result.heads.map((head) => head.id).sort(), ['one', 'two']);
+  assert.equal(result.account.expenseSubheadId, 'one');
   assert.match(result.conflict, /conflicting changes/);
 });

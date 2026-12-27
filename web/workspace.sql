@@ -437,7 +437,7 @@ as $$ select
         or (access ? 'catalog' and key = any(array['packages','items']))
         or (access ? 'invoices' and key = any(array['invoiceTeam','invoiceProcess']))
         or (access ? 'projects' and key = 'projectMilestones')
-        or (access ? 'bookkeeping' and key = 'expenseCategories')
+        or (access ? 'bookkeeping' and key = any(array['expenseCategories','expenseSubheads']))
         or (access ? 'leads' and key = any(array['salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds']))
       ))); $$;
 revoke all on function public.quote_studio_project_workspace(jsonb,jsonb) from public, anon, authenticated;
@@ -527,7 +527,7 @@ begin
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
-      'expenseCategories','packages','items'] else array['items'] end;
+      'expenseCategories','expenseSubheads','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then
       raise exception 'The role cannot change these settings' using errcode = '42501';
