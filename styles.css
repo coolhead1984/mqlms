@@ -729,6 +729,43 @@ select:focus-visible {
   text-transform: uppercase;
 }
 
+.workflow-overview {
+  display: grid;
+  grid-template-columns: minmax(180px, 250px) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border: 1px solid #eee4d6;
+  border-radius: 12px;
+  background: #fdfaf5;
+}
+
+.workflow-overview-heading h2 { margin: 0; color: var(--ink); font-size: 13px; }
+.workflow-overview-heading p { margin: 3px 0 0; color: var(--ink-soft); font-size: 11px; line-height: 1.35; }
+.workflow-overview-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  width: 100%;
+  max-width: 860px;
+  justify-self: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.workflow-overview-steps li { position: relative; display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--ink); font-size: 12px; font-weight: 600; }
+.workflow-overview-arrow { position: absolute; right: -15px; color: #a57948; }
+.workflow-overview-icon { display: grid; flex: 0 0 32px; width: 32px; height: 32px; place-items: center; border-radius: 9px; background: #fff3df; color: #80500f; }
+.workflow-overview-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
+
+@media screen and (max-width: 767.98px) {
+  .workflow-overview { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .workflow-overview-steps { gap: 12px; }
+  .workflow-overview-steps li { flex-direction: column; gap: 4px; text-align: center; font-size: 11px; }
+  .workflow-overview-arrow { top: 8px; right: -10px; }
+}
+
 .workflow-panel {
   margin-bottom: 20px;
   padding: clamp(18px, 2.5vw, 27px);
@@ -6698,6 +6735,13 @@ td > span.field-help,
   .dashboard-financial-grid:has(> .dashboard-balances-card + .dashboard-chart-card) {
     grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
   }
+}
+@media (min-width: 1200px) {
+  .dashboard-financial-grid:has(> .dashboard-balances-card + .dashboard-chart-card) {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .order-book-values { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .order-book-values > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 4px; }
 }
 .dashboard-balances-card .dashboard-chart-heading { align-items: center; margin-bottom: 10px; }
 .financial-heading-total {

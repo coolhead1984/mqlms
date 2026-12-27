@@ -978,7 +978,10 @@ test('dashboard workflow explains invoice-linked and independent projects and re
     const dashboard = renderDashboard();
   `, context);
   const dashboard = vm.runInContext('dashboard', context);
+  const overview = dashboard.match(/<section class="workflow-overview"[\s\S]*?<\/section>/)[0];
   const workflow = dashboard.match(/<section class="workflow-panel"[\s\S]*?<\/section>/)[0];
+  assert.ok(dashboard.indexOf('class="workflow-overview"') < dashboard.indexOf('aria-label="Workspace summary"'));
+  assert.match(overview, /From idea to interior[\s\S]*lead or independently[\s\S]*Quotation[\s\S]*Invoice &amp; payments[\s\S]*Project delivery/);
   assert.ok(dashboard.indexOf('aria-label="Workspace summary"') < dashboard.indexOf('class="workflow-panel"'));
   assert.match(dashboard, /<details class="dashboard-extra">\s*<summary>Recent quotations and workflow<\/summary>[\s\S]*<section class="workflow-panel"/);
   assert.match(workflow, /Quotation[\s\S]*Invoice &amp; payments[\s\S]*Project/);

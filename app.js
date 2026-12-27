@@ -6513,6 +6513,18 @@ function renderDashboard() {
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
 
+    <section class="workflow-overview" aria-labelledby="workflow-overview-title">
+      <div class="workflow-overview-heading">
+        <h2 id="workflow-overview-title">From idea to interior</h2>
+        <p class="workflow-overview-note">Projects can also start from a lead or independently.</p>
+      </div>
+      <ol class="workflow-overview-steps">
+        <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg></span><span>Quotation</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
+        <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/></svg></span><span>Invoice &amp; payments</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
+        <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M8 5V3h8v2M7 10h10M7 14h6M7 17h3"/></svg></span><span>Project delivery</span></li>
+      </ol>
+    </section>
+
     <div class="stat-grid dashboard-summary" aria-label="Workspace summary">
       ${canQuotes ? `<div class="stat-card dashboard-stat-quoted"><span class="stat-icon" aria-hidden="true">▤</span><div class="stat-copy"><div class="stat-label">Quotations</div><div class="stat-value">${quotes.length}</div><div class="stat-detail">${savedCount} saved</div></div></div>` : ''}
       ${canLeads ? `<div class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><div class="stat-copy"><div class="stat-label">Active leads</div><div class="stat-value">${activeLeads}</div><div class="stat-detail">${state.leads.length} total</div></div></div>` : ''}
