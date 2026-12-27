@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { validatePublishableKey } = require('./client.js');
 
 const root = path.resolve(__dirname, '..');
@@ -32,16 +33,30 @@ for (const name of ['app.js', 'styles.css']) {
   fs.copyFileSync(path.join(root, name), path.join(output, name));
 }
 fs.copyFileSync(path.join(__dirname, 'privacy.html'), path.join(output, 'privacy.html'));
-fs.copyFileSync(path.join(__dirname, 'portal.html'), path.join(output, 'portal.html'));
 for (const name of ['favicon-32.png', 'favicon-48.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png',
   'icon-maskable-512.png', 'la-casa-logo.png', 'html2pdf.bundle.min.js', 'html2pdf.bundle.min.js.LICENSE.txt',
   'qrcode-generator.LICENSE.txt']) {
   fs.copyFileSync(path.join(root, 'assets', name), path.join(output, 'assets', name));
 }
 fs.copyFileSync(path.join(root, 'node_modules', 'qrcode-generator', 'qrcode.js'), path.join(output, 'assets', 'qrcode.js'));
-for (const name of ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js', 'whatsapp.js']) {
+const webScripts = ['access.js', 'client.js', 'bridge.js', 'demo.js', 'users.js', 'site-photos.js', 'site-work.js', 'utility-tools.js', 'portal.js', 'portal.css', 'project-files.js', 'whatsapp.js', 'update-check.js'];
+for (const name of webScripts) {
   fs.copyFileSync(path.join(__dirname, name), path.join(output, 'web', name));
 }
+
+const config = JSON.stringify({ url: endpoint.origin, key }).replace(/</g, '\\u003c');
+// Every deploy gets new script/stylesheet URLs, so a reload never mixes cached old files with new HTML.
+const versionHash = crypto.createHash('sha256');
+for (const file of [path.join(root, 'app.js'), path.join(root, 'styles.css'), path.join(root, 'index.html'),
+  path.join(root, 'assets', 'html2pdf.bundle.min.js'), path.join(root, 'node_modules', 'qrcode-generator', 'qrcode.js'),
+  path.join(__dirname, 'portal.html'), ...webScripts.map((name) => path.join(__dirname, name))]) {
+  versionHash.update(fs.readFileSync(file));
+}
+versionHash.update(config);
+const buildVersion = versionHash.digest('hex').slice(0, 16);
+const stampAssets = (markup, updateCheck = true) => markup
+  .replace(/<\/head>/, `  <meta name="quote-studio-version" content="${buildVersion}">\n${updateCheck ? '  <script src="web/update-check.js"></script>\n' : ''}</head>`)
+  .replace(/(<(?:script|link)\b[^>]*?\s(?:src|href)=")((?:web\/|assets\/)?[\w.-]+\.(?:js|css))(")/g, `$1$2?v=${buildVersion}$3`);
 
 const html = original
   .replace(googleScript, '')
@@ -91,7 +106,7 @@ const html = original
     '  <script src="assets/qrcode.js"></script>',
     appScript
   ].join('\n'));
-fs.writeFileSync(path.join(output, 'index.html'), html);
+fs.writeFileSync(path.join(output, 'index.html'), stampAssets(html));
 const demoHtml = original
   .replace(googleScript, '')
   .replace('Private quotation, invoice, lead and project management with history stored in Google Drive.', 'Isolated quotation, invoice, lead and project management demo.')
@@ -99,11 +114,12 @@ const demoHtml = original
   .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Demo data stays in this browser tab and is removed when the tab is closed.')
   .replace('Google Drive required', 'Demo tab storage')
   .replace(appScript, '  <script src="web/demo.js"></script>\n' + appScript);
-fs.writeFileSync(path.join(output, 'demo.html'), demoHtml);
+fs.writeFileSync(path.join(output, 'demo.html'), stampAssets(demoHtml));
+fs.writeFileSync(path.join(output, 'portal.html'), stampAssets(fs.readFileSync(path.join(__dirname, 'portal.html'), 'utf8'), false));
+fs.writeFileSync(path.join(output, 'version.json'), `${JSON.stringify({ version: buildVersion })}\n`);
 
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 manifest.description = 'Private quotation, invoice, lead and project management.';
 fs.writeFileSync(path.join(output, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-const config = JSON.stringify({ url: endpoint.origin, key }).replace(/</g, '\\u003c');
 fs.writeFileSync(path.join(output, 'web', 'config.js'), `window.QUOTE_STUDIO_WEB_CONFIG = ${config};\n`);
-console.log(`Built web preview in ${output}`);
+console.log(`Built web preview ${buildVersion} in ${output}`);

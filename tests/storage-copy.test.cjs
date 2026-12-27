@@ -142,7 +142,18 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   assert.ok(copied.includes('whatsapp.js'));
   assert.ok(copied.includes('qrcode.js'));
   assert.ok(copied.includes('qrcode-generator.LICENSE.txt'));
-  for (const name of ['portal.html','portal.js','portal.css']) assert.ok(copied.includes(name));
+  for (const name of ['portal.js','portal.css']) assert.ok(copied.includes(name));
+  const version = JSON.parse(writes.get('version.json')).version;
+  assert.match(version, /^[0-9a-f]{16}$/);
+  for (const name of ['index.html', 'demo.html', 'portal.html']) {
+    const page = writes.get(name);
+    assert.ok(page.includes(`<meta name="quote-studio-version" content="${version}">`));
+    assert.doesNotMatch(page, /<(?:script|link)\b[^>]*\s(?:src|href)="(?:web\/|assets\/)?[\w.-]+\.(?:js|css)"/);
+  }
+  assert.ok(writes.get('index.html').includes(`<script src="app.js?v=${version}"></script>`));
+  assert.ok(writes.get('index.html').includes(`<link rel="stylesheet" href="styles.css?v=${version}">`));
+  assert.ok(writes.get('demo.html').includes(`<script src="web/update-check.js?v=${version}"></script>`));
+  assert.ok(writes.get('portal.html').includes(`<script src="web/portal.js?v=${version}"></script>`));
   assert.match(writes.get('demo.html'), /Demo tab storage/);
   assert.match(writes.get('demo.html'), /web\/demo\.js/);
 });
