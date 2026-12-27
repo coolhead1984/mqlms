@@ -9444,6 +9444,9 @@ td > span.field-help,
 .vendor-bill-table tr.vendor-bill-open > td { background: #fdf8ec; }
 .vendor-bill-table tr.vendor-bill-pay-row > td { padding: 14px 16px 18px; background: #fdf8ec; border-bottom: 2px solid var(--gold, #e8a33d); }
 .vendor-bill-pay-title { margin: 0 0 10px; font-size: 13px; }
+.vendor-bill-table tr.vendor-bill-total-row > td { background: #f7f4ee; border-top: 2px solid var(--line, #ddd6c8); font-weight: 700; }
+.vendor-bill-table tr.vendor-bill-total-row .vendor-bill-money strong { font-size: 14px; }
+h2 .vendor-bill-due { color: var(--red); font-weight: 800; white-space: nowrap; }
 .status-pill.status-partial { background: #fdf3e1; color: #8a5a12; }
 .status-pill.status-partial::before { background: #e0a030; }
 .status-pill.status-unpaid { background: #fbecea; color: #9b3a2e; }

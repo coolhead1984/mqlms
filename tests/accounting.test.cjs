@@ -286,6 +286,8 @@ test('vendor bills list each bill as a row with amounts and an on-demand payment
   assert.match(result.closed, /status-partial">Part paid/);
   assert.match(result.closed, /data-action="bookkeeping-pay-bill" data-entry-id="bill"[^>]*>Record payment</);
   assert.match(result.closed, />Reverse bill</);
+  assert.match(result.closed, /<h2>Vendor bills · Total pending <strong class="vendor-bill-due">₹30\.00<\/strong>/);
+  assert.match(result.closed, /<tfoot><tr class="vendor-bill-total-row">[\s\S]*Total \(1 bill\)[\s\S]*data-mobile-label="Total pending"[^>]*><strong>₹30\.00/);
   assert.doesNotMatch(result.closed, /data-bookkeeping-form="vendor-payment"/);
   assert.match(result.open, /data-bookkeeping-form="vendor-payment"[\s\S]*name="billId" value="bill"[\s\S]*name="amount"[^>]*value="30\.00"[\s\S]*name="vendorId"/);
 });

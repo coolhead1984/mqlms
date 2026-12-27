@@ -4902,11 +4902,16 @@ function renderVendorBillsTable(book, data) {
       ${canEdit ? `<td><div class="table-actions">${bill.dueCents ? `<button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="bookkeeping-pay-bill" data-entry-id="${escapeHtml(bill.id)}" aria-expanded="${open}">${open ? 'Close' : 'Record payment'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(bill.id)}">Reverse bill</button></div></td>` : ''}</tr>
       ${open && canEdit ? payForm(bill) : ''}`;
   }).join('');
-  return `<div class="stat-grid">${[['Total billed', total('amountCents')], ['Paid to vendors', total('paidCents')], ['Still due to vendors', total('dueCents')]].map(([label, cents]) =>
+  return `<div class="stat-grid">${[['Total billed', total('amountCents')], ['Paid to vendors', total('paidCents')], ['Total vendor bills pending', total('dueCents')]].map(([label, cents]) =>
     `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
-    <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills</h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
+    <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills · Total pending <strong class="vendor-bill-due">${amount(total('dueCents'))}</strong></h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
     <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table vendor-bill-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Project</th><th>Bill amount</th><th>Paid</th><th>Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
-    <tbody>${rows || `<tr><td colspan="${columns}">No vendor bills yet. Add the first bill above.</td></tr>`}</tbody></table></div></div></section>`;
+    <tbody>${rows || `<tr><td colspan="${columns}">No vendor bills yet. Add the first bill above.</td></tr>`}</tbody>
+    ${bills.length ? `<tfoot><tr class="vendor-bill-total-row"><td colspan="3"><strong>Total (${bills.length} bill${bills.length === 1 ? '' : 's'})</strong></td>
+      <td data-mobile-label="Bill amount" class="vendor-bill-money"><strong>${amount(total('amountCents'))}</strong></td>
+      <td data-mobile-label="Paid" class="vendor-bill-money"><strong>${amount(total('paidCents'))}</strong></td>
+      <td data-mobile-label="Total pending" class="vendor-bill-money vendor-bill-due"><strong>${amount(total('dueCents'))}</strong></td>
+      <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
 function renderBookkeepingAssets(book, data) {
