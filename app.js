@@ -5073,7 +5073,7 @@ function bookkeepingBalanceAdjustmentEntry(data, adjustment, date, reason, allow
 }
 
 function renderBookkeepingBalanceAdjustment(book, balances) {
-  if (!hasPermission('accounting.edit')) return '';
+  if (!(currentRole() === 'admin' && hasPermission('*'))) return '';
   const enabled = driveHistoryReady && navigator.onLine;
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Adjust bank or cash balance</h2><p>Record a genuine difference without changing opening balances or existing transactions.</p></div></div>
     <div class="section-card-body"><form data-bookkeeping-form="balance-adjustment"><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}><div class="form-grid form-grid-three">
@@ -5113,8 +5113,8 @@ function updateBookkeepingBalanceAdjustment(form) {
 }
 
 async function saveBookkeepingBalanceAdjustment(form) {
-  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
-    return showToast('A connected bookkeeping editor is required.', true);
+  if (!(currentRole() === 'admin' && hasPermission('*')) || !driveHistoryReady || !navigator.onLine) {
+    return showToast('Only a connected Admin can record balance adjustments.', true);
   }
   if (!form.reportValidity()) return;
   const button = form.querySelector('button[type="submit"]');
@@ -5145,7 +5145,7 @@ async function saveBookkeepingBalanceAdjustment(form) {
       const book = normalizeBookkeeping(data.bookkeeping);
       const entry = bookkeepingBalanceAdjustmentEntry(data, latest, date, reason);
       data.bookkeeping = normalizeBookkeeping({...book,entries:[...book.entries,entry]});
-    }, 'Balance adjustment saved and verified.', 'accounting.edit', 'balance adjustment',
+    }, 'Balance adjustment saved and verified.', '*', 'balance adjustment',
     (data) => [bookkeepingBalancePosition(data, accountId, date),bookkeepingBalanceAdjustmentLedger(data,type)]);
   } finally { button.disabled = false; }
 }
@@ -5558,6 +5558,9 @@ function voidBookkeepingEntry(id) {
       throw new Error('This bookkeeping entry is unavailable.');
     }
     if (entry.type === 'day-close') throw new Error('An Admin reopens a closed day from Bookkeeping → Accounts → Daily close.');
+    if (entry.sourceId?.startsWith('balance-adjustment-') && !(currentRole() === 'admin' && hasPermission('*'))) {
+      throw new Error('Only an Admin can reverse a bank or cash balance adjustment.');
+    }
     const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
     if (entry.type === 'bill' && book.entries.some((item) => item.type === 'vendor-payment' && item.billId === id && !voided.has(item.id))) {
       throw new Error('Reverse this bill’s payments before reversing the bill.');

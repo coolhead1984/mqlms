@@ -187,8 +187,9 @@ test('balance adjustments validate account, dates, amounts, reasons, receipts, p
     ["state.settings.expenseCategories.find((entry)=>entry.id==='bank-cash-adjustment-income').active=false",/Admin must enable/],
     ["state.invoices[0].payments.push({id:'unassigned',date:'2025-01-10',amount:1})",/received-in accounts and valid dates/],
     ["state.invoices[0].payments[1].date=''",/received-in accounts and valid dates/],
-    ["hasPermission=()=>false",/connected bookkeeping editor/],
-    ["driveHistoryReady=false",/connected bookkeeping editor/],
+    ["hasPermission=()=>false",/connected Admin/],
+    ["state.settings.roleAssignments=[{email:'owner@example.test',role:'admin'},{email:'admin@example.test',role:'accountant'}]",/connected Admin/],
+    ["driveHistoryReady=false",/connected Admin/],
     ["form.values.actualBalance='88'",/Balances match/],
     ["window.confirm=()=>false",null]
   ]) {
@@ -266,6 +267,8 @@ test('balance adjustment form previews dated balances and is hidden from read-on
   assert.match(vm.runInContext('error.textContent',context),/valid amount/);
   vm.runInContext("bookkeepingTab='accounts'",context);
   assert.match(vm.runInContext('renderBookkeeping()',context),/data-bookkeeping-form="balance-adjustment"/);
+  vm.runInContext("state.settings.roleAssignments=[{email:'owner@example.test',role:'admin'},{email:'admin@example.test',role:'accountant'}]",context);
+  assert.doesNotMatch(vm.runInContext('renderBookkeeping()',context),/data-bookkeeping-form="balance-adjustment"/);
   vm.runInContext("hasPermission=(permission)=>permission==='view.accounting'",context);
   assert.doesNotMatch(vm.runInContext('renderBookkeeping()',context),/data-bookkeeping-form="balance-adjustment"/);
 });
