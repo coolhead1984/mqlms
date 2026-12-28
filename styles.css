@@ -6797,6 +6797,18 @@ td > span.field-help,
   .order-book-values > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 4px; }
 }
 .dashboard-balances-card .dashboard-chart-heading { align-items: center; margin-bottom: 10px; }
+.dashboard-financial-grid > .dashboard-chart-card .report-notice { margin: 8px 0 0; padding: 6px 10px; font-size: 12px; line-height: 1.35; }
+.dashboard-financial-grid > .dashboard-chart-card > .field-help { margin: 6px 0 0; }
+@media (min-width: 900px) and (max-width: 1199.98px) {
+  .application .dashboard-financial-grid:has(> :nth-child(3)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) > :nth-child(2) { grid-column: 1 / -1; order: -1; }
+}
+@media (min-width: 1200px) {
+  .application .dashboard-financial-grid:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .order-book-values { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .order-book-values > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .financial-account-list { grid-template-columns: minmax(0, 1fr); }
+}
 .financial-heading-total {
   display: grid;
   margin-left: auto;
