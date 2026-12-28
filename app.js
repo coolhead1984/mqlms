@@ -393,6 +393,7 @@ function permissionForView(view) {
     leads: 'view.leads',
     projects: 'view.projects',
     inventory: 'view.inventory',
+    'stock-library': 'view.inventory',
     reports: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.reports' : 'view.dashboard',
     bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
@@ -2993,7 +2994,7 @@ function hydrateState(value) {
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
     bookkeepingResetId: value.bookkeepingResetId || '',
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'stock-library', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -3772,7 +3773,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'stock-library', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
     : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
@@ -3860,7 +3861,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     leads: 'Lead management',
     projects: 'Project management',
     inventory: 'Stock Register',
-    'project-files': 'Project Files',
+    'stock-library': 'Stock item library',
     'site-work': 'Site work',
     'utility-tools': 'WhatsApp groups',
     whatsapp: 'WhatsApp',
@@ -3876,6 +3877,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
   else if (currentView === 'inventory') pageContent.innerHTML = renderInventory();
+  else if (currentView === 'stock-library') pageContent.innerHTML = renderInventory('library');
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
   else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
@@ -4277,7 +4279,7 @@ function deleteAccountingEntry(entryId) {
   showToast('Cashbook entry deleted.');
 }
 
-function renderInventory() {
+function renderInventory(page = 'register') {
   const inventory = normalizeInventory(state.inventory);
   const canEdit = hasPermission('inventory.edit');
   const today = localDateString();
@@ -4305,19 +4307,23 @@ function renderInventory() {
     const item = itemById.get(entry.itemId);
     return `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(item.name)}</td><td class="record-money">${format(entry.amount)} / ${escapeHtml(item.unit)}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
   }).join('');
-  return `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>Stock Register</h1>
-    <p>Track materials in store, their price per unit and the value of stock on hand. This register does not affect bookkeeping.</p></div></div>
-    <section class="section-card"><div class="section-card-heading"><div><h2>Stock item library</h2>
-      <p>Every material with its current price, available quantity and stock value. Export it to a spreadsheet, or import new materials and price updates from CSV.</p></div>
-      <div class="catalog-toolbar-actions"><button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export CSV</button>
+  const library = page === 'library';
+  const stockTable = `<section class="section-card"><div class="section-card-heading"><div><h2>${library ? 'Materials' : 'Stock in store'}</h2>
+      <p>${library ? 'Every material with its current price, available quantity and stock value. Export it to a spreadsheet, or import new materials and price updates from CSV.'
+        : 'Available quantity and value of each material. Add materials and prices in the Stock item library.'}</p></div>
+      <div class="catalog-toolbar-actions">${library ? `<button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export CSV</button>
       ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download template</button>
         <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
-        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}</div></div>
+        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}`
+        : '<button class="button button-secondary button-small" type="button" data-nav="stock-library">Open Stock item library</button>'}</div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Price / unit</th><th class="record-money">Available</th><th class="record-money">Stock value</th></tr></thead>
         <tbody>${stockRows || '<tr><td colspan="6">No materials added yet.</td></tr>'}</tbody>
         ${items.length ? `<tfoot><tr><th colspan="5">Total stock value in store</th><th class="record-money"><strong>${format(stock.total)}</strong></th></tr></tfoot>` : ''}</table></div>
-        ${stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : ''}</div></section>
+        ${stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : ''}</div></section>`;
+  const heading = (title, text) => `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>${title}</h1><p>${text}</p></div></div>`;
+  if (library) return `${heading('Stock item library', 'Materials kept in store with their unit and price per unit. Changes here are shared with the Stock Register.')}
+    ${stockTable}
     ${canEdit ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add material</h2>
       <p>Use a distinct name for each size, finish or hardware type. Names and units cannot be changed later. Enter existing stock as the opening balance.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="item"><div class="form-grid form-grid-three">
@@ -4336,6 +4342,12 @@ function renderInventory() {
         <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" required></label>
         <label class="field-group"><span class="field-label">Effective date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
       </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save price</button></div></form></div></section>` : ''}
+    ${priceRows ? `<section class="section-card"><div class="section-card-heading"><div><h2>Price history</h2><p>Latest 50 price updates.</p></div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
+        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
+  return `${heading('Stock Register', 'Track materials in store and the value of stock on hand. This register does not affect bookkeeping.')}
+    ${stockTable}
     ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
       <p>Use stock in for site returns, and stock out when materials leave the store. Record a reverse movement to correct a mistake.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
@@ -4349,11 +4361,7 @@ function renderInventory() {
     <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
-        <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>
-    ${priceRows ? `<section class="section-card"><div class="section-card-heading"><div><h2>Price history</h2><p>Latest 50 price updates.</p></div></div>
-      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
-        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
-        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
+        <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
 }
 
 async function saveInventoryForm(form) {

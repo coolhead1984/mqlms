@@ -372,7 +372,11 @@ test('stock register saves opening stock and movements and rejects stale or exce
   context.testForm = {dataset:{inventoryForm:'price'},reportValidity:()=>true,values:{itemId,price:'2450.50',date:'2026-01-02'}};
   await vm.runInContext('saveInventoryForm(testForm)', context);
   assert.deepEqual(remote.data.inventory.prices.map((entry) => entry.amount), [240000, 245050]);
-  assert.match(vm.runInContext('renderInventory()', context), /Price history[\s\S]*2,450\.50/);
+  const libraryHtml = vm.runInContext("renderInventory('library')", context);
+  assert.match(libraryHtml, /Price history[\s\S]*2,450\.50/);
+  assert.match(libraryHtml, /data-inventory-form="item"[\s\S]*data-inventory-form="price"/);
+  assert.doesNotMatch(libraryHtml, /data-inventory-form="movement"|Movement history/);
+  assert.doesNotMatch(vm.runInContext('renderInventory()', context), /data-inventory-form="(item|price)"|Price history|data-action="export-inventory-csv"/);
   context.testForm = {dataset:{inventoryForm:'movement'},reportValidity:()=>true,
     values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'Site A',notes:'Issued'}};
   await vm.runInContext('saveInventoryForm(testForm)', context);
@@ -415,7 +419,8 @@ test('stock register-only roles can open the register and only editors can chang
     });
     await waitFor(() => vm.runInContext('driveHistoryReady', context));
     assert.equal(vm.runInContext('currentView', context), 'inventory');
-    assert.equal(vm.runInContext("renderInventory().includes('data-inventory-form')", context), access === 'edit');
+    assert.equal(vm.runInContext("renderInventory('library').includes('data-inventory-form')", context), access === 'edit');
+    assert.equal(vm.runInContext("permissionForView('stock-library')", context), 'view.inventory');
     context.testForm = {dataset:{inventoryForm:'item'},reportValidity:()=>true,
       values:{name:'Hinges',category:'Hardware',unit:'pieces',quantity:'4',date:'2026-01-01'}};
     await vm.runInContext('saveInventoryForm(testForm)', context);
