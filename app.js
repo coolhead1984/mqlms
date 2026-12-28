@@ -546,7 +546,7 @@ function permissionForInput(target) {
   if (target.closest('#customerForm') || target.closest('[data-inline-customer]')) return 'customers.edit';
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
   if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
-  if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('#projectForm') || target.closest('[data-phone-progress-form]')) return 'projects.edit';
   if (target.closest('[data-inventory-form]')) return 'inventory.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]') || target.closest('[data-payment-inbox-form]') || target.closest('[data-payment-inbox-paste]')) return 'accounting.edit';
@@ -561,7 +561,7 @@ function permissionForInput(target) {
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
-  if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
+  if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm') || target.closest('[data-phone-quick="payment"]')) return 'invoices.edit';
   if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined) return 'invoices.edit';
   if (target.closest('#roleAssignmentForm') || target.closest('#salesExecutiveForm') || target.closest('#leadStageForm') || target.closest('[data-document-template-form]') || target.closest('[data-watermark-form]')
     || target.closest('#termsEditor')
@@ -3853,6 +3853,8 @@ function updateNavigation() {
   }
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
+  const phoneQuickFab = document.getElementById('phoneQuickFab');
+  if (phoneQuickFab) phoneQuickFab.hidden = currentView === 'builder' || !phoneQuickActions().length;
 }
 
 function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
@@ -7745,9 +7747,260 @@ function makeSampleHistory(base) {
   return hydrateState(data);
 }
 
+// Phone mode: role-aware quick actions for the phone Home and the floating + button. CSS shows them only on phones.
+const PHONE_ACCOUNT_KEY = 'quoteStudioPhoneAccount';
+let phoneSheetOpen = false;
+const PHONE_ICONS = {
+  lead: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M19 8v6M16 11h6"/>',
+  payment: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v.01M18 15v.01"/>',
+  expense: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/>',
+  stock: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8"/>',
+  progress: '<path d="M4 20h16M6 16l4-5 3 3 5-7"/><path d="M15 7h3v3"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>'
+};
+
+function phoneLastAccount() {
+  try {
+    return localStorage.getItem(PHONE_ACCOUNT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberPhoneAccount(form) {
+  const accountId = String(new FormData(form).get('accountId') || '');
+  try {
+    if (accountId) localStorage.setItem(PHONE_ACCOUNT_KEY, accountId);
+  } catch {
+    // The last-used account is only a convenience.
+  }
+}
+
+function phoneDueInvoices() {
+  return state.invoices.map((invoice) => ({ invoice, totals: invoicePaymentTotals(invoice) }))
+    .filter(({ totals }) => totals.due > 0)
+    .sort((first, second) => String(second.invoice.issueDate || '').localeCompare(String(first.invoice.issueDate || '')));
+}
+
+function phoneExpenseLedgers() {
+  return normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type === 'expense');
+}
+
+function phoneProgressProjects() {
+  return state.projects.filter((project) => project.status !== 'completed' && project.id !== editingProjectId);
+}
+
+function phoneQuickActions() {
+  if (!driveHistoryReady || !navigator.onLine) return [];
+  const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
+  const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
+  return [
+    hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
+    hasPermission('invoices.edit') && !editingInvoiceId && state.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0)
+      && { id: 'payment', label: 'Record payment', sheet: 'payment' },
+    book && phoneExpenseLedgers().length && { id: 'expense', label: 'Add expense', sheet: 'expense' },
+    hasPermission('inventory.edit') && normalizeInventory(state.inventory).items.length && { id: 'stock', label: 'Stock in / out', sheet: 'stock' },
+    hasPermission('projects.edit') && phoneProgressProjects().length && { id: 'progress', label: 'Site progress', sheet: 'progress' },
+    share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share }
+  ].filter(Boolean);
+}
+
+function phoneActionButton(entry, className) {
+  const target = entry.sheet ? `data-action="phone-quick" data-quick="${entry.sheet}"`
+    : entry.nav ? `data-nav="${entry.nav}"` : `data-action="${entry.action}"`;
+  return `<button class="${className}" type="button" ${target}><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[entry.id]}</svg></span><span>${escapeHtml(entry.label)}</span></button>`;
+}
+
+function renderPhoneHome() {
+  const actions = phoneQuickActions();
+  const today = localDateString();
+  const followUps = hasPermission('view.leads') ? state.leads
+    .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
+    .sort((first, second) => first.followUpDate.localeCompare(second.followUpDate)) : [];
+  const dueInvoices = hasPermission('view.invoices') ? phoneDueInvoices().length : 0;
+  const rows = [
+    ...followUps.slice(0, 5).map((lead) => `<li><button class="phone-today-row" type="button" data-action="${isSalesCapture() ? 'sales-lead-open' : 'edit-lead'}" data-lead-id="${escapeHtml(lead.id)}">
+      <span><strong>${escapeHtml(lead.name)}</strong><small class="${lead.followUpDate < today ? 'is-overdue' : ''}">${lead.followUpDate < today ? 'Overdue follow-up' : 'Follow-up today'} · ${escapeHtml(formatDate(lead.followUpDate))}</small></span><span aria-hidden="true">›</span></button></li>`),
+    followUps.length > 5 ? `<li><button class="phone-today-row" type="button" data-nav="leads"><span><strong>${followUps.length - 5} more follow-ups</strong><small>Open leads</small></span><span aria-hidden="true">›</span></button></li>` : '',
+    dueInvoices ? `<li><button class="phone-today-row" type="button" data-nav="invoices"><span><strong>${dueInvoices} ${dueInvoices === 1 ? 'invoice' : 'invoices'} awaiting payment</strong><small>Open invoices</small></span><span aria-hidden="true">›</span></button></li>` : ''
+  ].filter(Boolean);
+  if (!actions.length && !rows.length) return '';
+  return `<section class="phone-home" aria-label="Quick actions">
+    ${actions.length ? `<div class="phone-action-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>` : ''}
+    <div class="phone-today"><h2>Today</h2>${rows.length ? `<ul>${rows.join('')}</ul>` : '<p>Nothing due today.</p>'}</div>
+  </section>`;
+}
+
+function phoneChips(name, options, selected = '', required = true) {
+  return `<div class="phone-chips" role="radiogroup">${options.map(([value, label, extra = ''], index) =>
+    `<label class="phone-chip"><input type="radio" name="${name}" value="${escapeHtml(value)}" ${value === selected ? 'checked' : ''} ${required && !index ? 'required' : ''} ${extra}><span>${escapeHtml(label)}</span></label>`).join('')}</div>`;
+}
+
+function phoneField(label, control) {
+  return `<div class="field-group phone-field"><span class="field-label">${label}</span>${control}</div>`;
+}
+
+function phoneAmountInput(label) {
+  return `<label class="field-group phone-field"><span class="field-label">${label}</span><input class="form-control phone-amount" name="amount" type="number" inputmode="decimal" min="0.01" max="1000000000" step="0.01" required placeholder="0.00" autofocus></label>`;
+}
+
+function phoneSheetForm(kind, title, saveLabel, attributes, body, more = '') {
+  return `<form class="phone-sheet-form" data-phone-quick="${kind}" ${attributes}>
+    <header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>${title}</h2></header>
+    <div class="phone-sheet-body">${body}${more ? `<details class="phone-more"><summary>More details</summary><div class="phone-more-body">${more}</div></details>` : ''}</div>
+    <div class="phone-sheet-save"><button class="button button-primary" type="submit">${saveLabel}</button></div>
+  </form>`;
+}
+
+function renderPhoneQuickForm(kind) {
+  if (!phoneQuickActions().some((entry) => entry.sheet === kind)) return '';
+  const today = localDateString();
+  const lastAccount = phoneLastAccount();
+  const options = (items, label = (item) => item.name) => items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(label(item))}</option>`).join('');
+  if (kind === 'payment') {
+    const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
+    const accounts = book ? book.accounts.map((account) => [account.id, account.name]) : [];
+    return phoneSheetForm('payment', 'Record payment', 'Save payment', 'data-required-permission="invoices.edit"',
+      phoneField('Invoice', `<select class="form-control" name="invoiceId" required>${phoneDueInvoices().map(({ invoice, totals }) =>
+        `<option value="${escapeHtml(invoice.id)}">${escapeHtml(`${invoice.number} · ${invoice.snapshot.clientName || invoice.clientName || 'Customer'} · due ${money(totals.due, invoice.snapshot.companyDetails.currency)}`)}</option>`).join('')}</select>`)
+      + phoneAmountInput('Amount received')
+      + phoneField('Mode', phoneChips('mode', PAYMENT_INVOICE_MODES.map((mode) => [mode, mode]), 'UPI'))
+      + (accounts.length ? phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : '', false)) : '')
+      + `<label class="field-group phone-field"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(today)}"></label>`,
+      '<label class="field-group"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000"></textarea></label>');
+  }
+  if (kind === 'expense') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    const accounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)].map((account) => [account.id, account.name]);
+    const ledgers = phoneExpenseLedgers();
+    return phoneSheetForm('expense', 'Add expense', 'Save expense', 'data-bookkeeping-form="entry"',
+      `<input type="hidden" name="entryKind" value="expense">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
+      ${phoneField('Expense head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
+        : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose expense head</option>${options(ledgers)}</select>`)}
+      ${phoneField('Paid from', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
+      `<label class="field-group"><span class="field-label">Paid to</span><input class="form-control" name="party" maxlength="160"></label>
+      <label class="field-group"><span class="field-label">Vendor</span><select class="form-control" name="vendorId"><option value="">None</option>${options(state.ledgerVendors)}</select></label>
+      <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId"><option value="">None</option>${options(state.projects)}</select></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
+  if (kind === 'stock') {
+    const items = normalizeInventory(state.inventory).items;
+    return phoneSheetForm('stock', 'Stock in / out', 'Save movement', 'data-inventory-form="movement"',
+      phoneField('Movement', phoneChips('type', [['issue', 'Stock out'], ['return', 'Stock in']], 'issue'))
+      + phoneField('Material', `<select class="form-control" name="itemId" required>${options(items, (item) => `${item.name} (${item.unit})`)}</select>`)
+      + `<label class="field-group phone-field"><span class="field-label">Quantity</span><input class="form-control phone-amount" type="number" name="quantity" inputmode="decimal" min="0.001" max="999999999.999" step="0.001" required></label>
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>`,
+      `<label class="field-group"><span class="field-label">Site or project</span><input class="form-control" name="project" maxlength="120" list="phoneProjectNames"><datalist id="phoneProjectNames">${state.projects.map((project) => `<option value="${escapeHtml(project.name)}"></option>`).join('')}</datalist></label>
+      <label class="field-group"><span class="field-label">Notes</span><input class="form-control" name="notes" maxlength="300"></label>`);
+  }
+  if (kind === 'progress') {
+    const projects = phoneProgressProjects();
+    const labels = projectMilestoneLabels();
+    const current = projectProgressState(projects[0], labels);
+    return phoneSheetForm('progress', 'Site progress', 'Save progress', 'data-phone-progress-form',
+      phoneField('Project', `<select class="form-control" name="projectId" required data-phone-progress-project>${projects.map((project) => {
+        const latest = projectProgressState(project, labels);
+        return `<option value="${escapeHtml(project.id)}" data-milestone="${escapeHtml(latest.milestoneId)}" data-work-percent="${latest.workPercent}">${escapeHtml(project.name)}</option>`;
+      }).join('')}</select>`)
+      + phoneField('Milestone reached', phoneChips('progressMilestone', labels.map((entry) => [entry.id, entry.label, `data-work-percent="${entry.workPercent}"`]), current.milestoneId))
+      + `<label class="field-group phone-field"><span class="field-label">Work completed <output class="phone-percent" data-phone-percent>${current.workPercent}%</output></span><input class="phone-range" type="range" name="progressPercent" min="0" max="100" step="1" value="${Math.round(current.workPercent)}"></label>
+      <label class="field-group phone-field"><span class="field-label">What was done</span><input class="form-control" name="progressNote" maxlength="500" placeholder="Optional note"></label>
+      <label class="field-group phone-field"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="progressDate" placeholder="DD/MM/YYYY" value="${dateInputValue(today)}"></label>`);
+  }
+  return '';
+}
+
+function renderPhoneQuickMenu() {
+  const actions = phoneQuickActions();
+  if (!actions.length) return '';
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>Quick add</h2></header>
+    <div class="phone-menu-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>`;
+}
+
+function openPhoneSheet(kind) {
+  const sheet = document.getElementById('phoneSheet');
+  if (!sheet) return;
+  const body = kind === 'menu' ? renderPhoneQuickMenu() : renderPhoneQuickForm(kind);
+  if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
+  sheet.innerHTML = `<button class="phone-sheet-backdrop" type="button" data-action="phone-sheet-close" aria-label="Close" tabindex="-1"></button>
+    <div class="phone-sheet-panel ${kind === 'menu' ? 'is-menu' : 'is-form'}" role="dialog" aria-modal="true" aria-label="${kind === 'menu' ? 'Quick add' : 'Quick entry'}">${body}</div>`;
+  sheet.hidden = false;
+  phoneSheetOpen = true;
+  document.body.classList.add('phone-sheet-open');
+  enhanceDateInputs(sheet);
+  if (kind !== 'menu') sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
+}
+
+function closePhoneSheet() {
+  const sheet = document.getElementById('phoneSheet');
+  if (!sheet || !phoneSheetOpen) return;
+  phoneSheetOpen = false;
+  sheet.hidden = true;
+  sheet.innerHTML = '';
+  document.body.classList.remove('phone-sheet-open');
+}
+
+function updatePhoneProgressForm(form, changed) {
+  const range = form.querySelector('[name="progressPercent"]');
+  if (changed.dataset.phoneProgressProject !== undefined) {
+    const option = changed.selectedOptions[0];
+    const milestone = [...form.querySelectorAll('[name="progressMilestone"]')].find((input) => input.value === option?.dataset.milestone);
+    if (milestone) milestone.checked = true;
+    range.value = String(Math.round(Number(option?.dataset.workPercent) || 0));
+  } else if (changed.name === 'progressMilestone') {
+    range.value = String(Math.round(Number(changed.dataset.workPercent) || 0));
+  }
+  form.querySelector('[data-phone-percent]').textContent = `${range.value}%`;
+}
+
+function saveQuickProjectProgress(form) {
+  if (!hasPermission('projects.edit')) return showToast('Your assigned role cannot update projects.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return false;
+  const project = state.projects.find((entry) => entry.id === String(new FormData(form).get('projectId') || ''));
+  if (!project || project.id === editingProjectId) return showToast('This project is unavailable or open for editing. Save it in Projects first.', true);
+  let progress, entry;
+  try {
+    const saved = normalizeProjectProgress(project.progress);
+    entry = readProjectProgressUpdate(form, false, saved.history).entry;
+    progress = normalizeProjectProgress({ history: [...saved.history, entry], deletedIds: saved.deletedIds });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
+  }
+  const previous = { progress: project.progress, status: project.status, updatedAt: project.updatedAt };
+  Object.assign(project, { progress, status: project.status === 'on_hold' ? 'on_hold' : projectStatusFor({ progress }),
+    updatedAt: new Date(Math.max(Date.now(), (Date.parse(project.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(project, previous);
+    return false;
+  }
+  closePhoneSheet();
+  showView(currentView, { syncDrive: false });
+  showToast(`${project.name}: ${entry.milestoneLabel}, ${entry.workPercent}% done. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  return true;
+}
+
+async function submitPhoneQuickForm(form) {
+  const kind = form.dataset.phoneQuick;
+  let saved = false;
+  if (kind === 'payment') {
+    if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
+    if (editingInvoiceId) return showToast('Save or leave the invoice edit before recording a payment.', true);
+    saved = addInvoicePayment(form, String(new FormData(form).get('invoiceId') || ''));
+  } else if (kind === 'expense') saved = submitBookkeeping(form);
+  else if (kind === 'stock') saved = await saveInventoryForm(form);
+  else if (kind === 'progress') return saveQuickProjectProgress(form);
+  if (saved === true) {
+    rememberPhoneAccount(form);
+    closePhoneSheet();
+  }
+  return saved;
+}
+
 function renderDashboard() {
   if (currentRole() === 'accountant' && hasPermission('view.accounting')) {
     return `<div class="page-heading"><div><p class="eyebrow">Money overview</p><h1>Dashboard</h1><p>Cash, bank balances, collections and expenses through today.</p></div></div>
+      ${renderPhoneHome()}
       <section class="dashboard-financial-grid" aria-label="Financial overview">${renderDashboardBalances()}</section>
       <section class="dashboard-chart-grid" aria-label="Bookkeeping overview">${renderDashboardBookkeeping()}</section>
       <button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
@@ -7809,6 +8062,7 @@ function renderDashboard() {
       </div>
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
+    ${renderPhoneHome()}
 
     <section class="workflow-overview" aria-label="Workflow">
       <ol class="workflow-overview-steps">
@@ -9673,16 +9927,16 @@ function renderProjectProgressEditor(finance) {
 }
 
 // With onlyIfChanged, returns null when the milestone and work % still match the latest update (used when saving the project).
-function readProjectProgressUpdate(form, onlyIfChanged = false) {
+function readProjectProgressUpdate(form, onlyIfChanged = false, history = projectDraftProgress) {
   const labels = projectMilestoneLabels();
-  const current = projectProgressState({ progress: { history: projectDraftProgress } }, labels);
+  const current = projectProgressState({ progress: { history } }, labels);
   const field = (name) => form.elements.namedItem(name);
   const milestoneId = String(field('progressMilestone')?.value || '');
   const milestone = labels.find((entry) => entry.id === milestoneId);
   const workPercent = projectPercent(String(field('progressPercent')?.value ?? '').trim() === '' ? NaN : Number(field('progressPercent').value));
   const date = parseDisplayDate(field('progressDate')?.value) || '';
   const note = String(field('progressNote')?.value || '').trim();
-  const latest = projectDraftProgress[projectDraftProgress.length - 1];
+  const latest = history[history.length - 1];
   if (!milestone && milestoneId !== current.milestoneId) throw new Error('Choose the milestone this project has reached.');
   if (workPercent === null) throw new Error('Enter the work completed as a percentage from 0 to 100.');
   const changed = milestoneId !== current.milestoneId || workPercent !== current.workPercent;
@@ -12295,9 +12549,8 @@ function saveInvoiceEdits() {
   showToast(`${invoice.number} was updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
-function addInvoicePayment() {
-  const form = document.getElementById('invoicePaymentForm');
-  const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
+function addInvoicePayment(form = document.getElementById('invoicePaymentForm'), invoiceId = state.currentInvoiceId) {
+  const invoice = state.invoices.find((entry) => entry.id === invoiceId);
   if (!(form instanceof HTMLFormElement) || !invoice || !validateDateFields(form) || !form.reportValidity()) return;
   const values = new FormData(form);
   const amountValue = Number(values.get('amount'));
@@ -12335,8 +12588,10 @@ function addInvoicePayment() {
     state.bookkeeping = previousBook;
     return;
   }
+  state.currentInvoiceId = invoice.id;
   showView('invoice', { syncDrive: false });
   showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  return true;
 }
 
 function updateInvoicePayment(form) {
@@ -14539,6 +14794,10 @@ function handleAction(button) {
     return setUtilityNavigationOpen(!utilityNavigationOpen);
   }
   if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
+  if (action === 'phone-sheet-close') return closePhoneSheet();
+  if (action === 'phone-quick-menu') return openPhoneSheet('menu');
+  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick);
+  if (button.closest?.('#phoneSheet')) closePhoneSheet();
 
   const requiredPermission = ACTION_PERMISSIONS[action];
   if (requiredPermission && !hasPermission(requiredPermission)) {
@@ -15217,6 +15476,7 @@ document.addEventListener('click', (event) => {
   }
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
+    closePhoneSheet();
     if (window.matchMedia('(max-width: 820px)').matches) {
       setSidebarCollapsed(true, false);
     }
@@ -15316,6 +15576,11 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  const phoneProgress = typeof target?.closest === 'function' ? target.closest('[data-phone-progress-form]') : null;
+  if (phoneProgress?.dataset?.phoneProgressForm !== undefined
+    && (target.dataset?.phoneProgressProject !== undefined || target.name === 'progressMilestone')) {
+    return updatePhoneProgressForm(phoneProgress, target);
+  }
   if (target instanceof HTMLSelectElement && ['mode', 'accountId'].includes(target.name)
     && target.closest('#invoicePaymentForm, [data-invoice-payment-edit], [data-payment-inbox-form]')) {
     updateOwnerPaymentSelection(target.closest('form'), target);
@@ -15391,6 +15656,11 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
+  if (event.target instanceof HTMLFormElement && event.target.dataset?.phoneQuick) {
+    event.preventDefault();
+    if (replacingHistory) return;
+    return void submitPhoneQuickForm(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-inventory-form')) {
     event.preventDefault();
     return void saveInventoryForm(event.target);
@@ -15655,6 +15925,11 @@ document.addEventListener('input', (event) => {
   if (replacingHistory) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (target.matches?.('.phone-range')) {
+    const output = target.closest('form')?.querySelector('[data-phone-percent]');
+    if (output) output.textContent = `${target.value}%`;
+    return;
+  }
   const requiredPermission = permissionForInput(target);
   if (requiredPermission && !hasPermission(requiredPermission)) {
     showToast('Your assigned role does not have permission to change this information.', true);
@@ -16201,6 +16476,7 @@ document.addEventListener('dragend', () => {
 
 document.addEventListener('keydown', (event) => {
   const target = event.target;
+  if (event.key === 'Escape' && phoneSheetOpen) return closePhoneSheet();
   const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
   if (!(target instanceof HTMLElement) || !['builder', 'invoice'].includes(currentView) || !hasPermission(permission)) return;
   const picker = target.closest('.catalog-picker');
