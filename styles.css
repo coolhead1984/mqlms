@@ -8283,6 +8283,7 @@ td > span.field-help,
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
+  .application .page-content .quotation-paper:not(.pdf-render) .quote-single-summary .quote-totals { grid-column: auto; }
 
   .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-items-table, .quote-payments-table) {
     display: block;
@@ -8560,17 +8561,17 @@ td > span.field-help,
 .single-package-paper .quote-items-table th:nth-child(2),
 .single-package-paper .quote-items-table th:nth-child(3) { width: 9%; }
 .single-package-paper .quote-items-table th:nth-child(n + 4) { width: 18%; }
+.quote-single-finish-section { margin-bottom: 10px; break-inside: avoid; page-break-inside: avoid; }
+.quote-single-finish-section .quote-single-finish { padding: 8px 10px; }
 .quote-single-summary {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  align-items: stretch;
   gap: 8px;
   margin-top: 10px;
   break-inside: avoid;
   page-break-inside: avoid;
 }
-.quote-single-summary .quote-single-finish { padding: 8px 10px; }
-.quote-single-summary .quote-totals { align-content: start; }
+.quote-single-summary .quote-totals { grid-column: 2; align-content: start; }
 
 /* Lightweight page controls at every width: hairline ghost buttons, a low-contrast primary tint and quiet tab pills. */
 @media screen {

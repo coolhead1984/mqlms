@@ -10929,7 +10929,7 @@ function renderSinglePackageFinish(quote, entry) {
   const options = packageFinishOptions(entry);
   const selected = options.find((option) => option.id === quote.packageFinishes?.[entry.id]) || options[0];
   return `<div class="quote-package quote-single-finish">
-    <span class="quote-package-name">Material &amp; finish</span>
+    <span class="quote-package-name">Selected finish</span>
     <p class="quote-package-combination">${selected ? escapeHtml(selected.name) : 'Material details will be confirmed with your designer.'}</p>
     ${selected?.description ? `<p class="quote-package-description">${escapeHtml(selected.description)}</p>` : ''}
   </div>`;
@@ -11019,7 +11019,8 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
         ${template.customFields.map((field) => `<div class="quote-client-field"><span>${escapeHtml(field.label)}</span><strong>${escapeHtml(field.value)}</strong></div>`).join('')}
       </section>
 
-      ${single ? '' : `<div class="quote-section-label">Material finish options</div>
+      ${single ? `<div class="quote-section-label">Material &amp; finish</div>
+      <section class="quote-single-finish-section" aria-label="Selected material and finish">${renderSinglePackageFinish(quote, selectedPackage)}</section>` : `<div class="quote-section-label">Material finish options</div>
       <section class="quote-package-grid" aria-label="Selected finish options">${renderPackagePreviews(quote, packages)}</section>`}
 
       <table class="quote-items-table" style="--package-count: ${packages.length}" aria-label="${single ? 'Items, quantities, square feet where applicable, rates and amounts' : 'Quotation items, quantities, square feet where applicable, rates and totals for each finish'}">
@@ -11027,8 +11028,8 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
         <tbody>${renderPaperRows(quote, packages, formatPaperMoney)}</tbody>
       </table>
 
-      ${single ? `<section class="quote-single-summary" aria-label="Material finish and total">
-        ${renderSinglePackageFinish(quote, selectedPackage)}${renderTotals(packageTotals[0])}
+      ${single ? `<section class="quote-single-summary" aria-label="${isInvoice ? 'Invoice' : 'Quotation'} total">
+        ${renderTotals(packageTotals[0])}
       </section>` : `<section class="quote-totals-grid" aria-label="Totals by material finish">
         ${packageTotals.map(renderTotals).join('')}
       </section>`}

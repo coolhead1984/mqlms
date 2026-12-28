@@ -1544,7 +1544,7 @@ test('a single-package quotation uses plain headings, the payment schedule and o
   assert.doesNotMatch(multi, /invoice-process-table/);
   assert.match(vm.runInContext('renderSinglePackageMenu(source)', context), /Convert to single package[\s\S]*data-share-package/);
   assert.equal(vm.runInContext('renderSinglePackageMenu(single)', context), '');
-  assert.match(single, /single-package-paper[\s\S]*<th>Rate<\/th><th>Amount<\/th>[\s\S]*quote-single-summary[\s\S]*Material &amp; finish[\s\S]*Total amount/);
+  assert.match(single, /single-package-paper[\s\S]*Material &amp; finish[\s\S]*Selected finish[\s\S]*<th>Rate<\/th><th>Amount<\/th>[\s\S]*quote-single-summary[\s\S]*Total amount/);
   assert.doesNotMatch(single, /Silver|Gold|quote-package-grid|Escalation matrix/);
   assert.match(single, /class="invoice-process-table"[\s\S]*Percentages apply to the quotation total/);
   vm.runInContext(`
