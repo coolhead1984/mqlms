@@ -148,6 +148,19 @@ Work is not repeated: each booked entry keeps the WhatsApp message id, so the sa
 
 Group posts arrive automatically only in the real cloud workspace, from groups created by the business Cloud API number (see **Utility Tools: WhatsApp groups**); groups on a personal or WhatsApp Business app number are not available through this integration. Posts received by the webhook appear as separate, read-only group conversations in **Customer messages**, identified by group ID and visible to everyone with WhatsApp view access, including payment discussions. The customer inbox loads up to 500 direct messages and 500 group posts; it does not import older phone history. To enable the inbox, apply the latest [workspace migration](web/workspace.sql) first, then redeploy the `whatsapp` and `whatsapp-webhook` functions with `--no-verify-jwt`; the webhook must be subscribed to the **messages** field. If the inbox fails to load, its error remains visible; select **Refresh** to retry. The ✅ reply is a free-form group message and is skipped if Meta rejects it; the booking is not affected. Until groups are set up, copy messages from WhatsApp (or export the chat without media) and paste them into **Paste messages copied from WhatsApp**; pasted messages are deduplicated by sender, time and text, and stay in the inbox until the page is reloaded. The demo workspace shows fictional sample posts.
 
+### Daily close
+
+**Bookkeeping > Accounts > Daily close** keeps every bank and cash balance matched with the books each day:
+
+1. Through the day, staff post every payment in the WhatsApp group.
+2. In the evening, the accountant books all WhatsApp payments and fills in each invoice's received-in account. The Daily close section lists anything still pending.
+3. An Admin enters the actual closing balance of every account: from the bank app, and by counting the cash locker. Each account then shows **matches**, **excess** or **short**.
+4. **Close day** works only when every account matches. If an account does not match, find the missing entry first. Use **Adjust bank or cash balance** only for a genuine difference, such as bank charges.
+
+A closed day is locked. Any change that would alter a bank or cash balance on or before the closed date is refused, whether it is a new, edited or reversed entry, an invoice payment or a WhatsApp booking. Record late items with today's date. To correct a closed day, an Admin selects **Reopen** on the latest close, fixes the entry and closes the day again.
+
+Only Admins can close or reopen days; the cloud workspace also enforces this on the server (apply the latest [workspace migration](web/workspace.sql)). The other Bookkeeping tabs show a reminder when yesterday is not closed. If closed balances change later, for example through a merged edit from another device, the Daily close section shows which account changed.
+
 ### Assets and depreciation
 
 Things the business buys to use for more than a year, such as computers, furniture, vehicles or a rent deposit, are **assets**, not expenses. An Admin adds an **Asset** ledger account with a useful life in whole years, for example **Computers and IT equipment** (3 years), **Office furniture** (10 years) or **Security deposits** (0 years, meaning no depreciation). Record each purchase in **Bookkeeping > Assets > Add asset purchase**, with the bank or cash account it was paid from. For something owned before the bookkeeping opening date, choose **Owned before … (no payment)**; its value is part of opening capital.

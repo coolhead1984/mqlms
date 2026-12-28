@@ -509,6 +509,7 @@ const ACTION_PERMISSIONS = {
   'business-report-tab': 'view.dashboard',
   'bookkeeping-tab': 'view.accounting',
   'bookkeeping-void': 'accounting.edit',
+  'bookkeeping-reopen-day': '*',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
   'payment-inbox-review': 'accounting.edit',
@@ -1061,7 +1062,7 @@ function normalizeBookkeeping(value) {
   if (ids.has(BOOK_OWNER_ACCOUNT_ID)) throw new Error('Owner account is reserved for personal payments, not a business bank account.');
   const accountDates = new Map(accounts.map((account) => [account.id, account.openingDate || value.openingDate]));
   accountDates.set(BOOK_OWNER_ACCOUNT_ID, value.openingDate);
-  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES];
+  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'day-close'];
   const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
@@ -1090,6 +1091,15 @@ function normalizeBookkeeping(value) {
     if (entry.lifeMonths !== undefined) {
       if (entry.type !== 'asset-buy' || !Number.isInteger(entry.lifeMonths) || entry.lifeMonths < 0 || entry.lifeMonths > BOOK_ASSET_MAX_LIFE_YEARS * 12) invalid();
       links.lifeMonths = entry.lifeMonths;
+    }
+    if ((entry.counts !== undefined) !== (entry.type === 'day-close')) invalid();
+    if (entry.type === 'day-close') {
+      if (entry.amountCents !== 0 || entry.accountId || !Array.isArray(entry.counts) || !entry.counts.length || entry.counts.length > accounts.length) invalid();
+      links.counts = entry.counts.map((count) => {
+        if (!count || !ids.has(count.accountId) || !Number.isSafeInteger(count.cents) || Math.abs(count.cents) > ACCOUNTING_MAX_CENTS) invalid();
+        return { accountId: count.accountId, cents: count.cents };
+      });
+      if (new Set(links.counts.map((count) => count.accountId)).size !== links.counts.length) invalid();
     }
     if (entry.type === 'asset-buy' && (links.lifeMonths === undefined || entry.amountCents <= 0
       || (entry.date < value.openingDate ? entry.accountId !== '' : !ids.has(entry.accountId) && !ownerPayment))) invalid();
@@ -4338,7 +4348,10 @@ async function commitSharedChange(applyChange, successMessage, permission, label
     if (!sameJsonData(selectRecords(merged), expected)) {
       throw new Error(`${label} changed elsewhere. Reconnect and review it before saving.`);
     }
+    const beforeChange = bookkeepingDayCloses(normalizeBookkeeping(merged.bookkeeping)).length
+      ? { ...merged, bookkeeping: JSON.parse(JSON.stringify(merged.bookkeeping)), invoices: JSON.parse(JSON.stringify(merged.invoices)) } : null;
     applyChange(merged);
+    if (beforeChange) assertBooksOpen(beforeChange, merged);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
@@ -5007,6 +5020,7 @@ function bookkeepingEntry(type, values = {}) {
     ...(values.ledgerAccountId !== undefined ? { ledgerAccountId: values.ledgerAccountId, ledgerAccountName: values.ledgerAccountName } : {}),
     ...(values.lifeMonths !== undefined ? { lifeMonths: values.lifeMonths } : {}),
     ...(values.assetId !== undefined ? { assetId: values.assetId } : {}),
+    ...(values.counts !== undefined ? { counts: values.counts } : {}),
     ...(values.sourceId ? { sourceId: values.sourceId } : {})
   };
 }
@@ -5115,6 +5129,8 @@ async function saveBookkeepingBalanceAdjustment(form) {
     if (!reason || reason.length > 360) throw new Error('Enter an adjustment reason of 1-360 characters.');
     adjustment = bookkeepingBalanceAdjustment(state, accountId, date, actual);
     if (adjustment.differenceCents) ledger = bookkeepingBalanceAdjustmentLedger(state, adjustment.differenceCents > 0 ? 'income' : 'expense');
+    if (adjustment.differenceCents) assertBooksOpen(state, { ...state, bookkeeping: { ...state.bookkeeping,
+      entries: [...state.bookkeeping.entries, bookkeepingBalanceAdjustmentEntry(state, adjustment, date, reason)] } });
   } catch (failure) {
     return showToast(failure instanceof Error ? failure.message : 'The balance adjustment is invalid.', true);
   }
@@ -5132,6 +5148,164 @@ async function saveBookkeepingBalanceAdjustment(form) {
     }, 'Balance adjustment saved and verified.', 'accounting.edit', 'balance adjustment',
     (data) => [bookkeepingBalancePosition(data, accountId, date),bookkeepingBalanceAdjustmentLedger(data,type)]);
   } finally { button.disabled = false; }
+}
+
+function bookkeepingDayCloses(book) {
+  if (!book) return [];
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  return book.entries.filter((entry) => entry.type === 'day-close' && !voided.has(entry.id))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+function bookkeepingDayCloseAccounts(book, date) {
+  return book.accounts.filter((account) => (account.openingDate || book.openingDate) <= date);
+}
+
+// A closed day keeps the balances that were counted. Any change that would move a bank or cash balance on or
+// before the latest close still present after the change is refused until an Admin reopens that day.
+function closedBooksError(before, after) {
+  let previousBook, nextBook;
+  try {
+    previousBook = normalizeBookkeeping(before.bookkeeping);
+    nextBook = normalizeBookkeeping(after.bookkeeping);
+  } catch { return ''; }
+  const kept = new Set(bookkeepingDayCloses(nextBook).map((entry) => entry.id));
+  const close = bookkeepingDayCloses(previousBook).find((entry) => kept.has(entry.id));
+  if (!close) return '';
+  const all = { preset: 'all', start: '', end: '' };
+  let previous;
+  try { previous = bookkeepingData(before, all, close.date).balances; } catch { return ''; }
+  const next = bookkeepingData(after, all, close.date).balances;
+  const changed = previousBook.accounts.filter((account) => previous.get(account.id) !== next.get(account.id)).map((account) => account.name);
+  return changed.length ? `Books are closed through ${close.date}, and this change would alter the closed ${changed.join(', ')} balance. Date it after ${close.date}, or ask an Admin to reopen the day in Bookkeeping → Accounts → Daily close.` : '';
+}
+
+function assertBooksOpen(before, after) {
+  const message = closedBooksError(before, after);
+  if (message) throw new Error(message);
+}
+
+function bookkeepingDayCloseCheck(data, date, counted) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  if (!book) throw new Error('Set up opening balances first.');
+  const last = bookkeepingDayCloses(book)[0];
+  if (!validAccountingDate(date) || date < book.openingDate || date > localDateString()) throw new Error('Choose a closing date between the opening date and today.');
+  if (last && date <= last.date) throw new Error(`Books are already closed through ${last.date}. Choose a later date, or reopen that day first.`);
+  const totals = bookkeepingData(data, { preset: 'all', start: '', end: '' }, date);
+  if (totals.unallocated.length || totals.missingPaymentDates) {
+    throw new Error('Assign received-in accounts and valid dates to all invoice payments before closing the day.');
+  }
+  const rows = bookkeepingDayCloseAccounts(book, date).map((account) => {
+    const text = String(counted[account.id] ?? '').trim();
+    if (!text) return { account, bookCents: totals.balances.get(account.id), countedCents: null };
+    const countedCents = bookkeepingAmount(text.replace(/^-/, ''), true) * (text.startsWith('-') ? -1 : 1);
+    return { account, bookCents: totals.balances.get(account.id), countedCents };
+  });
+  return { book, rows, currency: book.currency, missing: rows.filter((row) => row.countedCents === null),
+    differences: rows.filter((row) => row.countedCents !== null && row.countedCents !== row.bookCents) };
+}
+
+function bookkeepingDayCloseCounts(form) {
+  const values = new FormData(form);
+  const counted = {};
+  for (const account of state.bookkeeping?.accounts || []) counted[account.id] = values.get(`count-${account.id}`);
+  return { date: String(values.get('date') || ''), counted, note: String(values.get('note') || '').trim() };
+}
+
+function renderBookkeepingDailyClose(book, data, inboxCount) {
+  const closes = bookkeepingDayCloses(book);
+  const last = closes[0];
+  const amount = (cents) => money(cents / 100, book.currency);
+  const admin = currentRole() === 'admin' && hasPermission('*');
+  const today = localDateString();
+  const yesterday = previousAccountingDate(today);
+  let drift = [];
+  if (last) {
+    try {
+      const balances = bookkeepingData(state, { preset: 'all', start: '', end: '' }, last.date).balances;
+      drift = last.counts.filter((count) => balances.get(count.accountId) !== count.cents).map((count) =>
+        `${book.accounts.find((account) => account.id === count.accountId)?.name || 'Removed account'}: counted ${amount(count.cents)}, books now ${amount(balances.get(count.accountId) || 0)}`);
+    } catch { drift = []; }
+  }
+  const status = last
+    ? `Books closed through <strong>${escapeHtml(last.date)}</strong> by ${escapeHtml(last.party || 'Admin')}.${last.date < yesterday ? ` <span class="record-due">${escapeHtml(yesterday)} is not closed yet.</span>` : ''}`
+    : 'No day has been closed yet.';
+  const pending = [
+    inboxCount ? `${inboxCount} WhatsApp payment post(s) are waiting in the WhatsApp payments tab.` : '',
+    data.unallocated.length ? `${data.unallocated.length} invoice payment(s) have no received-in account.` : ''
+  ].filter(Boolean);
+  const defaultDate = last && last.date >= yesterday ? today : yesterday < book.openingDate ? today : yesterday;
+  const form = admin ? `<form data-bookkeeping-form="day-close"><fieldset class="bookkeeping-setup-fields" ${driveHistoryReady && navigator.onLine ? '' : 'disabled'}><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Close day (end of day)</span><input class="form-control" type="date" name="date" data-day-close-input min="${escapeHtml(last ? last.date : book.openingDate)}" max="${today}" value="${escapeHtml(defaultDate)}" required></label>
+      ${book.accounts.map((account) => `<label class="field-group"><span class="field-label">Counted ${escapeHtml(account.name)} (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="count-${escapeHtml(account.id)}" data-day-close-input min="-1000000000" max="1000000000" step="0.01" placeholder="Actual balance"></label>`).join('')}
+      <label class="field-group form-span-2"><span class="field-label">Note (optional)</span><input class="form-control" name="note" maxlength="300"></label>
+    </div><div data-day-close-preview role="status"><p class="field-help">Enter the actual balance of each account from the bank app and the cash count to compare.</p></div>
+    <button class="button button-primary" type="submit">Close day</button></fieldset></form>` : '';
+  const history = closes.slice(0, 10).map((close, index) => `<tr><td data-mobile-label="Date"><strong>${escapeHtml(close.date)}</strong></td>
+      <td data-mobile-label="Closed by">${escapeHtml(close.party || 'Admin')}<div class="field-help">${escapeHtml(close.createdAt.slice(0, 16).replace('T', ' '))} UTC</div></td>
+      <td data-mobile-label="Counted balances">${close.counts.map((count) => `${escapeHtml(book.accounts.find((account) => account.id === count.accountId)?.name || 'Removed account')} ${amount(count.cents)}`).join('<br>')}</td>
+      <td data-mobile-label="Note">${escapeHtml(close.description || '—')}</td>
+      ${admin ? `<td>${index === 0 ? `<div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="bookkeeping-reopen-day" data-entry-id="${escapeHtml(close.id)}">Reopen</button></div>` : ''}</td>` : ''}</tr>`).join('');
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Daily close</h2><p>Match every bank and cash balance with the books each evening, then close the day.</p></div></div><div class="section-card-body">
+    <p role="status">${status}</p>
+    ${drift.length ? `<p class="report-notice" role="alert">Balances for the closed day ${escapeHtml(last.date)} changed after closing — ${drift.map(escapeHtml).join('; ')}. Find the backdated change, or ask an Admin to reopen the day.</p>` : ''}
+    ${pending.length ? `<p class="report-notice" role="status">Before closing: ${pending.map(escapeHtml).join(' ')}</p>` : ''}
+    ${form}
+    <p class="field-help">Every evening staff post all payments, the accountant books them and records the bank app and cash locker balances. ${admin ? 'You close the day only when every account matches; a closed day cannot be changed until you reopen it.' : 'An Admin closes the day when every account matches; closed days cannot be changed until an Admin reopens them.'} If a balance does not match, find the missing entry first; use Adjust bank or cash balance only for a genuine difference.</p>
+    ${closes.length ? `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Closed through</th><th>Closed by</th><th>Counted balances</th><th>Note</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>${history}</tbody></table></div>` : ''}
+  </div></section>`;
+}
+
+function updateBookkeepingDayClose(form) {
+  const preview = form?.querySelector('[data-day-close-preview]');
+  if (!preview) return;
+  const { date, counted } = bookkeepingDayCloseCounts(form);
+  try {
+    const check = bookkeepingDayCloseCheck(state, date, counted);
+    const amount = (cents) => money(cents / 100, check.currency);
+    preview.innerHTML = `<ul class="field-help">${check.rows.map((row) => `<li>${escapeHtml(row.account.name)}: books ${amount(row.bookCents)}${row.countedCents === null ? ' — enter the counted balance'
+      : row.countedCents === row.bookCents ? ' — <strong class="record-in">matches</strong>'
+        : ` — counted ${amount(row.countedCents)}, <strong class="record-due">${row.countedCents > row.bookCents ? 'excess' : 'short'} ${amount(Math.abs(row.countedCents - row.bookCents))}</strong>`}</li>`).join('')}</ul>`;
+  } catch (failure) {
+    preview.innerHTML = `<p class="report-notice" role="alert">${escapeHtml(failure instanceof Error ? failure.message : 'The day cannot be closed.')}</p>`;
+  }
+}
+
+async function closeBookkeepingDay(form) {
+  if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can close a bookkeeping day.', true);
+  if (!driveHistoryReady || !navigator.onLine) return showToast('Connect to the workspace and wait for saving before closing a day.', true);
+  if (!form.reportValidity()) return;
+  const { date, counted, note } = bookkeepingDayCloseCounts(form);
+  const describe = (check) => check.differences.map((row) => `${row.account.name}: books ${money(row.bookCents / 100, check.currency)}, counted ${money(row.countedCents / 100, check.currency)}`).join('; ');
+  let check;
+  try {
+    if (note.length > 300) throw new Error('The note is too long.');
+    check = bookkeepingDayCloseCheck(state, date, counted);
+    if (check.missing.length) throw new Error(`Enter the counted balance for ${check.missing.map((row) => row.account.name).join(', ')}.`);
+    if (check.differences.length) throw new Error(`Balances do not match — ${describe(check)}. Find the missing entry, or record a balance adjustment, before closing.`);
+  } catch (failure) {
+    return showToast(failure instanceof Error ? failure.message : 'The day cannot be closed.', true);
+  }
+  if (!window.confirm(`Close the books through ${date}?\n\n${check.rows.map((row) => `${row.account.name}: ${money(row.bookCents / 100, check.currency)}`).join('\n')}\n\nEntries and payments that change these balances on or before ${date} will be blocked until an Admin reopens the day.`)) return;
+  const counts = check.rows.map((row) => ({ accountId: row.account.id, cents: row.countedCents }));
+  return commitSharedChange((data) => {
+    const latest = bookkeepingDayCloseCheck(data, date, counted);
+    if (latest.missing.length || latest.differences.length) throw new Error(`Balances changed before the day was closed${latest.differences.length ? ` — ${describe(latest)}` : ''}. Review and count again.`);
+    const entry = bookkeepingEntry('day-close', { date, party: currentActor().actor, description: note, counts });
+    data.bookkeeping = normalizeBookkeeping({ ...latest.book, entries: [...latest.book.entries, entry] });
+  }, `Books closed through ${date}.`, '*', 'daily close', (data) => [bookkeepingDayCloses(normalizeBookkeeping(data.bookkeeping)).map((entry) => entry.id)]);
+}
+
+async function reopenBookkeepingDay(id) {
+  if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can reopen a closed day.', true);
+  const close = bookkeepingDayCloses(normalizeBookkeeping(state.bookkeeping))[0];
+  if (!close || close.id !== id) return showToast('Only the latest closed day can be reopened.', true);
+  if (!window.confirm(`Reopen the books for ${close.date}? Entries on and before that date can be changed again until you close it again.`)) return;
+  return commitSharedChange((data) => {
+    const book = normalizeBookkeeping(data.bookkeeping);
+    if (bookkeepingDayCloses(book)[0]?.id !== id) throw new Error('The latest closed day changed. Review it before reopening.');
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, bookkeepingEntry('void', { targetId: id, description: 'Day reopened' })] });
+  }, `Books reopened for ${close.date}.`, '*', 'daily close', (data) => [bookkeepingDayCloses(normalizeBookkeeping(data.bookkeeping)).map((entry) => entry.id)]);
 }
 
 let bookkeepingSellAssetId = '';
@@ -5226,7 +5400,13 @@ function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
 
 function saveBookkeeping(next, message) {
   const previous = state.bookkeeping;
-  state.bookkeeping = normalizeBookkeeping(next);
+  const normalized = normalizeBookkeeping(next);
+  const closed = closedBooksError(state, { ...state, bookkeeping: normalized });
+  if (closed) {
+    showToast(closed, true);
+    return false;
+  }
+  state.bookkeeping = normalized;
   if (!saveState() || !driveHistoryReady) {
     state.bookkeeping = previous;
     return false;
@@ -5294,6 +5474,7 @@ function bookkeepingEntryFromValues(book, type, read) {
 
 function submitBookkeeping(form) {
   if (form.dataset.bookkeepingForm === 'balance-adjustment') return saveBookkeepingBalanceAdjustment(form);
+  if (form.dataset.bookkeepingForm === 'day-close') return closeBookkeepingDay(form);
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
     return showToast('A connected bookkeeping editor is required.', true);
   }
@@ -5376,6 +5557,7 @@ function voidBookkeepingEntry(id) {
     if (!entry || entry.type === 'void' || book.entries.some((item) => item.type === 'void' && item.targetId === id)) {
       throw new Error('This bookkeeping entry is unavailable.');
     }
+    if (entry.type === 'day-close') throw new Error('An Admin reopens a closed day from Bookkeeping → Accounts → Daily close.');
     const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
     if (entry.type === 'bill' && book.entries.some((item) => item.type === 'vendor-payment' && item.billId === id && !voided.has(item.id))) {
       throw new Error('Reverse this bill’s payments before reversing the bill.');
@@ -6053,6 +6235,8 @@ function paymentPostPlan(kind, read, message) {
     const nextBook = bookWithInvoicePaymentAccount(invoice, payment, read('accountId'), message.sourceId);
     if (!nextBook) throw new Error(`Receipts dated before the bookkeeping opening date (${book.openingDate}) cannot be booked here.`);
     const summary = paymentPostSummary(kind, { amountCents, accountId: mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId'), invoiceNumber: invoice.number, party: invoice.clientName, reference }, book);
+    assertBooksOpen(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+      invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: [...item.payments, payment] } : item) });
     return { summary, entryRef: payment.id, commit: () => {
       const previousPayments = invoice.payments.slice();
       const previousUpdatedAt = invoice.updatedAt;
@@ -6075,6 +6259,7 @@ function paymentPostPlan(kind, read, message) {
   const type = kind === 'paid' ? 'vendor-payment' : kind === 'move' ? 'transfer' : 'entry';
   const entry = bookkeepingEntryFromValues(book, type, (key) => key === 'entryKind' ? 'expense' : key === 'description' ? description : read(key));
   entry.sourceId = message.sourceId;
+  assertBooksOpen(state, { ...state, bookkeeping: { ...book, entries: [...book.entries, entry] } });
   const summary = paymentPostSummary(kind, { ...entry, reference, ledgerName: entry.ledgerAccountName, projectName: entry.projectName }, book);
   return { summary, entryRef: entry.id, commit: () => {
     const previous = state.bookkeeping;
@@ -6455,6 +6640,9 @@ function renderBookkeeping() {
   const unallocatedList = showInvoice ? `: ${data.unallocated.slice(0, 10).map((receipt) =>
     `${escapeHtml(receipt.number)} (${escapeHtml(receipt.date)}${receipt.invalidAccountId ? ', paid before its account opened' : ''})`).join(', ')}${data.unallocated.length > 10 ? ' …' : ''}` : '';
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) have no received-in account${unallocatedList}. Account balances are incomplete until you open the invoice, click Edit on the payment and choose the account.</p>` : '';
+  const lastClose = bookkeepingDayCloses(book)[0];
+  const closeWarning = lastClose && lastClose.date < previousAccountingDate(localDateString()) && bookkeepingTab !== 'accounts'
+    ? `<p class="report-notice" role="status">Books are closed only through ${escapeHtml(lastClose.date)}. Match the bank and cash balances and close the day in Accounts → Daily close.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
   accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
   const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
@@ -6497,6 +6685,7 @@ function renderBookkeeping() {
       <div class="stat-grid">${[['Customer advances held (liability)', data.customerAdvances], ['Vendor bills due (liability)', data.billRows.reduce((total, bill) => total + bill.dueCents, 0)], ['Other liabilities', data.liabilitiesCents]].map(([label, cents]) =>
         `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${money(cents / 100, book.currency)}</div></div></article>`).join('')}</div>
       <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
+      ${renderBookkeepingDailyClose(book, data, inboxCount)}
       ${renderBookkeepingBalanceAdjustment(book,data.balances)}
       ${data.entries.some((entry) => entry.sourceId?.startsWith('balance-adjustment-')) ? recordSection('Balance adjustments',data.entries.filter((entry) => entry.sourceId?.startsWith('balance-adjustment-'))) : ''}
       ${renderBookkeepingOpeningBalances()}
@@ -6525,7 +6714,7 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'inbox') {
     content = renderPaymentInbox(book, data);
   }
-  return `${heading}${tabBar}${warning}${content}`;
+  return `${heading}${tabBar}${warning}${closeWarning}${content}`;
 }
 
 function renderBookChartBars(rows, format, tone = '') {
@@ -6950,6 +7139,18 @@ function addSampleBookkeeping(sample) {
   addSampleBalanceAdjustments(sample, date);
 }
 
+// Closes the day before yesterday with counted balances equal to the books, so the sample shows a matched daily close
+// while yesterday and today (including the sample WhatsApp posts) stay open.
+function addSampleDayClose(data) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  const date = previousAccountingDate(previousAccountingDate(localDateString()));
+  if (!book || date < book.openingDate) return;
+  const balances = bookkeepingData(data, { preset: 'all', start: '', end: '' }, date).balances;
+  const entry = bookkeepingEntry('day-close', { date, party: 'Sample Admin', description: 'Fictional daily close: bank apps and cash count matched',
+    counts: bookkeepingDayCloseAccounts(book, date).map((account) => ({ accountId: account.id, cents: balances.get(account.id) })) });
+  data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, entry] });
+}
+
 function addSampleBalanceAdjustments(data, date) {
   for (const [accountId, differenceCents, reason] of [
     ['bank2', 2500, 'Fictional reconciliation excess'],
@@ -7094,6 +7295,7 @@ function makeSampleBooks(data, today = localDateString()) {
   });
   const sample = {...data,bookkeeping};
   addSampleBalanceAdjustments(sample, today);
+  addSampleDayClose(sample);
   return { bookkeeping:sample.bookkeeping, ledgerVendors: normalizeLedgerVendors(vendors), expenseCategories: normalizeExpenseCategories(categories) };
 }
 
@@ -11757,6 +11959,9 @@ function addInvoicePayment() {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Choose a valid account.', true);
   }
+  const closedAdd = closedBooksError(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: [...item.payments, payment] } : item) });
+  if (closedAdd) return showToast(closedAdd, true);
   invoice.payments.push(payment);
   invoice.updatedAt = new Date().toISOString();
   if (nextBook) state.bookkeeping = nextBook;
@@ -11806,6 +12011,9 @@ function updateInvoicePayment(form) {
   }
   if ((payment.amount !== amount || payment.date !== date)
     && !window.confirm('Changing the amount or date changes the invoice balance and restates financial reports. Save this correction?')) return;
+  const closedEdit = closedBooksError(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: item.payments.map((entry) => entry === payment ? updatedPayment : entry) } : item) });
+  if (closedEdit) return showToast(closedEdit, true);
   const previousPayment = { ...payment };
   const oldUpdatedAt = invoice.updatedAt;
   const oldActivity = state.activityLog;
@@ -11835,6 +12043,9 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
   const payments = invoice?.payments.filter((entry) => entry.id === paymentId) || [];
   if (payments.length !== 1) return showToast('The payment could not be uniquely identified. Reconnect and review the invoice.', true);
   const payment = payments[0];
+  const closedDelete = closedBooksError(state, { ...state,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: item.payments.filter((entry) => entry !== payment) } : item) });
+  if (closedDelete) return showToast(closedDelete, true);
   if (!window.confirm(`Delete the ${money(payment.amount, invoice.snapshot.companyDetails.currency)} ${payment.mode} payment from ${invoice.number}?\n\nThis changes the balance and restates financial reports. Previously exported PDFs will not change. This cannot be undone in the app. Update all installations before reconnecting.`)) return;
 
   replacingHistory = true;
@@ -14097,6 +14308,7 @@ function handleAction(button) {
     return request;
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'bookkeeping-reopen-day') return reopenBookkeepingDay(button.dataset.entryId);
   if (action === 'settings-edit-record') {
     settingsEditRecord = settingsEditRecord === button.dataset.recordKey ? '' : String(button.dataset.recordKey || '');
     showView('settings', { syncDrive: false });
@@ -15063,6 +15275,10 @@ document.addEventListener('input', (event) => {
     updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
     return;
   }
+  if (target.dataset.dayCloseInput !== undefined) {
+    updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
+    return;
+  }
 
   if (target.id === 'termsEditor') {
     saveTermsEditor(target);
@@ -15321,6 +15537,10 @@ document.addEventListener('change', (event) => {
   }
   if (target.dataset.balanceAdjustmentInput !== undefined) {
     updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
+    return;
+  }
+  if (target.dataset.dayCloseInput !== undefined) {
+    updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.vendorImport !== undefined) {

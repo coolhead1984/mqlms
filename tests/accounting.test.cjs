@@ -200,6 +200,54 @@ test('balance adjustments validate account, dates, amounts, reasons, receipts, p
   }
 });
 
+test('daily close needs matching counted balances, is Admin-only and locks closed balances until reopened', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const closeForm = {dataset:{bookkeepingForm:'day-close'}, reportValidity:() => true, querySelector:() => null,
+      values:{date:'2025-01-10','count-bank1':'88','count-bank2':'0','count-cash':'4',note:'Evening count'}};
+    const out = {};
+    await submitBookkeeping(closeForm);
+    out.mismatch = lastMessage; out.uploadsAfterMismatch = uploads;
+    closeForm.values['count-cash'] = '5';
+    state.settings.roleAssignments = [{email:'owner@example.test',role:'admin'},{email:'admin@example.test',role:'accountant'}];
+    await submitBookkeeping(closeForm);
+    out.accountant = lastMessage;
+    state.settings.roleAssignments = [];
+    out.closed = await submitBookkeeping(closeForm);
+    const close = bookkeepingDayCloses(state.bookkeeping)[0];
+    out.close = close && {date:close.date, counts:close.counts, note:close.description};
+    bookkeepingTab = 'accounts';
+    const page = renderBookkeeping();
+    out.page = /Books closed through <strong>2025-01-10/.test(page) && page.includes('data-action="bookkeeping-reopen-day"');
+    const transfer = (date) => ({...state.bookkeeping, entries:[...state.bookkeeping.entries, bookkeepingEntry('transfer',{date,accountId:'bank1',toAccountId:'cash',amountCents:100})]});
+    out.backdated = saveBookkeeping(transfer('2025-01-09'), 'Saved'); out.backdatedMessage = lastMessage;
+    voidBookkeepingEntry('transfer'); out.voidMessage = lastMessage;
+    out.bill = saveBookkeeping({...state.bookkeeping, entries:[...state.bookkeeping.entries, bookkeepingEntry('bill',{date:'2025-01-05',party:'Late bill',amountCents:700})]}, 'Saved');
+    out.later = saveBookkeeping(transfer('2025-01-11'), 'Saved');
+    out.reopened = await reopenBookkeepingDay(close.id);
+    out.afterReopen = saveBookkeeping(transfer('2025-01-09'), 'Saved');
+    out.badClose = [{amountCents:5,counts:[{accountId:'bank1',cents:1}]},{counts:[{accountId:'nope',cents:1}]},{counts:[]}].map((fields) => {
+      try { normalizeBookkeeping({...state.bookkeeping, entries:[...state.bookkeeping.entries, {...bookkeepingEntry('day-close',{date:'2025-01-12'}), ...fields}]}); return false; } catch { return true; }
+    });
+    return JSON.stringify(out);
+  })()`, context));
+  assert.match(result.mismatch, /do not match.*Cash: books .*5\.00, counted .*4\.00/);
+  assert.equal(result.uploadsAfterMismatch, 0);
+  assert.match(result.accountant, /Only an Admin/);
+  assert.equal(result.closed, true);
+  assert.deepEqual(result.close, {date:'2025-01-10', note:'Evening count',
+    counts:[{accountId:'bank1',cents:8800},{accountId:'bank2',cents:0},{accountId:'cash',cents:500}]});
+  assert.equal(result.page, true);
+  assert.equal(result.backdated, false);
+  assert.match(result.backdatedMessage, /closed through 2025-01-10.*Bank 1, Cash balance/);
+  assert.match(result.voidMessage, /closed through 2025-01-10/);
+  assert.equal(result.bill, true);
+  assert.equal(result.later, true);
+  assert.equal(result.reopened, true);
+  assert.equal(result.afterReopen, true);
+  assert.deepEqual(result.badClose, [true, true, true]);
+});
+
 test('balance adjustment form previews dated balances and is hidden from read-only users', () => {
   const context = adjustmentContext();
   vm.runInContext(`
@@ -401,7 +449,7 @@ test('demo bookkeeping sample fill creates every ledger account and entry type w
       realBlocked: (() => { window.quoteStudioDemoEnabled = false; const card = renderBookkeepingSampleCard(); window.quoteStudioDemoEnabled = true; return card; })() });
   })()`, context));
   assert.equal(result.ledgers, true);
-  assert.deepEqual(result.types, ['allocation', 'asset-buy', 'asset-sell', 'bill', 'expense', 'income', 'liability-in', 'liability-out',
+  assert.deepEqual(result.types, ['allocation', 'asset-buy', 'asset-sell', 'bill', 'day-close', 'expense', 'income', 'liability-in', 'liability-out',
     'owner-in', 'owner-out', 'transfer', 'vendor-payment', 'void']);
   assert.equal(result.accounts, 4);
   assert.equal(result.oldDues, true);

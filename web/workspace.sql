@@ -580,6 +580,12 @@ begin
         where not exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry where entry=old))) then
       raise exception 'Only Admin can reset opening balances or remove/change bookkeeping history; add reversals instead' using errcode='42501';
     end if;
+    if exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry
+      where not exists(select 1 from jsonb_array_elements(coalesce(previous->'bookkeeping'->'entries','[]')) old where old=entry)
+        and (entry->>'type'='day-close' or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') target
+          where target->>'id'=entry->>'targetId' and target->>'type'='day-close')))) then
+      raise exception 'Only Admin can close or reopen bookkeeping days' using errcode='42501';
+    end if;
   end if;
   if previous->'ledgerEnabled' = 'true'::jsonb and patch ?| array['invoices','deletedInvoiceIds']
     and exists(select 1 from jsonb_array_elements(coalesce(previous->'invoices','[]')) old
