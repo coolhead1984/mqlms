@@ -4348,17 +4348,24 @@ function renderStockLibrary({ stock, items, canEdit, today, format, priceRows })
   const adding = canEdit && addingStockItem;
   const sorted = [...stock.rows].sort((a, b) => a.item.name.localeCompare(b.item.name, undefined, { sensitivity: 'base', numeric: true }));
   const readonlyField = (label, value) => `<label class="field-group"><span class="field-label" hidden>${label}</span><input class="form-control" value="${escapeHtml(value)}" aria-label="${label}" readonly tabindex="-1"></label>`;
+  const currentPrices = inventoryPrices(normalizeInventory(state.inventory));
   const rows = sorted.map(({ item, quantity, price, value }) => {
     const editing = canEdit && editingStockItemId === item.id;
-    return `<form class="catalog-item-row stock-item-row" data-inventory-form="price" data-stock-row="${escapeHtml(item.id)}">
+    const currentDate = currentPrices.get(item.id)?.date;
+    const dateField = editing ? `<div class="stock-price-date"><label class="field-group"><span class="field-label">Price effective from</span>
+        <input class="form-control" type="date" name="date" value="${today}" max="${today}" required aria-label="${escapeHtml(item.name)} price effective from"></label>
+        <span class="stock-price-note">${currentDate ? `Current price applies from ${escapeHtml(currentDate)}. A date earlier than that is kept in the price history but does not replace the current price.` : 'Earlier prices stay in the price history.'}</span></div>`
+      : `<input type="hidden" name="date" value="${today}">`;
+    return `<form class="catalog-item-row stock-item-row${editing ? ' is-editing' : ''}" data-inventory-form="price" data-stock-row="${escapeHtml(item.id)}">
       ${readonlyField('Material', item.name)}${readonlyField('Category', item.category)}${readonlyField('Unit', item.unit)}
       <label class="field-group"><span class="field-label" hidden>Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01"
         value="${price === null ? '' : (price / 100).toFixed(2)}" placeholder="${editing ? '0.00' : '—'}" aria-label="${escapeHtml(item.name)} price per unit" inputmode="decimal" ${editing ? 'required autofocus' : 'readonly'}></label>
       ${readonlyField('Available', `${formatInventoryQuantity(quantity)} ${item.unit}`)}${readonlyField('Stock value', price === null ? '—' : format(value))}
-      <input type="hidden" name="itemId" value="${escapeHtml(item.id)}"><input type="hidden" name="date" value="${today}">
+      <input type="hidden" name="itemId" value="${escapeHtml(item.id)}">
       <div class="catalog-row-actions">${!canEdit ? '' : editing
         ? `<button class="button button-primary button-small" type="submit">Save</button><button class="button button-secondary button-small" type="button" data-action="cancel-stock-item">Cancel</button>`
         : `<button class="button button-secondary button-small" type="button" data-action="edit-stock-item" data-stock-id="${escapeHtml(item.id)}">Edit</button>`}</div>
+      ${dateField}
     </form>`;
   }).join('');
   const addRow = adding ? `<form class="catalog-item-row stock-item-row stock-item-new" data-inventory-form="item">

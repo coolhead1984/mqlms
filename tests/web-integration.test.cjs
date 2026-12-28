@@ -378,7 +378,9 @@ test('stock register saves opening stock and movements and rejects stale or exce
   assert.match(libraryHtml, /aria-label="18 mm plywood price per unit"[^>]*readonly[\s\S]*data-action="edit-stock-item"/);
   assert.doesNotMatch(libraryHtml, /data-inventory-form="movement"|Movement history/);
   assert.match(vm.runInContext(`addingStockItem = false; editingStockItemId = '${itemId}'; renderInventory('library')`, context),
-    /aria-label="18 mm plywood price per unit"[^>]*required[\s\S]*type="submit">Save/);
+    /stock-item-row is-editing[\s\S]*aria-label="18 mm plywood price per unit"[^>]*required[\s\S]*type="submit">Save[\s\S]*Price effective from<\/span>\s*<input class="form-control" type="date" name="date" value="\d{4}-\d{2}-\d{2}" max="\d{4}-\d{2}-\d{2}" required[\s\S]*Current price applies from 2026-01-02/);
+  assert.doesNotMatch(vm.runInContext(`editingStockItemId = ''; renderInventory('library')`, context), /Price effective from/);
+  vm.runInContext(`editingStockItemId = '${itemId}'`, context);
   context.testForm = {dataset:{inventoryForm:'price'},reportValidity:()=>true,values:{itemId,price:'2450.50',date:'2026-01-02'}};
   await vm.runInContext('saveInventoryForm(testForm)', context);
   assert.equal(remote.data.inventory.prices.length, 2);

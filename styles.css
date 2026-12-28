@@ -2981,6 +2981,28 @@ td > span.field-help,
   background: #fdfbf6;
 }
 
+.stock-item-row.is-editing {
+  flex-wrap: wrap;
+  background: #fdfbf6;
+}
+
+.stock-price-date {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: end;
+  gap: 12px;
+}
+
+.stock-price-date .field-group {
+  flex: 0 0 180px;
+}
+
+.stock-price-note {
+  margin: 0 0 8px;
+  color: var(--muted, #6f6a62);
+  font-size: 11px;
+}
+
 .stock-library-total {
   display: flex;
   justify-content: space-between;
@@ -7167,7 +7189,9 @@ td > span.field-help,
     padding: 16px 0;
   }
   .application .catalog-item-row .field-group:nth-of-type(-n+2),
-  .application .catalog-row-actions { grid-column: 1 / -1; }
+  .application .catalog-row-actions,
+  .application .stock-price-date { grid-column: 1 / -1; }
+  .application .stock-price-date { flex-wrap: wrap; }
   .application .catalog-item-row .field-label { display: block !important; }
   .application .catalog-toolbar-actions { flex-wrap: wrap; }
   .application .project-task-row { grid-template-columns: minmax(0, 1fr); }
