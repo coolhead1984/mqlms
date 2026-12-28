@@ -2221,7 +2221,7 @@ test('dashboard reports total, remaining work and unpaid accepted orders without
   })()`, context));
   assert.match(result.visible, /3 accepted orders \/ INR[\s\S]*<dt>Current Projects Order Book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Amount Required To Complete Remaining Work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Current Project Payment Receivables<\/dt><dd>₹370\.00<\/dd>/);
   assert.match(result.visible, /1 accepted order \/ USD[\s\S]*<dt>Current Projects Order Book<\/dt><dd>\$50\.00<\/dd>[\s\S]*<dt>Amount Required To Complete Remaining Work<\/dt><dd>\$30\.00<\/dd>[\s\S]*<dt>Current Project Payment Receivables<\/dt><dd>\$30\.00<\/dd>/);
-  assert.match(result.visible, /company-health-negative[\s\S]*order-book-net is-positive"><dt>Receivables Less Remaining Work<\/dt><dd>₹130\.00<\/dd>[\s\S]*order-book-net is-negative"><dt>Receivables Less Remaining Work<\/dt><dd>\$0\.00<\/dd>/);
+  assert.match(result.visible, /company-health-negative[\s\S]*order-book-net is-positive"><dt>Amount Required To Complete Projects<\/dt><dd>₹130\.00<\/dd>[\s\S]*order-book-net is-negative"><dt>Amount Required To Complete Projects<\/dt><dd>\$0\.00<\/dd>/);
   assert.doesNotMatch(result.visible, /999\.00/);
   assert.match(result.restricted, /1 projects excluded/);
   assert.doesNotMatch(result.restricted, /\$30\.00|\$50\.00/);
@@ -2245,7 +2245,7 @@ test('dashboard remaining work rounds completed project work to currency precisi
   })()`, context);
   assert.match(html, /<dt>Amount Required To Complete Remaining Work<\/dt><dd>₹66\.68<\/dd>/);
   assert.match(html, /<dt>Current Project Payment Receivables<\/dt><dd>₹100\.01<\/dd>/);
-  assert.match(html, /company-health-positive[\s\S]*<dt>Receivables Less Remaining Work<\/dt><dd>₹33\.33<\/dd>/);
+  assert.match(html, /company-health-positive[\s\S]*<dt>Amount Required To Complete Projects<\/dt><dd>₹33\.33<\/dd>/);
 });
 
 test('dashboard financial explanations are in closed help disclosures while exclusions remain visible', () => {
