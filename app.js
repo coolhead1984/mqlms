@@ -3646,6 +3646,11 @@ function enhanceDateInputs(container = pageContent) {
       };
       input.addEventListener('input', sync);
       input.addEventListener('change', sync);
+      // Open the picker from anywhere on the icon button, in browsers that only open it from their own indicator.
+      calendar.addEventListener('click', () => {
+        if (calendar.disabled || typeof calendar.showPicker !== 'function') return;
+        try { calendar.showPicker(); } catch { /* the browser opens its own picker */ }
+      });
       calendar.addEventListener('change', () => {
         if (input.disabled || input.readOnly) return;
         input.value = dateInputValue(calendar.value);
