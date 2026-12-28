@@ -7810,11 +7810,7 @@ function renderDashboard() {
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
 
-    <section class="workflow-overview" aria-labelledby="workflow-overview-title">
-      <div class="workflow-overview-heading">
-        <h2 id="workflow-overview-title">From idea to interior</h2>
-        <p class="workflow-overview-note">Projects can also start from a lead or independently.</p>
-      </div>
+    <section class="workflow-overview" aria-label="Workflow">
       <ol class="workflow-overview-steps">
         <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg></span><span>Quotation</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
         <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/></svg></span><span>Invoice &amp; payments</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
@@ -8006,17 +8002,17 @@ function renderDashboardHelp(label, content) {
 }
 
 function renderDashboardBalances() {
-  const heading = (total = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total bank and cash</span></div>` : ''}${renderDashboardHelp('About bank and cash balances', '<p>As of today, from bookkeeping opening balances and recorded movements.</p><p>Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p>')}</div>`;
+  const heading = (total = '', warning = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total bank and cash</span></div>` : ''}${renderDashboardHelp(warning ? 'About bank and cash balances (needs review)' : 'About bank and cash balances', `${warning ? `<p class="dashboard-help-warning">${warning}</p>` : ''}<p>As of today, from bookkeeping opening balances and recorded movements.</p><p>Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p>`)}</div>`;
   if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading()}<p>Set up bookkeeping opening balances to see bank and cash balances.</p><button class="button button-secondary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></article>`;
   try {
     const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
     const total = [...data.balances.values()].reduce((sum, cents) => sum + cents, 0);
     if (!Number.isSafeInteger(total)) throw new Error('Cash and bank totals exceed supported precision.');
     const format = (cents) => money(cents / 100, data.book.currency);
-    return `<article class="dashboard-chart-card dashboard-balances-card">${heading(format(total))}
+    const negative = [...data.balances.values()].some((balance) => balance < 0);
+    return `<article class="dashboard-chart-card dashboard-balances-card">${heading(format(total), negative ? 'A recorded account balance is negative. Review opening balances and movements.' : '')}
       <dl class="financial-account-list">${data.book.accounts.map((account) => `<div><dt>${escapeHtml(account.name)}</dt><dd>${format(data.balances.get(account.id))}</dd></div>`).join('')}</dl>
-      ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}
-      ${[...data.balances.values()].some((balance) => balance < 0) ? '<p class="report-notice" role="status">A recorded account balance is negative. Review opening balances and movements.</p>' : ''}</article>`;
+      ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Account balances could not be calculated.')}</p></article>`;
   }

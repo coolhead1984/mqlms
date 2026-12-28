@@ -744,9 +744,6 @@ select:focus-visible {
   background: #fdfaf5;
 }
 
-.workflow-overview-heading { display: contents; }
-.workflow-overview-heading h2 { order: 0; margin: 0; color: var(--ink); font-size: 12px; white-space: nowrap; }
-.workflow-overview-heading p { order: 2; margin: 0; color: var(--ink-soft); font-size: 11px; line-height: 1.3; }
 .workflow-overview-steps {
   order: 1;
   display: flex;
@@ -764,8 +761,6 @@ select:focus-visible {
 
 @media screen and (max-width: 767.98px) {
   .workflow-overview { width: 100%; gap: 3px 8px; padding: 6px 10px; border-radius: 12px; }
-  .workflow-overview-heading h2 { font-size: 11px; }
-  .workflow-overview-heading p { order: 0; flex: 1 1 0; min-width: 0; font-size: 10px; text-align: right; }
   .workflow-overview-steps { order: 1; flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 3px; }
   .workflow-overview-steps li { gap: 3px; font-size: 10.5px; letter-spacing: -0.1px; }
   .workflow-overview-icon { flex-basis: 16px; width: 16px; height: 16px; border-radius: 5px; }
@@ -6929,6 +6924,8 @@ td > span.field-help,
   list-style: none;
 }
 .dashboard-help > summary::-webkit-details-marker { display: none; }
+.dashboard-help:has(.dashboard-help-warning) > summary { border-color: var(--red, #b42318); background: #fdecea; color: var(--red, #b42318); }
+.dashboard-help-warning { color: var(--red, #b42318); font-weight: 600; }
 .dashboard-help-content {
   position: absolute;
   top: calc(100% + 6px);

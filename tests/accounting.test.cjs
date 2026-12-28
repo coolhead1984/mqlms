@@ -2191,6 +2191,17 @@ test('WhatsApp payment posts are read into drafts, booked once with their messag
   assert.deepEqual(plain[6], [true, false, true]);
 });
 
+test('dashboard shows a negative bank balance warning inside the info icon', () => {
+  const context = appContext();
+  const html = vm.runInContext(`(() => {
+    state.bookkeeping = state.bookkeeping || {};
+    bookkeepingData = () => ({book:{currency:'INR',accounts:[{id:'a',name:'Bank A'}]},balances:new Map([['a',-100]]),unallocated:[],missingPaymentDates:0});
+    return renderDashboardBalances();
+  })()`, context);
+  assert.match(html, /<details class="dashboard-help"[^]*<p class="dashboard-help-warning">A recorded account balance is negative\./);
+  assert.doesNotMatch(html, /report-notice[^>]*>A recorded account balance is negative/);
+});
+
 test('dashboard reports total, remaining work and unpaid accepted orders without double counting', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
