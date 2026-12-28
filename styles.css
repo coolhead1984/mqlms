@@ -8279,7 +8279,7 @@ td > span.field-help,
     line-height: 1.5;
   }
 
-  .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-package-grid, .quote-totals-grid, .quote-payments) {
+  .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-package-grid, .quote-totals-grid, .quote-payments, .quote-single-summary) {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
@@ -8554,6 +8554,23 @@ td > span.field-help,
 .invoice-process-table th:nth-child(4) { width: 24%; }
 .invoice-process-table tr { break-inside: avoid; }
 .invoice-process-note { font-size: .85em; margin: 8px 0 20px; }
+
+/* Single-package quotations and invoices: wide item column, finish and totals side by side. */
+.single-package-paper .quote-items-table th:first-child { width: 46%; }
+.single-package-paper .quote-items-table th:nth-child(2),
+.single-package-paper .quote-items-table th:nth-child(3) { width: 9%; }
+.single-package-paper .quote-items-table th:nth-child(n + 4) { width: 18%; }
+.quote-single-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.quote-single-summary .quote-single-finish { padding: 8px 10px; }
+.quote-single-summary .quote-totals { align-content: start; }
 
 /* Lightweight page controls at every width: hairline ghost buttons, a low-contrast primary tint and quiet tab pills. */
 @media screen {

@@ -387,7 +387,19 @@ test('stock register saves opening stock and movements and rejects stale or exce
   assert.equal(vm.runInContext('editingStockItemId', context), '');
   assert.doesNotMatch(vm.runInContext('renderInventory()', context), /data-inventory-form="(item|price)"|Price history|data-action="export-inventory-csv"/);
   context.testForm = {dataset:{inventoryForm:'movement'},reportValidity:()=>true,
-    values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'Site A',notes:'Issued'}};
+    values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'',notes:'Issued'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /Choose the project/);
+  vm.runInContext(`state.projects = [{id:'p1',name:'Site A',status:'in_progress'},{id:'p2',name:'Old site',status:'completed'}]`, context);
+  const registerHtml = vm.runInContext('renderInventory()', context);
+  assert.match(registerHtml, /<select class="form-control" name="project" required>[\s\S]*<option value="Site A">Site A<\/option>\s*<\/select>/);
+  assert.doesNotMatch(registerHtml, /<option value="Old site">/);
+  context.testForm.values.project = 'Old site';
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /ongoing project/);
+  assert.equal(remote.data.inventory.movements.length, 1);
+  vm.runInContext("stockMovementProjects = () => ['Site A']", context);
+  context.testForm.values.project = 'Site A';
   await vm.runInContext('saveInventoryForm(testForm)', context);
   assert.equal(remote.data.inventory.movements.length, 2);
   assert.equal(vm.runInContext('inventoryBalances(state.inventory).get(state.inventory.items[0].id)', context), 1250);

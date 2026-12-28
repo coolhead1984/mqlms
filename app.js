@@ -4424,13 +4424,32 @@ function renderInventory(page = 'register') {
         <label class="field-group"><span class="field-label">Movement</span><select class="form-control" name="type"><option value="return">Stock in / return</option><option value="issue">Stock out / issue</option></select></label>
         <label class="field-group"><span class="field-label">Quantity</span><input class="form-control" type="number" name="quantity" min="0.001" max="999999999.999" step="0.001" required></label>
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
-        <label class="field-group"><span class="field-label">Site or project (optional)</span><input class="form-control" name="project" maxlength="120"></label>
+        ${stockProjectField()}
         <label class="field-group"><span class="field-label">Notes (optional)</span><input class="form-control" name="notes" maxlength="300"></label>
       </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save movement</button></div></form></div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
         <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
+}
+
+// Stock movements must name an ongoing project; roles without project access type the site name instead.
+function stockMovementProjects() {
+  return state.projects.filter((project) => project.status !== 'completed' && String(project.name || '').trim())
+    .map((project) => project.name.trim().slice(0, 120))
+    .filter((name, index, names) => names.indexOf(name) === index)
+    .sort((first, second) => first.localeCompare(second, undefined, { sensitivity: 'base', numeric: true }));
+}
+
+function stockProjectField(className = 'field-group') {
+  if (!hasPermission('view.projects')) {
+    return `<label class="${className}"><span class="field-label">Site or project</span><input class="form-control" name="project" maxlength="120" required></label>`;
+  }
+  const projects = stockMovementProjects();
+  return `<label class="${className}"><span class="field-label">Project</span><select class="form-control" name="project" required>
+    <option value="">${projects.length ? 'Choose an ongoing project' : 'No ongoing projects'}</option>
+    ${projects.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('')}</select>
+    ${projects.length ? '' : '<span class="field-help">Add a project in Projects, or reopen a completed one, before recording stock.</span>'}</label>`;
 }
 
 function renderStockUnpricedNotice(stock) {
@@ -4533,6 +4552,10 @@ async function saveInventoryForm(form) {
     } else if (form.dataset.inventoryForm === 'movement') {
       const type = read('type');
       if (!['return', 'issue'].includes(type)) throw new Error('Choose a stock movement.');
+      if (!read('project')) throw new Error('Choose the project for this stock movement.');
+      if (hasPermission('view.projects') && !stockMovementProjects().includes(read('project'))) {
+        throw new Error('Choose an ongoing project for this stock movement.');
+      }
       const movement = { id: makeId('stock-movement'), itemId: read('itemId'), type, quantity: inventoryQuantity(read('quantity')),
         date, createdAt, project: read('project'), notes: read('notes'), actor };
       next = normalizeInventory({ ...inventory, movements: [...inventory.movements, movement] });
@@ -7982,9 +8005,9 @@ function renderPhoneQuickForm(kind, selectedId = '') {
       phoneField('Movement', phoneChips('type', [['issue', 'Stock out'], ['return', 'Stock in']], 'issue'))
       + phoneField('Material', `<select class="form-control" name="itemId" required>${options(items, (item) => `${item.name} (${item.unit})`)}</select>`)
       + `<label class="field-group phone-field"><span class="field-label">Quantity</span><input class="form-control phone-amount" type="number" name="quantity" inputmode="decimal" min="0.001" max="999999999.999" step="0.001" required></label>
-      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>`,
-      `<label class="field-group"><span class="field-label">Site or project</span><input class="form-control" name="project" maxlength="120" list="phoneProjectNames"><datalist id="phoneProjectNames">${state.projects.map((project) => `<option value="${escapeHtml(project.name)}"></option>`).join('')}</datalist></label>
-      <label class="field-group"><span class="field-label">Notes</span><input class="form-control" name="notes" maxlength="300"></label>`);
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      ${stockProjectField('field-group phone-field')}`,
+      `<label class="field-group"><span class="field-label">Notes</span><input class="form-control" name="notes" maxlength="300"></label>`);
   }
   if (kind === 'progress') {
     const projects = phoneProgressProjects();
@@ -8712,9 +8735,8 @@ function renderInvoiceConversion(quote) {
   const approvalStatus = quotePageStatus(quote);
   quote = approvedQuoteSnapshot(quote) || quote;
   const allPackages = quote.packageDefinitions || state.settings.packages;
-  const packages = quote.packageDefinitions && quote.presentationPackageId
-    ? allPackages.filter((entry) => entry.id === quote.presentationPackageId)
-    : allPackages;
+  const singlePackage = allPackages.filter((entry) => entry.id === quote.presentationPackageId);
+  const packages = singlePackage.length ? singlePackage : allPackages;
   const defaultPackageId = quote.presentationPackageId || quote.packageId;
   const selectedPackage = packages.find((entry) => entry.id === defaultPackageId)
     || packages[0];
@@ -10608,20 +10630,8 @@ function renderBuilder(quote) {
         ${invoice
           ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
           : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
+        ${renderSinglePackageMenu(quote)}
         <button class="button button-secondary" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>
-        <details class="package-quote-menu" data-required-permission="quotes.edit">
-          <summary class="button">Create package quotation</summary>
-          <div class="package-quote-popover">
-            <p>Choose the package and tax treatment for a separate quotation.</p>
-            <div class="package-share-controls">
-              <label class="field-group"><span class="field-label">Package</span><select class="form-control" data-share-package>${state.settings.packages.map((entry) =>
-                `<option value="${escapeHtml(entry.id)}" ${entry.id === quote.packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
-              ).join('')}</select></label>
-              <label class="package-share-tax"><input type="checkbox" data-share-with-tax ${quote.taxRate > 0 ? 'checked' : ''}><span>Include tax (${escapeHtml(quote.taxRate || state.settings.defaultTax)}%)</span></label>
-              <button class="button button-primary" type="button" data-action="create-package-quote">Create quotation</button>
-            </div>
-          </div>
-        </details>
         <button class="button" type="button" data-action="print-quote">Print</button>
         ${whatsAppButton('quote_pdf', '')}
         <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
@@ -10724,6 +10734,7 @@ function renderApprovedQuote(quote) {
     <div class="print-actions">
       ${invoice ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
     : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
+      ${renderSinglePackageMenu(snapshot)}
       ${quotePageStatus(quote) !== 'Final / Approved' ? `<button class="button" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>` : ''}
       <button class="button button-secondary" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Create revised draft</button>
       <button class="button" type="button" data-action="print-quote">Print</button>
@@ -10735,8 +10746,27 @@ function renderApprovedQuote(quote) {
     <div class="preview-column">${renderQuotationPaper(snapshot)}</div>`;
 }
 
+// Converts a quotation offering every package into a separate single-package quotation in the same group.
+function renderSinglePackageMenu(quote) {
+  if (quote.presentationPackageId) return '';
+  const taxRate = Number(quote.taxRate) || Number(state.settings.defaultTax) || 0;
+  return `<details class="package-quote-menu" data-required-permission="quotes.edit">
+    <summary class="button">Convert to single package</summary>
+    <div class="package-quote-popover">
+      <p>Creates a new quotation with only the chosen package, plain headings and the payment schedule. This quotation stays unchanged.</p>
+      <div class="package-share-controls">
+        <label class="field-group"><span class="field-label">Package</span><select class="form-control" data-share-package>${state.settings.packages.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}" ${entry.id === quote.packageId ? 'selected' : ''}>${escapeHtml(entry.name)} · ${money(packageQuoteTotals(quote, entry.id).grandTotal)}</option>`
+        ).join('')}</select></label>
+        <label class="package-share-tax"><input type="checkbox" data-share-with-tax ${quote.taxRate > 0 ? 'checked' : ''}><span>Include tax (${escapeHtml(taxRate)}%)</span></label>
+        <button class="button button-primary" type="button" data-action="create-package-quote">Create single-package quotation</button>
+      </div>
+    </div>
+  </details>`;
+}
+
 function renderBuilderPackageTotals(quote) {
-  return state.settings.packages.map((entry) => {
+  return state.settings.packages.filter((entry) => !quote.presentationPackageId || entry.id === quote.presentationPackageId).map((entry) => {
     const totals = packageQuoteTotals(quote, entry.id);
     return `
       <div class="builder-package-total">
@@ -10872,7 +10902,7 @@ function invoiceProcessAmounts(snapshot) {
   return rows;
 }
 
-function renderInvoiceProcess(snapshot) {
+function renderInvoiceProcess(snapshot, documentLabel = 'invoice') {
   if (!snapshot.invoiceProcess?.milestones.length) return '';
   const rows = invoiceProcessAmounts(snapshot);
   const currency = snapshot.companyDetails.currency;
@@ -10881,7 +10911,28 @@ function renderInvoiceProcess(snapshot) {
       <thead><tr><th>Milestone</th><th>Process description</th><th>Payment %</th><th>Amount</th></tr></thead>
       <tbody>${rows.map((entry) => `<tr><td>${escapeHtml(entry.code)}</td><td>${escapeHtml(entry.description)}</td>
         <td>${entry.basisPoints / 100}%</td><td>${money(entry.cents / 100, currency)}</td></tr>`).join('')}</tbody>
-    </table><p class="invoice-process-note">Percentages apply to the invoice total including tax. Rounded amounts are adjusted to match the total.</p>`;
+    </table><p class="invoice-process-note">Percentages apply to the ${documentLabel} total including tax. Rounded amounts are adjusted to match the total.</p>`;
+}
+
+// Single-package quotations show the current Settings payment schedule, like the invoice they become.
+function renderQuotationPaymentSchedule(quote, companyDetails) {
+  try {
+    const process = invoiceProcessForUse(state.settings.invoiceProcess);
+    if (!process.milestones.length) return '';
+    return renderInvoiceProcess({ ...quote, invoiceProcess: normalizeInvoiceProcessContent(process), companyDetails }, 'quotation');
+  } catch {
+    return '';
+  }
+}
+
+function renderSinglePackageFinish(quote, entry) {
+  const options = packageFinishOptions(entry);
+  const selected = options.find((option) => option.id === quote.packageFinishes?.[entry.id]) || options[0];
+  return `<div class="quote-package quote-single-finish">
+    <span class="quote-package-name">Material &amp; finish</span>
+    <p class="quote-package-combination">${selected ? escapeHtml(selected.name) : 'Material details will be confirmed with your designer.'}</p>
+    ${selected?.description ? `<p class="quote-package-description">${escapeHtml(selected.description)}</p>` : ''}
+  </div>`;
 }
 
 function invoiceEmployeePhoto(employeeId) {
@@ -10938,9 +10989,20 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
   }));
   const validityDate = quoteValidityDate(quote);
   const issueDateLabel = formatDate(quote.issueDate);
+  const single = Boolean(selectedPackage);
+  const documentLabel = isInvoice ? 'invoice' : 'quotation';
+  const renderTotals = ({ entry, totals: finishTotals }) => `
+          <div class="quote-totals">
+            <strong class="quote-totals-package">${single ? `${isInvoice ? 'Invoice' : 'Quotation'} summary` : escapeHtml(entry.name)}</strong>
+            <div class="quote-total-line"><span>Subtotal</span><strong>${formatPaperMoney(finishTotals.subtotal)}</strong></div>
+            ${finishTotals.discount > 0 ? `<div class="quote-total-line"><span>${quote.discountType === 'amount' ? 'Discount' : `Discount (${escapeHtml(quote.discountPercent)}%)`}</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
+            ${quote.taxRate > 0 ? `<div class="quote-total-line"><span>Tax (${escapeHtml(quote.taxRate)}%)</span><strong>${formatPaperMoney(finishTotals.tax)}</strong></div>` : ''}
+            <div class="quote-total-line quote-total-grand"><span>${single ? 'Total amount' : `${escapeHtml(entry.name)} total`}</span><strong>${formatPaperMoney(finishTotals.grandTotal)}</strong></div>
+          </div>
+        `;
 
   return `
-    <article class="quotation-paper document-template-${template.style} ${isInvoice ? 'sales-invoice-paper' : ''}" id="${isInvoice ? 'salesInvoicePaper' : 'quotationPaper'}" aria-label="Printable ${isInvoice ? 'invoice' : 'quotation'} ${escapeHtml(quote.number)}">
+    <article class="quotation-paper document-template-${template.style} ${isInvoice ? 'sales-invoice-paper' : ''} ${single ? 'single-package-paper' : ''}" id="${isInvoice ? 'salesInvoicePaper' : 'quotationPaper'}" aria-label="Printable ${documentLabel} ${escapeHtml(quote.number)}">
       ${renderDocumentWatermark(isInvoice ? 'invoice' : 'quotation')}
       <header class="quote-paper-head">
         <img class="quote-paper-logo" src="assets/la-casa-logo.png" alt="La Casa Interiors">
@@ -10957,27 +11019,22 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
         ${template.customFields.map((field) => `<div class="quote-client-field"><span>${escapeHtml(field.label)}</span><strong>${escapeHtml(field.value)}</strong></div>`).join('')}
       </section>
 
-      <div class="quote-section-label">Material finish options</div>
-      <section class="quote-package-grid" aria-label="Selected finish options">${renderPackagePreviews(quote, packages)}</section>
+      ${single ? '' : `<div class="quote-section-label">Material finish options</div>
+      <section class="quote-package-grid" aria-label="Selected finish options">${renderPackagePreviews(quote, packages)}</section>`}
 
-      <table class="quote-items-table" style="--package-count: ${packages.length}" aria-label="Quotation items, quantities, square feet where applicable, rates and totals for each finish">
-        <thead><tr><th>Item</th><th>Quantity</th><th>Sft</th>${packages.map((entry) => `<th>${escapeHtml(entry.name)} Rate</th><th>${escapeHtml(entry.name)} Total</th>`).join('')}</tr></thead>
+      <table class="quote-items-table" style="--package-count: ${packages.length}" aria-label="${single ? 'Items, quantities, square feet where applicable, rates and amounts' : 'Quotation items, quantities, square feet where applicable, rates and totals for each finish'}">
+        <thead><tr><th>Item</th><th>Quantity</th><th>Sft</th>${single ? '<th>Rate</th><th>Amount</th>' : packages.map((entry) => `<th>${escapeHtml(entry.name)} Rate</th><th>${escapeHtml(entry.name)} Total</th>`).join('')}</tr></thead>
         <tbody>${renderPaperRows(quote, packages, formatPaperMoney)}</tbody>
       </table>
 
-      <section class="quote-totals-grid" aria-label="Totals by material finish">
-        ${packageTotals.map(({ entry, totals: finishTotals }) => `
-          <div class="quote-totals">
-            <strong class="quote-totals-package">${escapeHtml(entry.name)}</strong>
-            <div class="quote-total-line"><span>Subtotal</span><strong>${formatPaperMoney(finishTotals.subtotal)}</strong></div>
-            ${finishTotals.discount > 0 ? `<div class="quote-total-line"><span>${quote.discountType === 'amount' ? 'Discount' : `Discount (${escapeHtml(quote.discountPercent)}%)`}</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
-            ${quote.taxRate > 0 ? `<div class="quote-total-line"><span>Tax (${escapeHtml(quote.taxRate)}%)</span><strong>${formatPaperMoney(finishTotals.tax)}</strong></div>` : ''}
-            <div class="quote-total-line quote-total-grand"><span>${escapeHtml(entry.name)} total</span><strong>${formatPaperMoney(finishTotals.grandTotal)}</strong></div>
-          </div>
-        `).join('')}
-      </section>
+      ${single ? `<section class="quote-single-summary" aria-label="Material finish and total">
+        ${renderSinglePackageFinish(quote, selectedPackage)}${renderTotals(packageTotals[0])}
+      </section>` : `<section class="quote-totals-grid" aria-label="Totals by material finish">
+        ${packageTotals.map(renderTotals).join('')}
+      </section>`}
 
       ${invoice ? renderInvoicePaperPayments(invoice) : ''}
+      ${!isInvoice && single ? renderQuotationPaymentSchedule(quote, documentSettings) : ''}
       <div class="quote-section-label">${isInvoice ? 'Payment terms and conditions' : 'Terms and conditions'}</div>
       ${terms ? `<div class="quote-terms">${terms}</div>` : '<p class="quote-terms-empty">Payment and project terms will be agreed together.</p>'}
       ${useCurrentTerms && state.settings.termsImage ? `<img class="quote-terms-image" src="${escapeHtml(state.settings.termsImage)}" alt="Terms and conditions illustration">` : ''}
@@ -11694,7 +11751,7 @@ function renderSettings() {
   `;
 }
 
-function createQuote(copyQuote = null, customer = null) {
+function createQuote(copyQuote = null, customer = null, overrides = null) {
   if (copyQuote?.approvals?.length && !approvedQuoteSnapshot(copyQuote)) {
     showToast('Open the quotation and select the approval snapshot to review before copying.', true);
     return null;
@@ -11765,6 +11822,7 @@ function createQuote(copyQuote = null, customer = null) {
   quote.quoteGroupId ||= quote.id;
   quote.approvals = [];
   if (customer) Object.assign(quote, customerDocumentFields(customer));
+  if (overrides) Object.assign(quote, overrides);
 
   state.nextSequence += 1;
   state.quotes.unshift(quote);
@@ -11778,27 +11836,31 @@ function createQuote(copyQuote = null, customer = null) {
 }
 
 function createPackageQuoteFromProposal(sourceQuote) {
+  if (sourceQuote.approvals?.length && !approvedQuoteSnapshot(sourceQuote)) {
+    return showToast('Open the quotation and select the approval snapshot to review first.', true);
+  }
+  const source = approvedQuoteSnapshot(sourceQuote) || sourceQuote;
+  if (source.presentationPackageId) return showToast('This quotation already has a single package.', true);
   const packageId = pageContent.querySelector('[data-share-package]')?.value || '';
   const selectedPackage = state.settings.packages.find((entry) => entry.id === packageId);
   if (!selectedPackage) {
     showToast('Choose a valid material package before creating the quotation.', true);
     return;
   }
-  if (!validateForPrint(sourceQuote)) return;
+  if (!validateForPrint(source)) return;
   const includeTax = pageContent.querySelector('[data-share-with-tax]')?.checked === true;
-  const taxRate = includeTax ? Number(sourceQuote.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
+  const taxRate = includeTax ? Number(source.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
   if (includeTax && taxRate <= 0) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
     return;
   }
-  const quotation = createQuote(sourceQuote);
-  quotation.packageId = selectedPackage.id;
-  quotation.presentationPackageId = selectedPackage.id;
-  quotation.taxRate = taxRate;
-  quotation.updatedAt = new Date().toISOString();
-  saveState();
-  showView('builder');
-  showToast(`${selectedPackage.name} quotation ${quotation.number} created${includeTax ? ' with tax' : ' without tax'}.`);
+  const quotation = createQuote(sourceQuote, null, {
+    packageId: selectedPackage.id,
+    presentationPackageId: selectedPackage.id,
+    taxRate
+  });
+  if (!quotation) return;
+  showToast(`Single-package quotation ${quotation.number} created from ${selectedPackage.name}${includeTax ? ' with tax' : ' without tax'}.`);
 }
 
 function approveQuote(quoteId) {
@@ -12261,9 +12323,8 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   }
   const source = approvedSnapshot || quote;
   const allPackages = source.packageDefinitions || state.settings.packages;
-  const packages = approvedSnapshot && source.presentationPackageId
-    ? allPackages.filter((entry) => entry.id === source.presentationPackageId)
-    : allPackages;
+  const singlePackage = allPackages.filter((entry) => entry.id === source.presentationPackageId);
+  const packages = singlePackage.length ? singlePackage : allPackages;
   const packageId = pageContent.querySelector('[data-invoice-package]')?.value || '';
   const selectedPackage = packages.find((entry) => entry.id === packageId);
   if (!selectedPackage) {

@@ -1528,6 +1528,38 @@ test('an approved single-package quotation cannot invoice a different package wi
   assert.equal(vm.runInContext('state.invoices[0].snapshot.presentationPackageId', context), 'silver');
 });
 
+test('a single-package quotation uses plain headings, the payment schedule and only its package for invoicing', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    source = { ...state.quotes[0], presentationPackageId: '' };
+    multiHtml = renderQuotationPaper(source);
+    single = { ...source, presentationPackageId: 'silver', packageId: 'silver' };
+    singleHtml = renderQuotationPaper(single);
+  `, context);
+  const multi = vm.runInContext('multiHtml', context);
+  const single = vm.runInContext('singleHtml', context);
+  assert.match(multi, /Silver Rate[\s\S]*Gold Rate/);
+  assert.doesNotMatch(multi, /invoice-process-table/);
+  assert.match(vm.runInContext('renderSinglePackageMenu(source)', context), /Convert to single package[\s\S]*data-share-package/);
+  assert.equal(vm.runInContext('renderSinglePackageMenu(single)', context), '');
+  assert.match(single, /single-package-paper[\s\S]*<th>Rate<\/th><th>Amount<\/th>[\s\S]*quote-single-summary[\s\S]*Material &amp; finish[\s\S]*Total amount/);
+  assert.doesNotMatch(single, /Silver|Gold|quote-package-grid|Escalation matrix/);
+  assert.match(single, /class="invoice-process-table"[\s\S]*Percentages apply to the quotation total/);
+  vm.runInContext(`
+    state.quotes[0] = single;
+    driveAccountEmail = 'admin@example.com';
+    validateForPrint = () => true;
+    currentView = 'invoice-conversion';
+    state.currentQuoteId = single.id;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'gold' } : null;
+    createInvoiceFromQuote(single.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /valid package/);
+});
+
 test('room and floor headings persist through quotation and invoice hydration', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
