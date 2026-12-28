@@ -1451,6 +1451,21 @@ begin
   return jsonb_build_object('projectName', project->>'name', 'clientName', project->>'clientName',
     'companyName', contents->'settings'->>'companyName', 'currency', contents->'settings'->>'currency',
     'update', portal.public_update, 'reminderAmount', portal.reminder_amount, 'reminderMessage', portal.reminder_message,
+    -- Milestone progress recorded in Projects; internal notes are never exposed to customers.
+    'progress', coalesce((select jsonb_agg(jsonb_build_object('date', e->>'date',
+        'milestone', coalesce((select m->>'name' from jsonb_array_elements(case when jsonb_typeof(contents->'settings'->'projectMilestones') = 'array'
+          then contents->'settings'->'projectMilestones' else '[]'::jsonb end) m
+          where m->>'id' = e->>'milestoneId' and jsonb_typeof(m->'name') = 'string' limit 1),
+          regexp_replace(e->>'milestoneLabel', '^P[0-9]+ - ', '')),
+        'workPercent', (e->>'workPercent')::numeric)
+      order by e->>'date', coalesce(e->>'at', ''), e->>'id')
+      from jsonb_array_elements(case when jsonb_typeof(project->'progress'->'history') = 'array'
+        then project->'progress'->'history' else '[]'::jsonb end) e
+      where jsonb_typeof(e) = 'object' and coalesce(e->>'date', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        and jsonb_typeof(e->'id') = 'string' and jsonb_typeof(e->'milestoneLabel') = 'string'
+        and jsonb_typeof(e->'workPercent') = 'number' and (e->>'workPercent')::numeric between 0 and 100
+        and not coalesce(case when jsonb_typeof(project->'progress'->'deletedIds') = 'array'
+          then project->'progress'->'deletedIds' else '[]'::jsonb end ? (e->>'id'), false)), '[]'::jsonb),
     'updates', coalesce((select jsonb_agg(jsonb_build_object('message', u.message, 'createdAt', u.created_at)
       order by u.created_at desc, u.id desc) from public.quote_studio_portal_updates u
       where u.project_id = portal.project_id), '[]'::jsonb));

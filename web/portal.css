@@ -11,6 +11,15 @@ section p { white-space: pre-wrap; }
 #reminder { border-left: 4px solid #fba827; }
 #reminderAmount { color: #76501d; }
 .note { color: #665c50; font-size: .875rem; }
+#progressSection { border-left: 4px solid #2e7d4f; }
+.portal-progress-current { margin: 0 0 10px; font-size: 1.05rem; font-weight: 700; }
+.portal-progress-bar { display: block; width: 100%; height: 10px; margin-bottom: 14px; overflow: hidden; border: 0; background: #ece6da; border-radius: 999px; appearance: none; }
+.portal-progress-bar::-webkit-progress-bar { background: #ece6da; border-radius: 999px; }
+.portal-progress-bar::-webkit-progress-value { background: #2e7d4f; border-radius: 999px; }
+.portal-progress-bar::-moz-progress-bar { background: #2e7d4f; border-radius: 999px; }
+.portal-progress-history { margin: 0; padding: 0; list-style: none; }
+.portal-progress-history li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid #ece6da; }
+.portal-progress-history time { color: #665c50; font-size: .875rem; }
 .portal-photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
 .portal-photos figure { margin: 0; min-width: 0; }
 .portal-photos img { display: block; width: 100%; min-height: 120px; max-height: 360px; object-fit: contain; background: #f7f5f1; border-radius: 8px; }

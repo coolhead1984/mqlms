@@ -19,12 +19,18 @@
     </header>
     <p id="status" role="status" aria-live="polite">Loading your project...</p>
     <div id="content" hidden>
+      <section id="progressSection" hidden aria-labelledby="progressTitle">
+        <h2 id="progressTitle">Project progress</h2>
+        <p id="progressCurrent" class="portal-progress-current"></p>
+        <progress id="progressBar" class="portal-progress-bar" max="100" hidden></progress>
+        <ol id="progressHistory" class="portal-progress-history"></ol>
+      </section>
       <section>
         <h2>Latest update</h2>
         <p id="update"></p>
       </section>
       <section>
-        <h2>Progress history</h2>
+        <h2>Site updates</h2>
         <div id="updates"></div>
       </section>
       <section id="reminder" hidden aria-labelledby="reminderTitle">

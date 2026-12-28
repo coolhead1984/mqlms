@@ -236,7 +236,7 @@ test('project portal assignments and customer tokens are isolated, revocable and
   await db.exec('reset role; set role anon');
   const customer = async (token) => (await db.query('select public.quote_studio_portal_customer($1) as result', [token])).rows[0].result;
   assert.deepEqual(await customer(first.token), {projectName:'First project',clientName:'First customer',
-    companyName:'Studio',currency:'INR',update:'Walls complete',reminderAmount:100,reminderMessage:'Payment due',updates:[]});
+    companyName:'Studio',currency:'INR',update:'Walls complete',reminderAmount:100,reminderMessage:'Payment due',updates:[],progress:[]});
   assert.equal((await customer(secondProject.token)).projectName, 'Second project');
   await assert.rejects(customer('not-a-token'), /invalid or has been revoked/);
   await assert.rejects(db.query('select * from public.quote_studio_portal_assignments'), /permission denied/);
@@ -270,8 +270,12 @@ test('only assigned active project staff can post updates, visible only through 
     ($1, 'real', 'site_engineer', true), ($2, 'real', 'designer', true)`, [engineer, designer]);
   await asUser(db, admin);
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({
-    settings:{companyName:'Studio',currency:'INR'}, projects:[
-      {id:'p1',name:'First',clientName:'One'}, {id:'p2',name:'Second',clientName:'Two'}]
+    settings:{companyName:'Studio',currency:'INR',projectMilestones:[{id:'m1',name:'Design',workPercent:10},{id:'m2',name:'Installation',workPercent:80}]}, projects:[
+      {id:'p1',name:'First',clientName:'One',progress:{deletedIds:['gone'],history:[
+        {id:'b',date:'2026-02-01',at:'2026-02-01T10:00:00Z',milestoneId:'m2',milestoneLabel:'P1 - Old name',workPercent:65.5,note:'Internal note'},
+        {id:'a',date:'2026-01-05',at:'2026-01-05T10:00:00Z',milestoneId:'removed',milestoneLabel:'P0 - Bidding',workPercent:0,note:''},
+        {id:'gone',date:'2026-01-20',at:'2026-01-20T10:00:00Z',milestoneId:'m1',milestoneLabel:'P0 - Design',workPercent:10,note:''}]}},
+      {id:'p2',name:'Second',clientName:'Two'}]
   })]);
   const save = async (id, revision, users, enabled) => (await db.query(
     "select public.quote_studio_portal_save($1,$2,$3::uuid[],$4,'',0,'') as result",
@@ -295,6 +299,9 @@ test('only assigned active project staff can post updates, visible only through 
   const customer = async (token) => (await db.query('select public.quote_studio_portal_customer($1) as result', [token])).rows[0].result;
   assert.equal((await customer(first.token)).updates[0].message, 'Painting complete');
   assert.equal((await customer(second.token)).updates[0].message, 'Design approved');
+  assert.deepEqual((await customer(first.token)).progress, [
+    {date:'2026-01-05',milestone:'Bidding',workPercent:0}, {date:'2026-02-01',milestone:'Installation',workPercent:65.5}]);
+  assert.deepEqual((await customer(second.token)).progress, []);
   await assert.rejects(post('p1', 'Unauthorized'), /permission denied/);
   await asUser(db, admin);
   await db.query('select public.quote_studio_portal_update_delete($1)', [firstUpdate.id]);
