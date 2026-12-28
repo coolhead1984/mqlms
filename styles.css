@@ -9335,6 +9335,69 @@ td > span.field-help,
     color: var(--red);
     font-weight: 700;
   }
+  html body .application .phone-figures {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+  }
+
+  html body .application .phone-figure {
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #fff;
+  }
+
+  html body .application .phone-figure:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  html body .application .phone-figure dt {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+
+  html body .application .phone-figure dd {
+    margin: 2px 0 0;
+  }
+
+  html body .application .phone-figure dd button {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 16px;
+    font-weight: 800;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .phone-figure.is-positive {
+    border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+    background: color-mix(in srgb, var(--green) 10%, var(--paper));
+  }
+
+  html body .application .phone-figure.is-negative {
+    border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+    background: color-mix(in srgb, var(--red) 10%, var(--paper));
+  }
+
+  html body .application .phone-figure.is-positive dt,
+  html body .application .phone-figure.is-positive dd button {
+    color: var(--green);
+  }
+
+  html body .application .phone-figure.is-negative dt,
+  html body .application .phone-figure.is-negative dd button {
+    color: var(--red);
+  }
 
   html body .application .phone-quick-fab:not([hidden]) {
     position: fixed;

@@ -545,7 +545,7 @@ function permissionForInput(target) {
   }
   if (target.closest('#customerForm') || target.closest('[data-inline-customer]')) return 'customers.edit';
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
-  if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
+  if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]') || target.closest('[data-phone-lead-form]')) return 'leads.edit';
   if (target.closest('#projectForm') || target.closest('[data-phone-progress-form]')) return 'projects.edit';
   if (target.closest('[data-inventory-form]')) return 'inventory.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
@@ -7752,6 +7752,8 @@ const PHONE_ACCOUNT_KEY = 'quoteStudioPhoneAccount';
 let phoneSheetOpen = false;
 const PHONE_ICONS = {
   lead: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M19 8v6M16 11h6"/>',
+  update: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 9-4.2M15 20l1-3 4.5-4.5a1.4 1.4 0 0 1 2 2L18 19z"/>',
+  bill: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h4"/><path d="M14.5 15.5h3"/>',
   payment: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v.01M18 15v.01"/>',
   expense: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/>',
   stock: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8"/>',
@@ -7790,15 +7792,67 @@ function phoneProgressProjects() {
   return state.projects.filter((project) => project.status !== 'completed' && project.id !== editingProjectId);
 }
 
+// Open leads for the quick update, with the earliest follow-ups first.
+function phoneUpdatableLeads() {
+  return state.leads.filter((lead) => lead.status !== 'converted').sort((first, second) =>
+    (first.followUpDate ? 0 : 1) - (second.followUpDate ? 0 : 1)
+    || String(first.followUpDate || '').localeCompare(String(second.followUpDate || ''))
+    || String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+}
+
+function phoneFigures() {
+  const figures = [];
+  if (hasPermission('view.accounting') && state.bookkeeping) {
+    try {
+      const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+      const balances = [...data.balances.values()];
+      const total = balances.reduce((sum, cents) => sum + cents, 0);
+      if (Number.isSafeInteger(total)) figures.push({ label: 'Bank & cash', value: money(total / 100, data.book.currency), nav: 'bookkeeping', tone: balances.some((cents) => cents < 0) ? 'is-negative' : '' });
+    } catch {
+      // The full dashboard card explains calculation problems.
+    }
+  }
+  if (hasPermission('view.projects')) {
+    try {
+      const labels = projectMilestoneLabels();
+      const { groups } = projectFinancialGroups(state.projects.filter((project) => projectProgressState(project, labels).index !== 0));
+      const [currency, group] = [...groups].find(([code]) => code === state.settings.currency) || [...groups][0] || [];
+      if (group) {
+        const net = group.due - (group.budget - group.workValue);
+        if ([net, group.due].every(Number.isSafeInteger)) {
+          figures.push({ label: net > 0 ? 'Surplus' : 'Deficit', value: money(net / 100, currency), nav: 'projects', tone: net > 0 ? 'is-positive' : 'is-negative' });
+          figures.push({ label: 'Receivables', value: money(group.due / 100, currency), nav: 'projects' });
+        }
+      }
+    } catch {
+      // The full dashboard card explains calculation problems.
+    }
+  }
+  if (hasPermission('view.inventory')) {
+    try {
+      const { rows, total } = inventoryStockValue(normalizeInventory(state.inventory));
+      if (rows.length) figures.push({ label: 'Stock value', value: money(total / 100, state.settings.currency), nav: 'inventory' });
+    } catch {
+      // The full dashboard card explains calculation problems.
+    }
+  }
+  if (hasPermission('view.leads') && !isSalesCapture()) {
+    figures.push({ label: 'Active leads', value: String(state.leads.filter((lead) => !['converted', 'lost'].includes(lead.status)).length), nav: 'leads' });
+  }
+  return figures;
+}
+
 function phoneQuickActions() {
   if (!driveHistoryReady || !navigator.onLine) return [];
   const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
   const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
   return [
     hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
+    hasPermission('leads.edit') && phoneUpdatableLeads().length && { id: 'update', label: 'Update lead', sheet: 'lead' },
     hasPermission('invoices.edit') && !editingInvoiceId && state.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0)
       && { id: 'payment', label: 'Record payment', sheet: 'payment' },
     book && phoneExpenseLedgers().length && { id: 'expense', label: 'Add expense', sheet: 'expense' },
+    book && state.ledgerVendors.length && { id: 'bill', label: 'Vendor bill', sheet: 'bill' },
     hasPermission('inventory.edit') && normalizeInventory(state.inventory).items.length && { id: 'stock', label: 'Stock in / out', sheet: 'stock' },
     hasPermission('projects.edit') && phoneProgressProjects().length && { id: 'progress', label: 'Site progress', sheet: 'progress' },
     share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share }
@@ -7818,14 +7872,18 @@ function renderPhoneHome() {
     .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
     .sort((first, second) => first.followUpDate.localeCompare(second.followUpDate)) : [];
   const dueInvoices = hasPermission('view.invoices') ? phoneDueInvoices().length : 0;
+  const quickLead = actions.some((entry) => entry.sheet === 'lead');
+  const leadTarget = quickLead ? 'data-action="phone-quick" data-quick="lead"' : `data-action="${isSalesCapture() ? 'sales-lead-open' : 'edit-lead'}"`;
+  const figures = phoneFigures();
   const rows = [
-    ...followUps.slice(0, 5).map((lead) => `<li><button class="phone-today-row" type="button" data-action="${isSalesCapture() ? 'sales-lead-open' : 'edit-lead'}" data-lead-id="${escapeHtml(lead.id)}">
+    ...followUps.slice(0, 5).map((lead) => `<li><button class="phone-today-row" type="button" ${leadTarget} data-lead-id="${escapeHtml(lead.id)}">
       <span><strong>${escapeHtml(lead.name)}</strong><small class="${lead.followUpDate < today ? 'is-overdue' : ''}">${lead.followUpDate < today ? 'Overdue follow-up' : 'Follow-up today'} · ${escapeHtml(formatDate(lead.followUpDate))}</small></span><span aria-hidden="true">›</span></button></li>`),
     followUps.length > 5 ? `<li><button class="phone-today-row" type="button" data-nav="leads"><span><strong>${followUps.length - 5} more follow-ups</strong><small>Open leads</small></span><span aria-hidden="true">›</span></button></li>` : '',
     dueInvoices ? `<li><button class="phone-today-row" type="button" data-nav="invoices"><span><strong>${dueInvoices} ${dueInvoices === 1 ? 'invoice' : 'invoices'} awaiting payment</strong><small>Open invoices</small></span><span aria-hidden="true">›</span></button></li>` : ''
   ].filter(Boolean);
-  if (!actions.length && !rows.length) return '';
+  if (!actions.length && !rows.length && !figures.length) return '';
   return `<section class="phone-home" aria-label="Quick actions">
+    ${figures.length ? `<dl class="phone-figures">${figures.map((figure) => `<div class="phone-figure ${figure.tone || ''}"><dt>${escapeHtml(figure.label)}</dt><dd><button type="button" data-nav="${figure.nav}">${escapeHtml(figure.value)}</button></dd></div>`).join('')}</dl>` : ''}
     ${actions.length ? `<div class="phone-action-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>` : ''}
     <div class="phone-today"><h2>Today</h2>${rows.length ? `<ul>${rows.join('')}</ul>` : '<p>Nothing due today.</p>'}</div>
   </section>`;
@@ -7852,11 +7910,32 @@ function phoneSheetForm(kind, title, saveLabel, attributes, body, more = '') {
   </form>`;
 }
 
-function renderPhoneQuickForm(kind) {
+function renderPhoneQuickForm(kind, selectedId = '') {
   if (!phoneQuickActions().some((entry) => entry.sheet === kind)) return '';
   const today = localDateString();
   const lastAccount = phoneLastAccount();
   const options = (items, label = (item) => item.name) => items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(label(item))}</option>`).join('');
+  if (kind === 'lead') {
+    const leads = phoneUpdatableLeads();
+    const lead = leads.find((entry) => entry.id === selectedId) || leads[0];
+    const sales = isSalesCapture();
+    return phoneSheetForm('lead', 'Update lead', 'Save update', 'data-phone-lead-form',
+      phoneField('Lead', `<select class="form-control" name="leadId" required data-phone-lead-select>${leads.map((entry) =>
+        `<option value="${escapeHtml(entry.id)}" data-status="${escapeHtml(entry.status)}" data-follow-up="${escapeHtml(dateInputValue(entry.followUpDate))}" ${entry.id === lead.id ? 'selected' : ''}>${escapeHtml(`${entry.name}${entry.phone ? ` · ${entry.phone}` : ''}`)}</option>`).join('')}</select>`)
+      + phoneField('Status', phoneChips('status', salesLeadStages(), lead.status))
+      + (!sales || salesFollowUpAvailable() ? `<label class="field-group phone-field"><span class="field-label">Next follow-up (DD/MM/YYYY)</span><input class="form-control" name="followUpDate" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" value="${escapeHtml(dateInputValue(lead.followUpDate))}"></label>` : '')
+      + (sales ? '' : '<label class="field-group phone-field"><span class="field-label">Add a note</span><input class="form-control" name="note" maxlength="500" placeholder="Optional: what was discussed"></label>'));
+  }
+  if (kind === 'bill') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    return phoneSheetForm('bill', 'Vendor bill', 'Save bill', 'data-bookkeeping-form="bill"',
+      phoneField('Vendor', `<select class="form-control" name="vendorId" required><option value="">Choose vendor</option>${options(state.ledgerVendors)}</select>`)
+      + phoneAmountInput(`Bill amount (${escapeHtml(book.currency)})`)
+      + phoneField('Project', `<select class="form-control" name="projectId" required><option value="">Choose project</option>${options(state.projects)}</select>`)
+      + `<label class="field-group phone-field"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${today}" required></label>`,
+      `<label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
   if (kind === 'payment') {
     const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
     const accounts = book ? book.accounts.map((account) => [account.id, account.name]) : [];
@@ -7918,10 +7997,10 @@ function renderPhoneQuickMenu() {
     <div class="phone-menu-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>`;
 }
 
-function openPhoneSheet(kind) {
+function openPhoneSheet(kind, selectedId = '') {
   const sheet = document.getElementById('phoneSheet');
   if (!sheet) return;
-  const body = kind === 'menu' ? renderPhoneQuickMenu() : renderPhoneQuickForm(kind);
+  const body = kind === 'menu' ? renderPhoneQuickMenu() : renderPhoneQuickForm(kind, selectedId);
   if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
   sheet.innerHTML = `<button class="phone-sheet-backdrop" type="button" data-action="phone-sheet-close" aria-label="Close" tabindex="-1"></button>
     <div class="phone-sheet-panel ${kind === 'menu' ? 'is-menu' : 'is-form'}" role="dialog" aria-modal="true" aria-label="${kind === 'menu' ? 'Quick add' : 'Quick entry'}">${body}</div>`;
@@ -7980,14 +8059,55 @@ function saveQuickProjectProgress(form) {
   return true;
 }
 
+function saveQuickLeadUpdate(form) {
+  if (!hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return false;
+  const values = new FormData(form);
+  const lead = state.leads.find((entry) => entry.id === String(values.get('leadId') || ''));
+  if (!lead || lead.status === 'converted') return showToast('This lead cannot be changed.', true);
+  const sales = isSalesCapture();
+  if (!sales && editingLeadId === lead.id) return showToast('This lead is open for editing. Save it in Leads first.', true);
+  const status = String(values.get('status') || '');
+  if (!salesLeadStages().some(([id]) => id === status)) return showToast('Select a valid lead status.', true);
+  const followUpValue = values.get('followUpDate');
+  const followUpDate = followUpValue === null ? lead.followUpDate || '' : parseDisplayDate(followUpValue);
+  if (followUpDate === null) return showToast('Enter a valid follow-up date in DD/MM/YYYY format.', true);
+  const note = sales ? '' : String(values.get('note') || '').trim();
+  const notes = note ? [lead.notes, `${formatDate(localDateString())}: ${note}`].filter(Boolean).join('\n') : lead.notes;
+  if (notes && notes.length > 3000) return showToast('This lead’s notes are full. Shorten them in Leads first.', true);
+  if (status === lead.status && followUpDate === (lead.followUpDate || '') && !note) return showToast('Nothing changed for this lead.', true);
+  const previous = { status: lead.status, followUpDate: lead.followUpDate, notes: lead.notes, updatedAt: lead.updatedAt };
+  Object.assign(lead, { status, followUpDate, notes, updatedAt: new Date(Math.max(Date.now(), (Date.parse(lead.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(lead, previous);
+    return false;
+  }
+  closePhoneSheet();
+  showView(currentView, { syncDrive: false });
+  showToast(`${lead.name}’s lead was updated.`);
+  return true;
+}
+
+function updatePhoneLeadForm(form, select) {
+  const option = select.selectedOptions[0];
+  for (const input of form.querySelectorAll('[name="status"]')) input.checked = input.value === option?.dataset.status;
+  const followUp = form.querySelector('[name="followUpDate"]');
+  if (followUp) {
+    followUp.value = option?.dataset.followUp || '';
+    followUp.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
 async function submitPhoneQuickForm(form) {
   const kind = form.dataset.phoneQuick;
   let saved = false;
+  if (kind === 'lead') return saveQuickLeadUpdate(form);
   if (kind === 'payment') {
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
     if (editingInvoiceId) return showToast('Save or leave the invoice edit before recording a payment.', true);
     saved = addInvoicePayment(form, String(new FormData(form).get('invoiceId') || ''));
   } else if (kind === 'expense') saved = submitBookkeeping(form);
+  else if (kind === 'bill') saved = saveVendorBill(form);
   else if (kind === 'stock') saved = await saveInventoryForm(form);
   else if (kind === 'progress') return saveQuickProjectProgress(form);
   if (saved === true) {
@@ -14796,7 +14916,7 @@ function handleAction(button) {
   if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
   if (action === 'phone-sheet-close') return closePhoneSheet();
   if (action === 'phone-quick-menu') return openPhoneSheet('menu');
-  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick);
+  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick, button.dataset.leadId || '');
   if (button.closest?.('#phoneSheet')) closePhoneSheet();
 
   const requiredPermission = ACTION_PERMISSIONS[action];
@@ -15580,6 +15700,9 @@ document.addEventListener('change', (event) => {
   if (phoneProgress?.dataset?.phoneProgressForm !== undefined
     && (target.dataset?.phoneProgressProject !== undefined || target.name === 'progressMilestone')) {
     return updatePhoneProgressForm(phoneProgress, target);
+  }
+  if (target?.dataset?.phoneLeadSelect !== undefined && typeof target.closest === 'function') {
+    return updatePhoneLeadForm(target.closest('form'), target);
   }
   if (target instanceof HTMLSelectElement && ['mode', 'accountId'].includes(target.name)
     && target.closest('#invoicePaymentForm, [data-invoice-payment-edit], [data-payment-inbox-form]')) {

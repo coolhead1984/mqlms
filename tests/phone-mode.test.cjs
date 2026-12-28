@@ -49,10 +49,10 @@ test('phone quick actions follow the role and the phone Home lists due follow-up
     const offline = phoneQuickActions().length;
     return JSON.stringify({site, home, none, empty, offline});
   })()`, context));
-  assert.deepEqual(result.site, ['lead', 'progress', 'share']);
+  assert.deepEqual(result.site, ['lead', 'update', 'progress', 'share']);
   assert.match(result.home, /class="phone-home"/);
   assert.match(result.home, /data-action="phone-quick" data-quick="progress"/);
-  assert.match(result.home, /data-action="edit-lead" data-lead-id="[^"]+"[^]*Overdue Lead[^]*is-overdue/);
+  assert.match(result.home, /data-action="phone-quick" data-quick="lead" data-lead-id="[^"]+"[^]*Overdue Lead[^]*is-overdue/);
   assert.doesNotMatch(result.home, /data-quick="payment"|data-quick="expense"/);
   assert.equal(result.none, 0);
   assert.equal(result.empty, '');
@@ -144,4 +144,98 @@ test('quick expense saves a bookkeeping expense and remembers the paid-from acco
   assert.deepEqual([result.type, result.amount, result.account, result.ledger], ['expense', 1250, 'cash', true]);
   assert.equal(result.remembered, 'cash');
   assert.match(result.html, /data-bookkeeping-form="entry"[^]*name="entryKind" value="expense"[^]*More details/);
+});
+
+test('quick lead update changes status, follow-up and notes, opens from Today rows and keeps Sales to status and follow-up', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    const lead = state.leads.find((entry) => entry.status !== 'converted');
+    Object.assign(lead, {status:'new', followUpDate:'2000-01-01', notes:'First call', name:'Overdue Lead'});
+    const home = renderPhoneHome();
+    const html = renderPhoneQuickForm('lead', lead.id);
+    const form = new TestForm();
+    form.dataset = {phoneQuick:'lead'};
+    const stage = salesLeadStages().find(([id]) => id !== 'new' && id !== 'lost')[0];
+    values = {leadId: lead.id, status: stage, followUpDate: '15/08/2030', note: 'Sent revised quote'};
+    saveState = () => false;
+    const failed = saveQuickLeadUpdate(form);
+    const afterFailure = [lead.status, lead.followUpDate, lead.notes];
+    let saves = 0; saveState = () => { saves += 1; return true; };
+    const saved = saveQuickLeadUpdate(form);
+    const after = [lead.status, lead.followUpDate, lead.notes];
+    const adminSaves = saves;
+    values = {leadId: lead.id, status: 'converted', followUpDate: '', note: ''};
+    const converted = saveQuickLeadUpdate(form);
+    const convertedStatus = lead.status === stage;
+    window.quoteStudioWebEnabled = true; currentRole = () => 'sales';
+    const salesHtml = renderPhoneQuickForm('lead', lead.id);
+    values = {leadId: lead.id, status: 'lost', followUpDate: '15/08/2030', note: 'Ignored'};
+    const salesSaved = saveQuickLeadUpdate(form);
+    return JSON.stringify({home, html, failed, afterFailure, saved, saves: adminSaves, after, converted, convertedStatus, salesHtml, salesSaved, salesAfter: [lead.status, lead.notes]});
+  })()`, context));
+  assert.match(result.home, /data-action="phone-quick" data-quick="lead" data-lead-id="[^"]+"[^]*Overdue Lead/);
+  assert.match(result.html, /data-phone-lead-form[^]*name="leadId"[^]*selected[^]*name="status" value="new" checked[^]*name="followUpDate"[^]*value="01\/01\/2000"[^]*name="note"/);
+  assert.doesNotMatch(result.html, /value="converted"/);
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.afterFailure, ['new', '2000-01-01', 'First call']);
+  assert.equal(result.saved, true);
+  assert.equal(result.saves, 1);
+  assert.equal(result.after[1], '2030-08-15');
+  assert.match(result.after[2], /^First call\n\d{2}\/\d{2}\/\d{4}: Sent revised quote$/);
+  assert.notEqual(result.converted, true);
+  assert.equal(result.convertedStatus, true);
+  assert.doesNotMatch(result.salesHtml, /name="note"/);
+  assert.equal(result.salesSaved, true);
+  assert.equal(result.salesAfter[0], 'lost');
+  assert.doesNotMatch(result.salesAfter[1], /Ignored/);
+});
+
+test('quick vendor bill records a bill for the chosen vendor and project', async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    state.ledgerVendors = [{id:'vendor-a', name:'Vendor A'}];
+    state.bookkeeping = normalizeBookkeeping({version:1, openingDate:'2025-01-01', currency:state.settings.currency,
+      accounts:[{id:'bank1',name:'Bank 1',openingCents:0},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}], entries:[]});
+    saveState = () => true;
+    const project = state.projects[0];
+    const form = new TestForm();
+    form.dataset = {phoneQuick:'bill', bookkeepingForm:'bill'};
+    values = {vendorId:'vendor-a', projectId: project.id, amount:'2500', date: localDateString(), description:'Plywood'};
+    const html = renderPhoneQuickForm('bill');
+    const actions = phoneQuickActions().map((entry) => entry.id);
+    return submitPhoneQuickForm(form).then((saved) => {
+      const entry = state.bookkeeping.entries.at(-1);
+      return JSON.stringify({saved, actions, html, entry: [entry.type, entry.amountCents, entry.vendorId, entry.projectId === project.id, entry.party]});
+    });
+  })()`, context));
+  assert.equal(result.saved, true);
+  assert.ok(result.actions.includes('bill'));
+  assert.deepEqual(result.entry, ['bill', 250000, 'vendor-a', true, 'Vendor A']);
+  assert.match(result.html, /data-phone-quick="bill" data-bookkeeping-form="bill"[^]*name="vendorId"[^]*name="amount"[^]*name="projectId"[^]*data-old-dues-toggle/);
+});
+
+test('phone Home shows permission-gated money figures with Surplus or Deficit colouring', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    state.bookkeeping = normalizeBookkeeping({version:1, openingDate:'2025-01-01', currency:state.settings.currency,
+      accounts:[{id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:5000}], entries:[]});
+    const all = phoneFigures();
+    const home = renderPhoneHome();
+    hasPermission = (permission) => permission === 'view.inventory';
+    const stockOnly = phoneFigures().map((figure) => figure.label);
+    return JSON.stringify({labels: all.map((figure) => figure.label), tones: all.map((figure) => figure.tone || ''), home, stockOnly});
+  })()`, context));
+  assert.equal(result.labels[0], 'Bank & cash');
+  assert.ok(result.labels.includes('Receivables'));
+  const net = result.labels.findIndex((label) => label === 'Surplus' || label === 'Deficit');
+  assert.ok(net > 0);
+  assert.equal(result.tones[net], result.labels[net] === 'Surplus' ? 'is-positive' : 'is-negative');
+  assert.match(result.home, /<dl class="phone-figures">[^]*data-nav="bookkeeping"/);
+  assert.ok(result.stockOnly.every((label) => label === 'Stock value'));
 });
