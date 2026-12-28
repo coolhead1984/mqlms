@@ -3635,6 +3635,7 @@ function enhanceDateInputs(container = pageContent) {
       calendar = document.createElement('input');
       calendar.type = 'date';
       calendar.className = 'date-input-calendar';
+      calendar.setAttribute('data-date-calendar', '');
       const label = input.labels?.[0]?.querySelector('.field-label')?.textContent
         || input.getAttribute('aria-label') || input.name || 'date';
       if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', label.trim());
@@ -3663,6 +3664,87 @@ function enhanceDateInputs(container = pageContent) {
     calendar.min = input.min || '';
     calendar.max = input.max || '';
   }
+  if (typeof HTMLInputElement === 'undefined') return;
+  for (const input of container.querySelectorAll('input[type="date"]:not([data-date-calendar])')) {
+    if (input.type === 'date' && input.getAttribute('data-date-calendar') === null) enhanceNativeDateInput(input);
+  }
+}
+
+// Native date inputs keep their name and ISO value for existing form code; a DD/MM/YYYY text box is shown in front,
+// and the native input becomes the same calendar button used by the text date fields.
+function enhanceNativeDateInput(input) {
+  const property = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  let text = input.previousElementSibling;
+  if (input.dataset.nativeDate === undefined || !text?.matches('[data-date-display]')) {
+    const label = (input.labels?.[0]?.querySelector('.field-label')?.textContent
+      || input.getAttribute('aria-label') || input.name || 'date').trim();
+    const control = document.createElement('span');
+    control.className = 'date-input-control';
+    input.before(control);
+    text = document.createElement('input');
+    text.type = 'text';
+    text.className = input.className || 'form-control';
+    text.inputMode = 'numeric';
+    text.autocomplete = 'off';
+    text.placeholder = 'DD/MM/YYYY';
+    text.dataset.dateDisplay = '';
+    text.setAttribute('aria-label', `${label} (DD/MM/YYYY)`);
+    control.append(text, input);
+    input.className = 'date-input-calendar';
+    input.dataset.nativeDate = '';
+    input.setAttribute('aria-label', `Choose ${label} from calendar`);
+    let committed = property.get.call(input), typing = false;
+    const show = () => {
+      if (typing) return;
+      text.value = dateInputValue(property.get.call(input));
+      text.setCustomValidity('');
+    };
+    Object.defineProperty(input, 'value', { configurable: true,
+      get() { return property.get.call(input); },
+      set(value) { property.set.call(input, value); committed = property.get.call(input); show(); } });
+    const rangeMessage = (iso) => iso === null ? 'Enter a valid date in DD/MM/YYYY format.'
+      : iso && input.min && iso < input.min ? `Choose a date on or after ${formatDate(input.min)}.`
+        : iso && input.max && iso > input.max ? `Choose a date on or before ${formatDate(input.max)}.` : '';
+    // Typed changes are re-dispatched from the named input, so existing handlers see a single ISO value.
+    const typed = (event) => {
+      event.stopPropagation();
+      const iso = parseDisplayDate(text.value);
+      typing = true;
+      try {
+        if (property.get.call(input) !== (iso || '')) {
+          property.set.call(input, iso || '');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (event.type === 'change' && committed !== property.get.call(input)) {
+          committed = property.get.call(input);
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } finally { typing = false; }
+      if (text.isConnected) text.setCustomValidity(rangeMessage(iso));
+    };
+    text.addEventListener('input', typed);
+    text.addEventListener('change', typed);
+    input.addEventListener('input', show);
+    input.addEventListener('change', () => { committed = property.get.call(input); show(); });
+    input.addEventListener('click', () => {
+      if (input.disabled || input.readOnly || typeof input.showPicker !== 'function') return;
+      try { input.showPicker(); } catch { /* the browser opens its own picker */ }
+    });
+    input.form?.addEventListener('reset', () => setTimeout(() => { committed = property.get.call(input); show(); }));
+    show();
+  }
+  text.required = input.required;
+  text.disabled = input.disabled;
+  text.readOnly = input.readOnly;
+}
+
+if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => { pending = false; enhanceDateInputs(document.body); });
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 function formatActivityDate(dateString) {
