@@ -426,15 +426,15 @@ A project created from an invoice follows that invoice automatically: its total,
 
 ### Milestones and work progress
 
-An Admin configures the milestones under **Settings > Projects**. They are numbered P0, P1, P2 and so on in the order shown, and each has a name and a usual work %. Add, rename or remove milestones (2 to 12). The work % cannot go down from one milestone to the next, and a milestone that a project is currently at cannot be removed. The defaults are:
+An Admin configures the milestones under **Settings > Projects**. They are numbered P0, P1, P2 and so on in the order shown, and each has a name, a usual work completed % and a usual payment received % (the share of the project value normally collected by that milestone, often ahead of the work). Add, rename or remove milestones (2 to 12). Neither percentage can go down from one milestone to the next, and a milestone that a project is currently at cannot be removed. Milestones saved before the payment % existed use their work % as the payment % until edited. The defaults are:
 
-| Milestone | Usual work completed |
-| --- | --- |
-| P0 - Bidding | 0% |
-| P1 - 3D design | 10% |
-| P2 - Material procurement | 40% |
-| P3 - Final hardware installation | 80% |
-| P4 - Work completion | 100% |
+| Milestone | Usual work completed | Usual payment received |
+| --- | --- | --- |
+| P0 - Bidding | 0% | 0% |
+| P1 - 3D design | 10% | 10% |
+| P2 - Material procurement | 40% | 60% |
+| P3 - Final hardware installation | 80% | 90% |
+| P4 - Work completion | 100% | 100% |
 
 In **Edit project**, the project manager chooses the milestone reached and the work completed %, with a date and an optional note, then chooses **Record update**. Choosing a milestone fills in its usual work %, which can be changed. Every update is kept in the project's history. A changed milestone or work % that was not recorded with the button is recorded when the project is saved. An update cannot be dated in the future or before the latest update; remove a wrong update and record it again. A new project starts at the first milestone with 0% work. **Put project on hold** keeps the milestone and work %.
 
@@ -448,7 +448,7 @@ For invoice-linked projects the same work % drives customer advances and income 
 
 ### All projects at a glance
 
-**Project management** shows the number of projects, work in progress, average work done, overdue targets and projects on hold, with a milestone pipeline; select a milestone or search to filter the whole page. One table lists every project with its milestone, work done, payment received %, invoice value, money received, value of work done, advance held, payment pending and target date, with totals per currency. Payment received % is the amount received divided by the linked invoice total, or by the project value for an independent project. It is rounded to two decimal places, can exceed 100% for excess payments, and is unavailable when the value is zero. Projects whose linked invoice is unavailable, restricted or linked to more than one project show no money figures or payment percentage and are left out of the totals rather than shown as zero. Expand **Task-count graphs** for each project's saved tasks; removed tasks are not counted, and edits appear after saving the project.
+**Project management** shows the number of projects, work in progress, average work done, overdue targets and projects on hold, with a milestone pipeline; select a milestone or search to filter the whole page. One table lists every project with its milestone, work done, payment received %, invoice value, money received, value of work done, advance held, payment pending, due by milestone and target date, with totals per currency. **Due by milestone** is the project value × the current milestone's usual payment % less the money received (never below zero); the payment received % column also shows that usual payment %, and **Edit project** and the payment statement show the same amount. Payment received % is the amount received divided by the linked invoice total, or by the project value for an independent project. It is rounded to two decimal places, can exceed 100% for excess payments, and is unavailable when the value is zero. Projects whose linked invoice is unavailable, restricted or linked to more than one project show no money figures or payment percentage and are left out of the totals rather than shown as zero. Expand **Task-count graphs** for each project's saved tasks; removed tasks are not counted, and edits appear after saving the project.
 
 Choose **Payment PDF** to export the project statement: project value, total received, payment due, work completed, value of work done, advance held, every payment received to date and every milestone update. The exported invoice PDF and the printed invoice also list the payments received and the balance due as of that day; earlier invoice versions do not. The project statement is a tracking document, not a tax invoice. Previously saved project payment totals are retained as a legacy entry because their original dates and payment modes were not recorded.
 

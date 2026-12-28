@@ -1161,7 +1161,9 @@ test('project milestones accept 2 to 12 ordered milestones and reject invalid li
       two: attempt((list) => list.slice(0, 2)),
       errors: [attempt((list) => list.slice(0, 1)), attempt((list) => Array.from({ length: 13 }, (_, index) => ({ id: 'M' + index, name: 'Step', workPercent: index }))),
         attempt((list) => { list[2].workPercent = 5; }), attempt((list) => { list[1].id = 'P0'; }),
-        attempt((list) => { list[1].name = ' '; }), attempt((list) => { list[4].workPercent = 101; })],
+        attempt((list) => { list[1].name = ' '; }), attempt((list) => { list[4].workPercent = 101; }),
+        attempt((list) => { list[2].paymentPercent = 5; }), attempt((list) => { list[3].paymentPercent = -1; })],
+      legacy: normalizeProjectMilestones([{ id: 'a', name: 'Start', workPercent: 0 }, { id: 'b', name: 'End', workPercent: 100 }]).map((entry) => entry.paymentPercent),
       settings: renderSettings()
     });
   })()`, context));
@@ -1173,6 +1175,10 @@ test('project milestones accept 2 to 12 ordered milestones and reject invalid li
   assert.match(result.errors[3], /must be unique/);
   assert.match(result.errors[4], /needs a name/);
   assert.match(result.errors[5], /from 0 to 100/);
+  assert.match(result.errors[6], /usual payment percentage cannot be lower/);
+  assert.match(result.errors[7], /usual payment percentage from 0 to 100/);
+  assert.deepEqual(result.legacy, [0, 100]);
+  assert.match(result.settings, /name="paymentPercent"[^>]*value="60"/);
   assert.match(result.settings, /data-settings-page="project-milestones" aria-current="page">Projects</);
   assert.match(result.settings, /id="projectMilestoneSettingsForm"/);
   assert.equal((result.settings.match(/data-milestone-setting="/g) || []).length, 5);
@@ -1194,7 +1200,7 @@ test('saving project milestones adds and renames them, blocks removing one in us
       }))
     };
     rows[1].name = 'Design freeze';
-    rows.splice(4, 0, { id: '', name: 'Site handover', workPercent: 90 });
+    rows.splice(4, 0, { id: '', name: 'Site handover', workPercent: 90, paymentPercent: 95 });
     saveProjectMilestoneSettings(form);
     afterSave = state.settings;
     labels = projectMilestoneLabels().map((entry) => entry.label);
@@ -1205,6 +1211,7 @@ test('saving project milestones adds and renames them, blocks removing one in us
   assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(labels)', context)), ['P0 - Bidding', 'P1 - Design freeze',
     'P2 - Material procurement', 'P3 - Final hardware installation', 'P4 - Site handover', 'P5 - Work completion']);
   assert.equal(vm.runInContext("Boolean(state.settings.projectMilestones[4].id) && state.settings.projectMilestones[5].id === 'P4'", context), true);
+  assert.equal(vm.runInContext('afterSave.projectMilestones[4].paymentPercent', context), 95);
   assert.match(vm.runInContext('blocked', context), /Move projects off P2 - Material procurement before removing it/);
   assert.equal(vm.runInContext('state.settings === afterSave', context), true);
   vm.runInContext("rows = defaultProjectMilestones(); rows[0].name = 'Unsaved'; saveState = () => false; saveProjectMilestoneSettings(form)", context);
