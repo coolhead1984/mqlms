@@ -2968,6 +2968,28 @@ td > span.field-help,
   align-self: end;
 }
 
+.stock-item-row .catalog-row-actions,
+.stock-headings span:last-child {
+  flex: 0 0 128px;
+}
+
+.stock-item-row .catalog-row-actions {
+  justify-content: flex-end;
+}
+
+.stock-item-new {
+  background: #fdfbf6;
+}
+
+.stock-library-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 10px;
+  border-top: 2px solid #eee9e1;
+  font-weight: 700;
+}
+
 .package-setting-card {
   display: grid;
   grid-template-columns: minmax(100px, .7fr) minmax(120px, 1.3fr) 35px;

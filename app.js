@@ -456,6 +456,9 @@ const ACTION_PERMISSIONS = {
   'export-inventory-csv': 'view.inventory',
   'download-inventory-template': 'inventory.edit',
   'choose-inventory-csv': 'inventory.edit',
+  'add-stock-item': 'inventory.edit',
+  'edit-stock-item': 'inventory.edit',
+  'cancel-stock-item': 'view.inventory',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'use-lead-location': 'leads.edit',
@@ -2587,6 +2590,8 @@ let quoteSearch = '';
 let sidebarCollapsed = true;
 let utilityNavigationOpen = false;
 let editingCatalogItemId = '';
+let editingStockItemId = '';
+let addingStockItem = false;
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
 let storedQuoteEdits = {};
@@ -4307,45 +4312,16 @@ function renderInventory(page = 'register') {
     const item = itemById.get(entry.itemId);
     return `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(item.name)}</td><td class="record-money">${format(entry.amount)} / ${escapeHtml(item.unit)}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
   }).join('');
-  const library = page === 'library';
-  const stockTable = `<section class="section-card"><div class="section-card-heading"><div><h2>${library ? 'Materials' : 'Stock in store'}</h2>
-      <p>${library ? 'Every material with its current price, available quantity and stock value. Export it to a spreadsheet, or import new materials and price updates from CSV.'
-        : 'Available quantity and value of each material. Add materials and prices in the Stock item library.'}</p></div>
-      <div class="catalog-toolbar-actions">${library ? `<button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export CSV</button>
-      ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download template</button>
-        <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
-        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}`
-        : '<button class="button button-secondary button-small" type="button" data-nav="stock-library">Open Stock item library</button>'}</div></div>
+  const heading = (title, text) => `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>${title}</h1><p>${text}</p></div></div>`;
+  if (page === 'library') return renderStockLibrary({ stock, items, canEdit, today, format, priceRows });
+  const stockTable = `<section class="section-card"><div class="section-card-heading"><div><h2>Stock in store</h2>
+      <p>Available quantity and value of each material. Add materials and prices in the Stock item library.</p></div>
+      <div class="catalog-toolbar-actions"><button class="button button-secondary button-small" type="button" data-nav="stock-library">Open Stock item library</button></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Price / unit</th><th class="record-money">Available</th><th class="record-money">Stock value</th></tr></thead>
         <tbody>${stockRows || '<tr><td colspan="6">No materials added yet.</td></tr>'}</tbody>
         ${items.length ? `<tfoot><tr><th colspan="5">Total stock value in store</th><th class="record-money"><strong>${format(stock.total)}</strong></th></tr></tfoot>` : ''}</table></div>
-        ${stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : ''}</div></section>`;
-  const heading = (title, text) => `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>${title}</h1><p>${text}</p></div></div>`;
-  if (library) return `${heading('Stock item library', 'Materials kept in store with their unit and price per unit. Changes here are shared with the Stock Register.')}
-    ${stockTable}
-    ${canEdit ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add material</h2>
-      <p>Use a distinct name for each size, finish or hardware type. Names and units cannot be changed later. Enter existing stock as the opening balance.</p></div></div>
-      <div class="section-card-body"><form data-inventory-form="item"><div class="form-grid form-grid-three">
-        <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required></label>
-        <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets or pieces" required></label>
-        <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
-        <label class="field-group"><span class="field-label">Price per unit (optional)</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" placeholder="0.00"></label>
-        <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
-        <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
-      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add material</button></div></form></div></section>` : ''}
-    ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Update price</h2>
-      <p>Set a new price per unit. Earlier prices stay in the price history.</p></div></div>
-      <div class="section-card-body"><form data-inventory-form="price"><div class="form-grid form-grid-three">
-        <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" required></label>
-        <label class="field-group"><span class="field-label">Effective date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
-      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save price</button></div></form></div></section>` : ''}
-    ${priceRows ? `<section class="section-card"><div class="section-card-heading"><div><h2>Price history</h2><p>Latest 50 price updates.</p></div></div>
-      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
-        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
-        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
+        ${renderStockUnpricedNotice(stock)}</div></section>`;
   return `${heading('Stock Register', 'Track materials in store and the value of stock on hand. This register does not affect bookkeeping.')}
     ${stockTable}
     ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
@@ -4362,6 +4338,68 @@ function renderInventory(page = 'register') {
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
         <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
+}
+
+function renderStockUnpricedNotice(stock) {
+  return stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : '';
+}
+
+function renderStockLibrary({ stock, items, canEdit, today, format, priceRows }) {
+  const adding = canEdit && addingStockItem;
+  const sorted = [...stock.rows].sort((a, b) => a.item.name.localeCompare(b.item.name, undefined, { sensitivity: 'base', numeric: true }));
+  const readonlyField = (label, value) => `<label class="field-group"><span class="field-label" hidden>${label}</span><input class="form-control" value="${escapeHtml(value)}" aria-label="${label}" readonly tabindex="-1"></label>`;
+  const rows = sorted.map(({ item, quantity, price, value }) => {
+    const editing = canEdit && editingStockItemId === item.id;
+    return `<form class="catalog-item-row stock-item-row" data-inventory-form="price" data-stock-row="${escapeHtml(item.id)}">
+      ${readonlyField('Material', item.name)}${readonlyField('Category', item.category)}${readonlyField('Unit', item.unit)}
+      <label class="field-group"><span class="field-label" hidden>Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01"
+        value="${price === null ? '' : (price / 100).toFixed(2)}" placeholder="${editing ? '0.00' : '—'}" aria-label="${escapeHtml(item.name)} price per unit" inputmode="decimal" ${editing ? 'required autofocus' : 'readonly'}></label>
+      ${readonlyField('Available', `${formatInventoryQuantity(quantity)} ${item.unit}`)}${readonlyField('Stock value', price === null ? '—' : format(value))}
+      <input type="hidden" name="itemId" value="${escapeHtml(item.id)}"><input type="hidden" name="date" value="${today}">
+      <div class="catalog-row-actions">${!canEdit ? '' : editing
+        ? `<button class="button button-primary button-small" type="submit">Save</button><button class="button button-secondary button-small" type="button" data-action="cancel-stock-item">Cancel</button>`
+        : `<button class="button button-secondary button-small" type="button" data-action="edit-stock-item" data-stock-id="${escapeHtml(item.id)}">Edit</button>`}</div>
+    </form>`;
+  }).join('');
+  const addRow = adding ? `<form class="catalog-item-row stock-item-row stock-item-new" data-inventory-form="item">
+      <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required autofocus></label>
+      <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
+      <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets" required></label>
+      <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
+      <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" placeholder="0.00"></label>
+      <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
+      <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      <div class="catalog-row-actions"><button class="button button-primary button-small" type="submit">Save</button><button class="button button-secondary button-small" type="button" data-action="cancel-stock-item">Cancel</button></div>
+    </form>` : '';
+  return `<div class="page-heading">
+      <div><p class="eyebrow">Utilities</p><h1>Stock item library</h1><p>Materials kept in store with their unit and price per unit. Changes here are shared with the Stock Register.</p></div>
+      ${canEdit ? '<button class="button button-primary" type="button" data-action="add-stock-item">+ Add a material</button>' : ''}
+    </div>
+    <div class="toolbar">
+      <span class="field-help">${items.length} ${items.length === 1 ? 'material' : 'materials'} · total stock value <strong>${format(stock.total)}</strong></span>
+      <div class="catalog-toolbar-actions">
+        <button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export all CSV</button>
+        ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download sample CSV</button>
+        <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
+        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}
+      </div>
+    </div>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Your stock items</h2><div class="panel-subtitle">Price is per unit. Names and units cannot be changed after saving; a new price is kept in the price history.</div></div></div>
+      <div class="panel-body">
+        <p class="field-help">${canEdit ? 'Choose Edit to change the price of a material. Record stock in and out in the Stock Register.' : 'Ask an Admin or editor to add materials or change prices.'}</p>
+        <div class="catalog-fields">
+        <div class="catalog-headings stock-headings" aria-hidden="true"><span>Material</span><span>Category</span><span>Unit</span><span>Price / unit</span><span>Available</span><span>Stock value</span><span></span></div>
+        <div id="stockRows">${addRow}${rows || (adding ? '' : '<div class="search-empty">Your stock item library is empty. Add a material or import a CSV.</div>')}</div>
+        ${items.length ? `<div class="stock-library-total"><span>Total stock value in store</span><strong>${format(stock.total)}</strong></div>` : ''}
+        </div>
+        ${renderStockUnpricedNotice(stock)}
+      </div>
+    </section>
+    ${priceRows ? `<section class="panel"><div class="panel-heading"><div><h2>Price history</h2><div class="panel-subtitle">Latest 50 price updates.</div></div></div>
+      <div class="panel-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
+        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
 }
 
 async function saveInventoryForm(form) {
@@ -4387,6 +4425,10 @@ async function saveInventoryForm(form) {
     } else if (form.dataset.inventoryForm === 'price') {
       if (!inventory.items.some((item) => item.id === read('itemId'))) throw new Error('Choose a material.');
       const price = { id: makeId('stock-price'), itemId: read('itemId'), amount: bookkeepingAmount(read('price'), true), date, createdAt, actor };
+      if (inventoryPrices(inventory).get(price.itemId)?.amount === price.amount) {
+        editingStockItemId = '';
+        return showView(currentView, { syncDrive: false });
+      }
       next = normalizeInventory({ ...inventory, prices: [...inventory.prices, price] });
     } else if (form.dataset.inventoryForm === 'movement') {
       const type = read('type');
@@ -4400,8 +4442,13 @@ async function saveInventoryForm(form) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Inventory could not be validated.', true);
   }
-  return commitSharedChange((data) => { data.inventory = next; }, 'Stock register saved and verified.', 'inventory.edit',
+  const editing = [addingStockItem, editingStockItemId];
+  addingStockItem = false;
+  editingStockItemId = '';
+  const saved = await commitSharedChange((data) => { data.inventory = next; }, 'Stock register saved and verified.', 'inventory.edit',
     'the stock register', (data) => normalizeInventory(data.inventory));
+  if (!saved) [addingStockItem, editingStockItemId] = editing;
+  return saved;
 }
 
 const INVENTORY_CSV_HEADERS = ['name', 'category', 'unit', 'price', 'quantity'];
@@ -14537,6 +14584,11 @@ function handleAction(button) {
   if (action === 'export-inventory-csv') return downloadInventoryCsv();
   if (action === 'download-inventory-template') return downloadInventoryCsv(true);
   if (action === 'choose-inventory-csv') return document.getElementById('inventoryCsvInput')?.click();
+  if (action === 'add-stock-item' || action === 'edit-stock-item' || action === 'cancel-stock-item') {
+    addingStockItem = action === 'add-stock-item';
+    editingStockItemId = action === 'edit-stock-item' ? String(button.dataset.stockId || '') : '';
+    return showView('stock-library', { syncDrive: false });
+  }
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });
