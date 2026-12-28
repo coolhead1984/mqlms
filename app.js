@@ -7689,16 +7689,19 @@ function renderDashboardBalances() {
 }
 
 function renderDashboardOrderBook() {
-  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Order book</h2></div>${renderDashboardHelp('About the order book', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order balances.</p>' : ''}<p>Total order book is the contract value. Remaining work is the contract value less the value of work completed. Payment pending is each contract value less recorded payments, with overpayments not offsetting other orders. Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately.</p>`)}</div>`;
+  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><h2>Health of Company</h2></div>${renderDashboardHelp('About the health of company', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order balances.</p>' : ''}<p>Current Projects Order Book is the contract value. Amount Required To Complete Remaining Work is the contract value less the value of work completed. Current Project Payment Receivables is each contract value less recorded payments, with overpayments not offsetting other orders. Receivables Less Remaining Work is the receivables minus the amount required to complete remaining work: green when positive, red when zero or negative. Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately.</p>`)}</div>`;
   try {
     const labels = projectMilestoneLabels();
     const accepted = state.projects.filter((project) => projectProgressState(project, labels).index !== 0);
     const { groups, unavailable } = projectFinancialGroups(accepted);
-    return `<article class="dashboard-chart-card">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
+    const nets = [...groups.values()].map((group) => group.due - (group.budget - group.workValue));
+    const tone = nets.length && nets.every((net) => net > 0) ? ' company-health-positive' : nets.length ? ' company-health-negative' : '';
+    return `<article class="dashboard-chart-card${tone}">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
       const remainingWork = group.budget - group.workValue;
-      if (![group.budget, group.workValue, group.due, remainingWork].every(Number.isSafeInteger)) throw new Error('Order book amounts exceed supported precision.');
+      const net = group.due - remainingWork;
+      if (![group.budget, group.workValue, group.due, remainingWork, net].every(Number.isSafeInteger)) throw new Error('Order book amounts exceed supported precision.');
       return `<div><span class="field-help">${group.count} accepted order${group.count === 1 ? '' : 's'} / ${escapeHtml(currency)}</span>
-        <dl class="order-book-values"><div><dt>Total order book</dt><dd>${money(group.budget / 100, currency)}</dd></div><div><dt>Remaining work</dt><dd>${money(remainingWork / 100, currency)}</dd></div><div><dt>Payment pending</dt><dd>${money(group.due / 100, currency)}</dd></div></dl></div>`;
+        <dl class="order-book-values"><div><dt>Current Projects Order Book</dt><dd>${money(group.budget / 100, currency)}</dd></div><div><dt>Amount Required To Complete Remaining Work</dt><dd>${money(remainingWork / 100, currency)}</dd></div><div><dt>Current Project Payment Receivables</dt><dd>${money(group.due / 100, currency)}</dd></div><div class="order-book-net ${net > 0 ? 'is-positive' : 'is-negative'}"><dt>Receivables Less Remaining Work</dt><dd>${money(net / 100, currency)}</dd></div></dl></div>`;
     }).join('') || '<div class="financial-total" aria-label="No available accepted order balances">—</div>'}
       ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}</article>`;
   } catch (error) {

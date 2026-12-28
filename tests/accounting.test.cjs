@@ -2178,14 +2178,15 @@ test('dashboard reports total, remaining work and unpaid accepted orders without
     const settled=renderDashboardOrderBook();
     return JSON.stringify({visible,restricted,duplicated,settled,balances});
   })()`, context));
-  assert.match(result.visible, /3 accepted orders \/ INR[\s\S]*<dt>Total order book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>₹370\.00<\/dd>/);
-  assert.match(result.visible, /1 accepted order \/ USD[\s\S]*<dt>Total order book<\/dt><dd>\$50\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>\$30\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>\$30\.00<\/dd>/);
+  assert.match(result.visible, /3 accepted orders \/ INR[\s\S]*<dt>Current Projects Order Book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Amount Required To Complete Remaining Work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Current Project Payment Receivables<\/dt><dd>₹370\.00<\/dd>/);
+  assert.match(result.visible, /1 accepted order \/ USD[\s\S]*<dt>Current Projects Order Book<\/dt><dd>\$50\.00<\/dd>[\s\S]*<dt>Amount Required To Complete Remaining Work<\/dt><dd>\$30\.00<\/dd>[\s\S]*<dt>Current Project Payment Receivables<\/dt><dd>\$30\.00<\/dd>/);
+  assert.match(result.visible, /company-health-negative[\s\S]*order-book-net is-positive"><dt>Receivables Less Remaining Work<\/dt><dd>₹130\.00<\/dd>[\s\S]*order-book-net is-negative"><dt>Receivables Less Remaining Work<\/dt><dd>\$0\.00<\/dd>/);
   assert.doesNotMatch(result.visible, /999\.00/);
   assert.match(result.restricted, /1 projects excluded/);
   assert.doesNotMatch(result.restricted, /\$30\.00|\$50\.00/);
   assert.match(result.duplicated, /2 projects excluded/);
   assert.doesNotMatch(result.duplicated, /\$30\.00|\$50\.00/);
-  assert.match(result.settled, /<dt>Total order book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Remaining work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Payment pending<\/dt><dd>₹0\.00<\/dd>/);
+  assert.match(result.settled, /<dt>Current Projects Order Book<\/dt><dd>₹600\.00<\/dd>[\s\S]*<dt>Amount Required To Complete Remaining Work<\/dt><dd>₹240\.00<\/dd>[\s\S]*<dt>Current Project Payment Receivables<\/dt><dd>₹0\.00<\/dd>/);
   assert.match(result.balances, /Bank 1/);
   assert.match(result.balances, /Cash/);
   assert.match(result.balances, /unallocated invoice payments/);
@@ -2201,8 +2202,9 @@ test('dashboard remaining work rounds completed project work to currency precisi
     ]}}];
     return renderDashboardOrderBook();
   })()`, context);
-  assert.match(html, /<dt>Remaining work<\/dt><dd>₹66\.68<\/dd>/);
-  assert.match(html, /<dt>Payment pending<\/dt><dd>₹100\.01<\/dd>/);
+  assert.match(html, /<dt>Amount Required To Complete Remaining Work<\/dt><dd>₹66\.68<\/dd>/);
+  assert.match(html, /<dt>Current Project Payment Receivables<\/dt><dd>₹100\.01<\/dd>/);
+  assert.match(html, /company-health-positive[\s\S]*<dt>Receivables Less Remaining Work<\/dt><dd>₹33\.33<\/dd>/);
 });
 
 test('dashboard financial explanations are in closed help disclosures while exclusions remain visible', () => {
@@ -2213,7 +2215,7 @@ test('dashboard financial explanations are in closed help disclosures while excl
     state.projects=[];
     return JSON.stringify({orders:renderDashboardOrderBook(),balances:renderDashboardBalances()});
   })()`, context));
-  assert.match(result.orders, /<details class="dashboard-help" data-dashboard-help><summary aria-label="About the order book">/);
+  assert.match(result.orders, /<details class="dashboard-help" data-dashboard-help><summary aria-label="About the health of company">/);
   assert.match(result.orders, /<div class="dashboard-help-content">[\s\S]*No available accepted order balances\.[\s\S]*Invoice-linked contracts are counted once[\s\S]*<\/details>/);
   assert.match(result.orders, /aria-label="No available accepted order balances">—/);
   assert.match(result.balances, /<div class="dashboard-help-content">[\s\S]*Recorded balances, not live bank balances/);
