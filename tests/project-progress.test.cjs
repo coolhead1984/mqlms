@@ -110,30 +110,25 @@ test('an advance is a liability until work is recorded, and every project is tot
   const result = JSON.parse(vm.runInContext(`(() => {
     state = makeDefaultState();
     hasPermission = () => true;
-    const project = (id, percent, milestone = 'P1') => ({ id, name: 'Project ' + id, clientName: 'Client', phone: '1234567890', status: 'active',
+    const project = (id, percent) => ({ id, name: 'Project ' + id, clientName: 'Client', phone: '1234567890', status: 'active',
       targetDate: '2020-01-01', tasks: [], budget: 100000, payments: [{ amount: 20000 }], updatedAt: '2026-01-01',
       progress: { deletedIds: [], history: percent === null ? [] : [{ id: 'update-' + id, date: '2026-01-05', at: '',
-        milestoneId: milestone, milestoneLabel: milestone, workPercent: percent, note: '' }] } });
+        milestoneId: 'P1', milestoneLabel: 'P1 - 3D design', workPercent: percent, note: '' }] } });
     state.projects = [project('advance', null), project('tenth', 10), project('half', 50)];
     const snapshot = JSON.stringify(state);
     const html = renderProjectOverview(state.projects) + renderProjectList(state.projects);
     if (snapshot !== JSON.stringify(state)) throw new Error('Rendering changed project data');
     const positions = state.projects.map((entry) => projectPosition(entry, projectFinancials(entry)));
-    const due = project('due', 40, 'P2');
-    positions.push(projectPosition(due, projectFinancials(due)));
     state.projects[1].sourceInvoiceId = 'usd-invoice';
     state.invoices = [{ id: 'usd-invoice', number: 'INV-USD', snapshot: { items: [], presentationPackageId: 'silver', companyDetails: { currency: 'USD' } }, payments: [] }];
     return JSON.stringify({ html, positions, totals: [300000, 60000, 60000, 30000, 240000].map((value) => money(value)),
       currencies: renderProjectList(state.projects) });
   })()`, context));
   assert.deepEqual(result.positions, [
-    { workPercent: 0, workValue: 0, advance: 20000, pending: 80000, paymentPercent: 0, expectedPayment: 0, dueNow: 0 },
-    { workPercent: 10, workValue: 10000, advance: 10000, pending: 80000, paymentPercent: 10, expectedPayment: 10000, dueNow: 0 },
-    { workPercent: 50, workValue: 50000, advance: 0, pending: 80000, paymentPercent: 10, expectedPayment: 10000, dueNow: 0 },
-    { workPercent: 40, workValue: 40000, advance: 0, pending: 80000, paymentPercent: 60, expectedPayment: 60000, dueNow: 40000 }
+    { workPercent: 0, workValue: 0, advance: 20000, pending: 80000 },
+    { workPercent: 10, workValue: 10000, advance: 10000, pending: 80000 },
+    { workPercent: 50, workValue: 50000, advance: 0, pending: 80000 }
   ]);
-  assert.match(result.html, /<th>Payment pending<\/th><th>Due by milestone<\/th>/);
-  assert.match(result.html, /Usual 10% by this milestone/);
   const totals = result.html.match(/<tfoot>[\s\S]*<\/tfoot>/)[0];
   assert.match(totals, /Total INR \/ 3 projects/);
   for (const amount of result.totals) assert.ok(totals.includes(`>${amount}<`), `${amount} is missing from the totals row`);
@@ -291,10 +286,9 @@ test('earlier weighted milestone records become one carried-over progress update
     });
   })()`, context));
   assert.deepEqual(result.milestones, [
-    { id: 'P0', name: 'Bidding', workPercent: 0, paymentPercent: 0 }, { id: 'P1', name: '3D design', workPercent: 10, paymentPercent: 25 },
-    { id: 'P2', name: 'Material procurement', workPercent: 30, paymentPercent: 50 },
-    { id: 'P3', name: 'Final hardware installation', workPercent: 60, paymentPercent: 75 },
-    { id: 'P4', name: 'Work completion', workPercent: 100, paymentPercent: 100 }
+    { id: 'P0', name: 'Bidding', workPercent: 0 }, { id: 'P1', name: '3D design', workPercent: 10 },
+    { id: 'P2', name: 'Material procurement', workPercent: 30 }, { id: 'P3', name: 'Final hardware installation', workPercent: 60 },
+    { id: 'P4', name: 'Work completion', workPercent: 100 }
   ]);
   assert.deepEqual(result.summary, [
     ['weighted', 'active', [['P2', 20]]], ['finished', 'completed', [['P4', 100]]], ['old-finished', 'completed', [['P4', 100]]],

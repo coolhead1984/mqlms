@@ -663,8 +663,8 @@ function invoicePaymentTotals(invoice) {
 }
 
 function defaultProjectMilestones() {
-  return [['Bidding', 0, 0], ['3D design', 10, 10], ['Material procurement', 40, 60], ['Final hardware installation', 80, 90], ['Work completion', 100, 100]]
-    .map(([name, workPercent, paymentPercent], index) => ({ id: `P${index}`, name, workPercent, paymentPercent }));
+  return [['Bidding', 0], ['3D design', 10], ['Material procurement', 40], ['Final hardware installation', 80], ['Work completion', 100]]
+    .map(([name, workPercent], index) => ({ id: `P${index}`, name, workPercent }));
 }
 
 function projectPercent(value) {
@@ -677,31 +677,22 @@ function normalizeProjectMilestones(value = defaultProjectMilestones()) {
   // Earlier versions stored exactly four milestones (P1-P4) with payment targets and work weights.
   if (value.length === 4 && value.every((entry) => entry && Number.isFinite(entry.workWeight))) {
     let reached = 0;
-    let collected = 0;
-    const payments = value.every((entry) => Number.isFinite(entry.paymentPercent));
-    entries = [{ id: 'P0', name: 'Bidding', workPercent: 0, paymentPercent: 0 }, ...value.map((entry) => {
+    entries = [{ id: 'P0', name: 'Bidding', workPercent: 0 }, ...value.map((entry) => {
       reached = Math.min(100, Math.round((reached + Math.max(0, entry.workWeight)) * 100) / 100);
-      collected = payments ? Math.min(100, Math.round((collected + Math.max(0, entry.paymentPercent)) * 100) / 100) : reached;
-      return { id: entry.id, name: entry.name, workPercent: reached, paymentPercent: collected };
+      return { id: entry.id, name: entry.name, workPercent: reached };
     })];
   }
   if (entries.length < 2 || entries.length > 12) throw new Error('Define between 2 and 12 project milestones.');
   let previous = 0;
-  let previousPayment = 0;
   const milestones = entries.map((entry) => {
     const workPercent = entry ? projectPercent(entry.workPercent) : null;
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200 || typeof entry.name !== 'string'
       || !entry.name.trim() || entry.name.length > 160 || workPercent === null) {
       throw new Error('Each milestone needs a name and a usual work percentage from 0 to 100.');
     }
-    // Milestones saved before payment % existed collect payment in step with the work.
-    const paymentPercent = entry.paymentPercent == null ? workPercent : projectPercent(entry.paymentPercent);
-    if (paymentPercent === null) throw new Error('Each milestone needs a usual payment percentage from 0 to 100.');
     if (workPercent < previous) throw new Error('The usual work percentage cannot be lower than the previous milestone.');
-    if (paymentPercent < previousPayment) throw new Error('The usual payment percentage cannot be lower than the previous milestone.');
     previous = workPercent;
-    previousPayment = paymentPercent;
-    return { id: entry.id, name: entry.name.trim(), workPercent, paymentPercent };
+    return { id: entry.id, name: entry.name.trim(), workPercent };
   });
   if (new Set(milestones.map((entry) => entry.id)).size !== milestones.length) throw new Error('Project milestone IDs must be unique.');
   return milestones;
@@ -773,8 +764,6 @@ function projectProgressState(project, labels = projectMilestoneLabels()) {
     index,
     label: index >= 0 ? labels[index].label : latest.milestoneLabel || 'Removed milestone',
     workPercent: latest ? latest.workPercent : 0,
-    // The payment usually collected by this milestone; a removed milestone falls back to the recorded work %.
-    paymentPercent: index >= 0 ? labels[index].paymentPercent ?? labels[index].workPercent : latest.workPercent,
     date: latest ? latest.date : ''
   };
 }
@@ -791,18 +780,15 @@ function projectStatusFor(project, labels = projectMilestoneLabels()) {
 }
 
 // Work value = contract x work %. Money received above that is a customer advance (a liability until the work is done).
-// Expected payment = contract x the milestone's usual payment %; anything not yet received is due now.
 function projectPosition(project, finance) {
   if (!finance) return null;
-  const { workPercent, paymentPercent } = projectProgressState(project);
+  const { workPercent } = projectProgressState(project);
   const contract = Math.round(finance.budget * 100);
   const received = Math.round(finance.received * 100);
   const workValue = Math.round(contract * workPercent / 100);
-  const expected = Math.round(contract * paymentPercent / 100);
-  if (![contract, received, workValue, expected].every(Number.isSafeInteger)) throw new Error('Project totals exceed supported precision.');
+  if (![contract, received, workValue].every(Number.isSafeInteger)) throw new Error('Project totals exceed supported precision.');
   return { workPercent, workValue: workValue / 100, advance: Math.max(0, received - workValue) / 100,
-    pending: Math.max(0, contract - received) / 100, paymentPercent, expectedPayment: expected / 100,
-    dueNow: Math.max(0, expected - received) / 100 };
+    pending: Math.max(0, contract - received) / 100 };
 }
 
 function projectStageGroups(projects) {
@@ -9847,7 +9833,6 @@ function renderProjectInvoice(project) {
       <div><span>Work completed</span><strong>${position.workPercent}%</strong></div>
       <div><span>Value of work done</span><strong>${format(position.workValue)}</strong></div>
       <div><span>Advance held for remaining work</span><strong>${format(position.advance)}</strong></div>
-      <div><span>Due by this milestone (${position.paymentPercent}%)</span><strong>${format(position.dueNow)}</strong></div>
       ${finance.credit ? `<div><span>Credit / excess received</span><strong>${format(finance.credit)}</strong></div>` : ''}
     </section>
     <h2>Payments received to date</h2>
@@ -9868,16 +9853,15 @@ function renderProjectMilestoneRow(entry = {}) {
   return `<div class="project-milestone-setting" data-milestone-setting="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Milestone name</span><input class="form-control" name="name" maxlength="160" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Usual work completed (%)</span><input class="form-control" name="workPercent" type="number" min="0" max="100" step="0.01" required value="${escapeHtml(entry.workPercent ?? '')}"></label>
-    <label class="field-group"><span class="field-label">Usual payment received (%)</span><input class="form-control" name="paymentPercent" type="number" min="0" max="100" step="0.01" required value="${escapeHtml(entry.paymentPercent ?? '')}"></label>
     <button class="button button-secondary" type="button" data-action="remove-project-milestone">Remove</button>
   </div>`;
 }
 
 function renderProjectMilestoneSettings() {
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Project milestones</h2><p>Milestones are numbered P0, P1, P2 and so on in the order shown. The usual work % is filled in when a project moves to that milestone; the project manager can change it for each project. The usual payment % is the share of the project value normally collected by that milestone (often ahead of the work); Projects shows the amount still due against it.</p></div></div>
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Project milestones</h2><p>Milestones are numbered P0, P1, P2 and so on in the order shown. The usual work % is filled in when a project moves to that milestone; the project manager can change it for each project.</p></div></div>
     <form id="projectMilestoneSettingsForm" class="section-card-body">
       <div id="projectMilestoneList" class="project-milestone-list">${normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => renderProjectMilestoneRow(entry)).join('')}</div>
-      <p class="field-help">Keep between 2 and 12 milestones. The work % and payment % cannot go down from one milestone to the next. A milestone that a project is currently at cannot be removed.</p>
+      <p class="field-help">Keep between 2 and 12 milestones. The work % cannot go down from one milestone to the next. A milestone that a project is currently at cannot be removed.</p>
       <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="add-project-milestone">+ Add milestone</button>
         <button class="button button-primary" type="submit">Save project milestones</button></div>
     </form></section>`;
@@ -10093,8 +10077,7 @@ function saveProjectMilestoneSettings(form) {
     milestones = normalizeProjectMilestones(Array.from(form.querySelectorAll('[data-milestone-setting]')).map((row) => ({
       id: row.dataset.milestoneSetting || makeId('milestone'),
       name: row.querySelector('[name="name"]').value,
-      workPercent: Number(row.querySelector('[name="workPercent"]').value),
-      paymentPercent: Number(row.querySelector('[name="paymentPercent"]').value)
+      workPercent: Number(row.querySelector('[name="workPercent"]').value)
     })));
     const current = projectMilestoneLabels();
     const inUse = current.filter((entry) => !milestones.some((item) => item.id === entry.id)
@@ -10135,10 +10118,8 @@ function renderProjectProgressSummary(project, finance) {
   return `<div><span>Current milestone</span><strong>${escapeHtml(current.label)}</strong></div>
     <div><span>Work completed</span><strong>${current.workPercent}%</strong></div>
     <div><span>Payment received</span><strong>${receivedPercent === null ? '—' : `${receivedPercent}%`}</strong></div>
-    <div><span>Usual payment by this milestone</span><strong>${current.paymentPercent}%</strong></div>
     ${position ? `<div><span>Value of work done</span><strong>${format(position.workValue)}</strong></div>
     <div><span>Advance held (liability)</span><strong>${format(position.advance)}</strong></div>
-    <div><span>Due by this milestone</span><strong>${format(position.dueNow)}</strong></div>
     <div><span>Payment pending</span><strong>${format(position.pending)}</strong></div>` : ''}`;
 }
 
@@ -10273,14 +10254,14 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
   const mapUrl = googleMapsUrl(project.googleLocation);
   const receivedPercent = projectReceivedPercent(finance);
   const amounts = finance
-    ? [finance.budget, finance.received, position.workValue, position.advance, position.pending, position.dueNow]
+    ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
       .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
-    : `<td colspan="6">${escapeHtml(projectFinancialIssue(project))}</td>`;
+    : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
   return `<tr data-phone-tel="${escapeHtml(project.phone || '')}">
     <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
-    <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div><div class="field-help">Usual ${progress.paymentPercent}% by this milestone</div>`}</td>
+    <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div>`}</td>
     ${amounts}
     <td>${project.targetDate ? formatDate(project.targetDate) : 'Not set'}${overdue ? ' <span class="project-risk-badge">Overdue</span>' : ''}</td>
     <td><div class="table-actions">
@@ -10459,27 +10440,26 @@ function renderProjectList(matches = filterProjects()) {
   const totals = new Map();
   for (const { finance, position } of entries) {
     if (!finance) continue;
-    const group = totals.get(finance.currency) || { count: 0, contract: 0, received: 0, workValue: 0, advance: 0, pending: 0, dueNow: 0 };
+    const group = totals.get(finance.currency) || { count: 0, contract: 0, received: 0, workValue: 0, advance: 0, pending: 0 };
     group.count += 1;
     group.contract += Math.round(finance.budget * 100);
     group.received += Math.round(finance.received * 100);
     group.workValue += Math.round(position.workValue * 100);
     group.advance += Math.round(position.advance * 100);
     group.pending += Math.round(position.pending * 100);
-    group.dueNow += Math.round(position.dueNow * 100);
     if (Object.values(group).some((value) => !Number.isSafeInteger(value))) throw new Error('Project totals exceed supported precision.');
     totals.set(finance.currency, group);
   }
   const unavailable = entries.filter((entry) => !entry.finance).length;
   return `<div class="project-portfolio" id="projectListTable">
     <div class="report-table-wrap"><table class="project-invoice-table project-portfolio-table">
-      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Due by milestone</th><th>Target</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target</th><th>Actions</th></tr></thead>
       <tbody>${entries.map(renderProjectRow).join('')}</tbody>
       <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="4">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
-        [group.contract, group.received, group.workValue, group.advance, group.pending, group.dueNow].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
+        [group.contract, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
     </table></div>
     ${unavailable ? `<p class="report-notice">${unavailable} ${unavailable === 1 ? 'project has' : 'projects have'} no money figures because the linked invoice is unavailable, restricted or linked to more than one project.</p>` : ''}
-    <p class="field-help">Payment received % = money received ÷ invoice value (or project value when no invoice is linked). It can exceed 100% and is unavailable when the value is zero or financial details are unavailable. Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received. Due by milestone = invoice value × the usual payment % of the current milestone (Settings &gt; Projects), less money received.</p>
+    <p class="field-help">Payment received % = money received ÷ invoice value (or project value when no invoice is linked). It can exceed 100% and is unavailable when the value is zero or financial details are unavailable. Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received.</p>
   </div>`;
 }
 
