@@ -6735,7 +6735,9 @@ td > span.field-help,
 .order-book-values > .order-book-net.is-positive { color: var(--green); }
 .order-book-values > .order-book-net.is-negative { color: var(--red); }
 .order-book-values > .order-book-net dt { color: inherit; font-weight: 700; }
-.order-book-values > .order-book-net dd { font-size: 1.15em; }
+.order-book-values > .order-book-net dt .order-book-surplus { color: var(--green); font-weight: 800; }
+.order-book-values > .order-book-net dt .order-book-deficit { color: var(--red); font-weight: 800; }
+.order-book-values > .order-book-net dd { font-size: 1.15em; font-weight: 800; }
 .application .dashboard-chart-card.company-health-positive { border-color: var(--green); background: color-mix(in srgb, var(--green) 10%, var(--paper)); }
 .application .dashboard-chart-card.company-health-negative { border-color: var(--red); background: color-mix(in srgb, var(--red) 10%, var(--paper)); }
 @media (min-width: 900px) {
