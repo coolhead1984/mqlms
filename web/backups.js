@@ -188,10 +188,10 @@ window.installQuoteStudioBackups = ({client,userId,workspace,sessionVersion,isAd
       ...[['customers','customers'],['quotes','quotations'],['invoices','invoices'],['leads','leads'],
         ['projects','projects'],['ledgerVendors','vendors']].map(([key,label]) => `${pending.data[key].length} ${label}`),
       `${pending.data.bookkeeping?.entries.length || 0} bookkeeping entries`,
-      `${pending.data.inventory.items.length} inventory items`
+      `${pending.data.inventory.items.length} stock items`
     ].join(' · ') : '';
     return base + `<section class="section-card"><div class="section-card-heading"><div><h2>Business backup &amp; restore</h2><p>Admin only · dated business-data snapshots</p></div></div>
-      <div class="section-card-body settings-stack"><p>Includes settings, library, customers, quotations and approvals, invoices and payments, projects, vendors, bookkeeping, inventory and legacy business history. Does not include login accounts/passwords, cloud roles, WhatsApp history, portal records, uploaded files or service credentials.</p>
+      <div class="section-card-body settings-stack"><p>Includes settings, library, customers, quotations and approvals, invoices and payments, projects, vendors, bookkeeping, stock register and legacy business history. Does not include login accounts/passwords, cloud roles, WhatsApp history, portal records, uploaded files or service credentials.</p>
       <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-business-backup ${disabled}>Backup now</button>
       <label class="field-group"><span class="field-label">Restore backup (JSON)</span><input class="form-control" type="file" accept=".json,application/json" data-business-backup-file ${disabled}></label></div>
       <p>Keep dated files on another protected device or storage account. Checksums detect damaged files; backups are not encrypted. Backups belong to this Supabase project and real/demo workspace.</p>

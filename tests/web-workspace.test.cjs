@@ -911,7 +911,7 @@ test('only Admin can delete unlinked approved quotations and cannot forge deleti
   assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.approvedQuoteDeletions,approvedQuoteDeletions);
 });
 
-test('factory inventory access is scoped and stock history survives old clients and rejects rewrites', async (t) => {
+test('stock register access is scoped and stock history survives old clients and rejects rewrites', async (t) => {
   const db = await database();
   t.after(() => db.close());
   const editor = '99999999-9999-4999-8999-999999999999';
@@ -939,8 +939,13 @@ test('factory inventory access is scoped and stock history survives old clients 
     [JSON.stringify({inventory:{...inventory,movements:[]}})]), /history cannot be removed/);
   await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',
     [JSON.stringify({inventory:{...inventory,items:[{...inventory.items[0],name:'Changed'}]}})]), /history cannot be removed/);
-  const next = {...inventory,movements:[...inventory.movements,{...inventory.movements[0],id:'return',type:'return'}]};
+  const next = {...inventory,movements:[...inventory.movements,{...inventory.movements[0],id:'return',type:'return'}],
+    prices:[{id:'price',itemId:'p',amount:245000,date:'2026-01-01',createdAt:'2026-01-01T10:00:00Z',actor:'User'}]};
   await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({inventory:next})]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',
+    [JSON.stringify({inventory:{...next,prices:[]}})]), /history cannot be removed/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',
+    [JSON.stringify({inventory:{...next,prices:{}}})]), /data is invalid/);
   await asUser(db, admin);
   await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({workspaceResetId:'',quotes:[]})]);
   data = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;

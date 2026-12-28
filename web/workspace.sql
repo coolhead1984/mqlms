@@ -786,16 +786,19 @@ begin
   if workspace_data ? 'inventory' then
     if jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
       or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
-      or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array' then
-      raise exception 'Factory inventory data is invalid' using errcode='22023';
+      or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
+      or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array' then
+      raise exception 'Stock register data is invalid' using errcode='22023';
     end if;
     if old_data ? 'inventory' and old_data->'inventory' is distinct from workspace_data->'inventory'
       and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
       and (exists(select 1 from jsonb_array_elements(old_data->'inventory'->'items') old
           where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'items') item where item=old))
         or exists(select 1 from jsonb_array_elements(old_data->'inventory'->'movements') old
-          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))) then
-      raise exception 'Factory inventory history cannot be removed or changed; record a correction instead' using errcode='42501';
+          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))
+        or exists(select 1 from jsonb_array_elements(coalesce(old_data->'inventory'->'prices', '[]'::jsonb)) old
+          where not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) price where price=old))) then
+      raise exception 'Stock register history cannot be removed or changed; record a correction instead' using errcode='42501';
     end if;
   end if;
   if ctx = 'real' then
@@ -886,6 +889,7 @@ begin
     or jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
     or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
     or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
+    or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array'
     or jsonb_typeof(workspace_data->'bookkeeping') not in ('object','null')
     or not workspace_data ? 'bookkeeping'
     or jsonb_typeof(workspace_data->'nextSequence') is distinct from 'number'

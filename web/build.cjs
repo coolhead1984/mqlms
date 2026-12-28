@@ -64,14 +64,7 @@ const html = original
   .replace('GOOGLE DRIVE HISTORY', 'CLOUD WORKSPACE')
   .replace('Your business history, including accounting entries, is stored in your Google Drive account.', 'Sign in to access your cloud workspace.')
   .replace('Google Drive required', 'Sign in required')
-  .replace('        <button class="nav-link" type="button" data-nav="settings"', `        <div class="nav-group" id="utilityNavigation" hidden>
-          <button class="nav-link nav-group-toggle" id="utilityNavToggle" type="button" data-action="toggle-utility-nav" aria-expanded="false" aria-controls="utilityNavItems" title="Utility tools">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6a5 5 0 0 0-7 6L3 16l5 5 4-4a5 5 0 0 0 6-7l-3 3-3-3z"/></svg>
-            <span>Utility tools</span>
-            <svg class="nav-group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-          </button>
-          <div class="nav-group-items" id="utilityNavItems" hidden>
-            <button class="nav-link" type="button" data-nav="whatsapp" title="WhatsApp" hidden>
+  .replace(/(data-nav="catalog"[\s\S]*?<\/button>)(\r?\n)/, `$1$2            <button class="nav-link" type="button" data-nav="whatsapp" title="WhatsApp" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.3-3.9A8 8 0 1 1 8 18.8z"/></svg>
               <span>WhatsApp</span>
             </button>
@@ -86,10 +79,7 @@ const html = original
             <button class="nav-link" type="button" data-nav="utility-tools" title="WhatsApp groups" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1zM16 5.5a3 3 0 0 1 0 5.8M17 14a4.5 4.5 0 0 1 3.5 4.4v.6h-3"/></svg>
               <span>WhatsApp groups</span>
-            </button>
-          </div>
-        </div>
-        <button class="nav-link" type="button" data-nav="settings"`)
+            </button>$2`)
   .replace(topbarEnd, '          <button class="button button-secondary button-small" id="webSignOutAction" type="button" data-web-sign-out hidden>Sign out</button>\n        </div>\n      </header>')
   .replace(appScript, [
     '  <script src="web/config.js"></script>',

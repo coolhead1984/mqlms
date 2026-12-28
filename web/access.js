@@ -8,7 +8,7 @@ const QuoteStudioAccess = (() => {
     ['customers', 'Customers', ['view.customers'], ['customers.edit']],
     ['leads', 'Lead management', ['view.leads'], ['leads.edit', 'leads.export']],
     ['projects', 'Projects', ['view.projects'], ['projects.edit']],
-    ['inventory', 'Factory inventory', ['view.inventory'], ['inventory.edit']],
+    ['inventory', 'Stock Register', ['view.inventory'], ['inventory.edit']],
     ['bookkeeping', 'Bookkeeping', ['view.accounting'], ['accounting.edit']],
     ['reports', 'Reports', ['view.reports'], []],
     ['catalog', 'Line item library', ['view.catalog'], ['catalog.edit']],

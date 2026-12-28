@@ -318,7 +318,7 @@ test('both sample generators include dated adjustment income and expense with ba
   }
 });
 
-test('factory inventory keeps precise stock balances and rejects conflicting or negative history', () => {
+test('stock register keeps precise stock balances and rejects conflicting or negative history', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     const sample = makeSampleHistory(makeDefaultState());
@@ -345,6 +345,47 @@ test('factory inventory keeps precise stock balances and rejects conflicting or 
   assert.match(result.conflict, /conflicting history/);
   assert.match(result.negative, /cannot become negative/);
   assert.match(result.invalid, /3 decimal places/);
+});
+
+test('stock register values stock at the latest price and imports new materials and price updates from CSV', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const sample = makeSampleHistory(makeDefaultState());
+    const value = inventoryStockValue(sample.inventory);
+    const csv = 'name,category,unit,price,quantity\\r\\nSample cabinet hinges,Hardware,pieces,95.00,\\r\\n'
+      + 'Sample oak laminate,Laminate,sheets,1200,\\r\\n"New edge band, 2 mm",other,metres,"1,250.50",10.5\\r\\n';
+    const imported = inventoryFromCsv(csv, sample.inventory, localDateString(), 'User');
+    const after = inventoryStockValue(imported.inventory);
+    const band = after.rows.find((row) => row.item.name === 'New edge band, 2 mm');
+    const errors = [];
+    for (const text of ['name,unit\\r\\nA,pieces', 'name,category,unit\\r\\nA,Tools,pieces',
+      'name,category,unit,price\\r\\nSample oak laminate,Laminate,sheets,1200', 'name,category,unit,price\\r\\nA,Other,pieces,1.234']) {
+      try { inventoryFromCsv(text, sample.inventory, '2026-02-01', 'User'); } catch (e) { errors.push(e.message); }
+    }
+    let conflict = '';
+    const priced = {...sample.inventory, prices:[...sample.inventory.prices, {...sample.inventory.prices[0], id:'p2'}]};
+    try { mergeInventory(priced, {...sample.inventory, prices:[...sample.inventory.prices, {...sample.inventory.prices[0], id:'p2', amount:1}]}); }
+    catch (e) { conflict = e.message; }
+    return JSON.stringify({rows:value.rows.map((row) => [row.item.id,row.price,row.value]),total:value.total,
+      added:imported.added,updated:imported.updated,band:[band.item.category,band.price,band.quantity,band.value],
+      total2:after.total,legacy:normalizeInventory({items:[],movements:[]}).prices,errors,conflict,
+      dashboard:(state = sample, renderDashboardStock())});
+  })()`, context));
+  assert.deepEqual(result.rows.sort(), [['sample-stock-hinges',9200,82800],['sample-stock-laminate',120000,480000],['sample-stock-plywood',245000,612500]]);
+  assert.equal(result.total, 1175300);
+  assert.equal(result.added, 1);
+  assert.equal(result.updated, 1);
+  assert.deepEqual(result.band, ['Other', 125050, 10500, 1313025]);
+  assert.equal(result.total2, 9500 * 9 + 480000 + 612500 + 1313025);
+  assert.deepEqual(result.legacy, []);
+  assert.equal(result.errors.length, 4);
+  assert.match(result.errors[0], /name, category and unit/);
+  assert.match(result.errors[1], /needs a category/);
+  assert.match(result.errors[2], /no new materials or price changes/);
+  assert.match(result.errors[3], /two decimal places/);
+  assert.match(result.conflict, /conflicting history/);
+  assert.match(result.dashboard, /Stock in store/);
+  assert.match(result.dashboard, /Total stock net worth/);
 });
 
 test('isolated demo contains linked examples and a coherent bookkeeping example', () => {

@@ -452,6 +452,9 @@ const ACTION_PERMISSIONS = {
   'export-vendors-csv': 'view.settings',
   'download-vendors-template': 'settings.edit',
   'choose-vendors-csv': 'settings.edit',
+  'export-inventory-csv': 'view.inventory',
+  'download-inventory-template': 'inventory.edit',
+  'choose-inventory-csv': 'inventory.edit',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'use-lead-location': 'leads.edit',
@@ -532,6 +535,7 @@ const ACTION_PERMISSIONS = {
 
 function permissionForInput(target) {
   if (target.dataset.vendorImport !== undefined) return 'settings.edit';
+  if (target.dataset.inventoryImport !== undefined) return 'inventory.edit';
   if (target.dataset.bulkSelect !== undefined || target.dataset.bulkSelectAll !== undefined) {
     return currentView === 'invoices' ? 'invoices.edit' : 'quotes.edit';
   }
@@ -1179,18 +1183,19 @@ function inventoryQuantity(value, allowZero = false) {
 }
 
 function normalizeInventory(value) {
-  if (value === undefined) return { items: [], movements: [] };
-  if (!value || !Array.isArray(value.items) || !Array.isArray(value.movements)) throw new Error('Factory inventory data is invalid.');
+  if (value === undefined) return { items: [], movements: [], prices: [] };
+  if (!value || !Array.isArray(value.items) || !Array.isArray(value.movements)
+    || (value.prices !== undefined && !Array.isArray(value.prices))) throw new Error('Stock register data is invalid.');
   const ids = new Set(), names = new Set();
   const items = value.items.map((item) => {
     if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 260
       || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120
       || !INVENTORY_CATEGORIES.includes(item.category)
       || typeof item.unit !== 'string' || !item.unit.trim() || item.unit.length > 30) {
-      throw new Error('Factory inventory contains an invalid item.');
+      throw new Error('Stock register contains an invalid item.');
     }
     const key = `${item.name.trim().toLocaleLowerCase()}\u0000${item.unit.trim().toLocaleLowerCase()}`;
-    if (ids.has(item.id) || names.has(key)) throw new Error('Factory inventory contains duplicate items.');
+    if (ids.has(item.id) || names.has(key)) throw new Error('Stock register contains duplicate items.');
     ids.add(item.id);
     names.add(key);
     return { id: item.id, name: item.name.trim(), category: item.category, unit: item.unit.trim() };
@@ -1204,7 +1209,7 @@ function normalizeInventory(value) {
       || typeof entry.project !== 'string' || entry.project.length > 120
       || typeof entry.notes !== 'string' || entry.notes.length > 300
       || typeof entry.actor !== 'string' || entry.actor.length > 200) {
-      throw new Error('Factory inventory contains an invalid stock movement.');
+      throw new Error('Stock register contains an invalid stock movement.');
     }
     movementIds.add(entry.id);
     return { id: entry.id, itemId: entry.itemId, type: entry.type, quantity: entry.quantity,
@@ -1221,7 +1226,18 @@ function normalizeInventory(value) {
     if (!Number.isSafeInteger(balance) || balance < 0) throw new Error('Stock cannot become negative. Review the movement dates and quantities.');
     balances.set(entry.itemId, balance);
   }
-  return { items, movements };
+  const priceIds = new Set();
+  const prices = (value.prices || []).map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 260 || priceIds.has(entry.id)
+      || !ids.has(entry.itemId) || !Number.isSafeInteger(entry.amount) || entry.amount < 0 || entry.amount > ACCOUNTING_MAX_CENTS
+      || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt))
+      || typeof entry.actor !== 'string' || entry.actor.length > 200) {
+      throw new Error('Stock register contains an invalid price.');
+    }
+    priceIds.add(entry.id);
+    return { id: entry.id, itemId: entry.itemId, amount: entry.amount, date: entry.date, createdAt: entry.createdAt, actor: entry.actor };
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return { items, movements, prices };
 }
 
 function mergeInventory(local, remote) {
@@ -1230,12 +1246,36 @@ function mergeInventory(local, remote) {
     const records = new Map();
     for (const record of [...a, ...b]) {
       const previous = records.get(record.id);
-      if (previous && !sameJsonData(previous, record)) throw new Error('Factory inventory contains conflicting history. Reconnect and review it.');
+      if (previous && !sameJsonData(previous, record)) throw new Error('Stock register contains conflicting history. Reconnect and review it.');
       records.set(record.id, record);
     }
     return [...records.values()];
   };
-  return normalizeInventory({ items: merge(first.items, second.items), movements: merge(first.movements, second.movements) });
+  return normalizeInventory({ items: merge(first.items, second.items), movements: merge(first.movements, second.movements),
+    prices: merge(first.prices, second.prices) });
+}
+
+// Latest price per item in paise per unit; prices are append-only, so the newest record wins.
+function inventoryPrices(inventory) {
+  const prices = new Map();
+  for (const entry of inventory.prices || []) prices.set(entry.itemId, entry);
+  return prices;
+}
+
+function inventoryStockValue(inventory) {
+  const balances = inventoryBalances(inventory);
+  const prices = inventoryPrices(inventory);
+  let total = 0, unpriced = 0;
+  const rows = inventory.items.map((item) => {
+    const quantity = balances.get(item.id);
+    const price = prices.get(item.id);
+    if (!price && quantity > 0) unpriced += 1;
+    const value = price ? Math.round(quantity * price.amount / 1000) : 0;
+    total += value;
+    return { item, quantity, price: price ? price.amount : null, value };
+  });
+  if (!Number.isSafeInteger(total)) throw new Error('Stock value exceeds supported precision.');
+  return { rows, total, unpriced };
 }
 
 function inventoryBalances(inventory) {
@@ -3819,7 +3859,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     customers: 'Customers',
     leads: 'Lead management',
     projects: 'Project management',
-    inventory: 'Factory inventory',
+    inventory: 'Stock Register',
     'project-files': 'Project Files',
     'site-work': 'Site work',
     'utility-tools': 'WhatsApp groups',
@@ -4239,13 +4279,21 @@ function deleteAccountingEntry(entryId) {
 
 function renderInventory() {
   const inventory = normalizeInventory(state.inventory);
-  const balances = inventoryBalances(inventory);
   const canEdit = hasPermission('inventory.edit');
   const today = localDateString();
+  const currency = state.settings.currency;
   const items = [...inventory.items].sort((a, b) => a.name.localeCompare(b.name));
   const itemById = new Map(items.map((item) => [item.id, item]));
-  const stockRows = items.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.category)}</td>
-    <td>${escapeHtml(item.unit)}</td><td class="record-money">${formatInventoryQuantity(balances.get(item.id))}</td></tr>`).join('');
+  let stock;
+  try {
+    stock = inventoryStockValue(inventory);
+  } catch (error) {
+    return `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>Stock Register</h1></div></div><p class="report-notice" role="alert">${escapeHtml(error.message)}</p>`;
+  }
+  const format = (cents) => money(cents / 100, currency);
+  const stockRows = [...stock.rows].sort((a, b) => a.item.name.localeCompare(b.item.name)).map(({ item, quantity, price, value }) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.category)}</td>
+    <td>${escapeHtml(item.unit)}</td><td class="record-money">${price === null ? '—' : format(price)}</td>
+    <td class="record-money">${formatInventoryQuantity(quantity)}</td><td class="record-money">${price === null ? '—' : format(value)}</td></tr>`).join('');
   const movementRows = [...inventory.movements].reverse().map((entry) => {
     const item = itemById.get(entry.itemId);
     const label = { opening: 'Opening', return: 'Stock in / return', issue: 'Stock out / issue' }[entry.type];
@@ -4253,8 +4301,23 @@ function renderInventory() {
       <td class="record-money">${entry.type === 'issue' ? '−' : '+'}${formatInventoryQuantity(entry.quantity)} ${escapeHtml(item.unit)}</td>
       <td>${escapeHtml(entry.project || '—')}</td><td>${escapeHtml(entry.notes || '—')}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
   }).join('');
-  return `<div class="page-heading"><div><p class="eyebrow">Factory stock</p><h1>Factory inventory</h1>
-    <p>Track quantities returned from sites and issued from the factory. This register does not affect bookkeeping.</p></div></div>
+  const priceRows = [...inventory.prices].reverse().slice(0, 50).map((entry) => {
+    const item = itemById.get(entry.itemId);
+    return `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(item.name)}</td><td class="record-money">${format(entry.amount)} / ${escapeHtml(item.unit)}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
+  }).join('');
+  return `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>Stock Register</h1>
+    <p>Track materials in store, their price per unit and the value of stock on hand. This register does not affect bookkeeping.</p></div></div>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Stock item library</h2>
+      <p>Every material with its current price, available quantity and stock value. Export it to a spreadsheet, or import new materials and price updates from CSV.</p></div>
+      <div class="catalog-toolbar-actions"><button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export CSV</button>
+      ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download template</button>
+        <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
+        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}</div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Price / unit</th><th class="record-money">Available</th><th class="record-money">Stock value</th></tr></thead>
+        <tbody>${stockRows || '<tr><td colspan="6">No materials added yet.</td></tr>'}</tbody>
+        ${items.length ? `<tfoot><tr><th colspan="5">Total stock value in store</th><th class="record-money"><strong>${format(stock.total)}</strong></th></tr></tfoot>` : ''}</table></div>
+        ${stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : ''}</div></section>
     ${canEdit ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add material</h2>
       <p>Use a distinct name for each size, finish or hardware type. Names and units cannot be changed later. Enter existing stock as the opening balance.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="item"><div class="form-grid form-grid-three">
@@ -4262,15 +4325,19 @@ function renderInventory() {
         <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets or pieces" required></label>
         <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
+        <label class="field-group"><span class="field-label">Price per unit (optional)</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" placeholder="0.00"></label>
         <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
         <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
       </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add material</button></div></form></div></section>` : ''}
-    <section class="section-card"><div class="section-card-heading"><div><h2>Stock on hand</h2></div></div>
-      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
-        <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Available</th></tr></thead>
-        <tbody>${stockRows || '<tr><td colspan="4">No materials added yet.</td></tr>'}</tbody></table></div></div></section>
+    ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Update price</h2>
+      <p>Set a new price per unit. Earlier prices stay in the price history.</p></div></div>
+      <div class="section-card-body"><form data-inventory-form="price"><div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" required></label>
+        <label class="field-group"><span class="field-label">Effective date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save price</button></div></form></div></section>` : ''}
     ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
-      <p>Use stock in for site returns, and stock out when materials leave the factory. Record a reverse movement to correct a mistake.</p></div></div>
+      <p>Use stock in for site returns, and stock out when materials leave the store. Record a reverse movement to correct a mistake.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Movement</span><select class="form-control" name="type"><option value="return">Stock in / return</option><option value="issue">Stock out / issue</option></select></label>
@@ -4282,11 +4349,15 @@ function renderInventory() {
     <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
-        <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
+        <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>
+    ${priceRows ? `<section class="section-card"><div class="section-card-heading"><div><h2>Price history</h2><p>Latest 50 price updates.</p></div></div>
+      <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
+        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
 }
 
 async function saveInventoryForm(form) {
-  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot edit factory inventory.', true);
+  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot edit the stock register.', true);
   if (!form.reportValidity()) return;
   const values = new FormData(form);
   const read = (key) => String(values.get(key) || '').trim();
@@ -4302,7 +4373,13 @@ async function saveInventoryForm(form) {
       const quantity = inventoryQuantity(read('quantity'), true);
       const movements = quantity ? [...inventory.movements, { id: makeId('stock-movement'), itemId: item.id, type: 'opening',
         quantity, date, createdAt, project: '', notes: '', actor }] : inventory.movements;
-      next = normalizeInventory({ items: [...inventory.items, item], movements });
+      const prices = read('price') ? [...inventory.prices, { id: makeId('stock-price'), itemId: item.id,
+        amount: bookkeepingAmount(read('price'), true), date, createdAt, actor }] : inventory.prices;
+      next = normalizeInventory({ items: [...inventory.items, item], movements, prices });
+    } else if (form.dataset.inventoryForm === 'price') {
+      if (!inventory.items.some((item) => item.id === read('itemId'))) throw new Error('Choose a material.');
+      const price = { id: makeId('stock-price'), itemId: read('itemId'), amount: bookkeepingAmount(read('price'), true), date, createdAt, actor };
+      next = normalizeInventory({ ...inventory, prices: [...inventory.prices, price] });
     } else if (form.dataset.inventoryForm === 'movement') {
       const type = read('type');
       if (!['return', 'issue'].includes(type)) throw new Error('Choose a stock movement.');
@@ -4315,8 +4392,109 @@ async function saveInventoryForm(form) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Inventory could not be validated.', true);
   }
-  return commitSharedChange((data) => { data.inventory = next; }, 'Factory inventory saved and verified.', 'inventory.edit',
-    'factory inventory', (data) => normalizeInventory(data.inventory));
+  return commitSharedChange((data) => { data.inventory = next; }, 'Stock register saved and verified.', 'inventory.edit',
+    'the stock register', (data) => normalizeInventory(data.inventory));
+}
+
+const INVENTORY_CSV_HEADERS = ['name', 'category', 'unit', 'price', 'quantity'];
+
+function inventoryFromCsv(text, current, date, actor) {
+  const inventory = normalizeInventory(current);
+  const rows = catalogCsvRows(text);
+  const headers = rows[0].map((header) => header.trim().toLocaleLowerCase().replace(/[_\s]+/g, ' '));
+  const column = (...names) => headers.findIndex((header) => names.includes(header));
+  const columns = { name: column('name', 'material', 'material name'), category: column('category'), unit: column('unit'),
+    price: column('price', 'price per unit', 'rate'), quantity: column('quantity', 'opening quantity', 'available') };
+  if (columns.name < 0 || columns.category < 0 || columns.unit < 0) {
+    throw new Error('Stock CSV needs name, category and unit columns. Download the template.');
+  }
+  if (rows.length < 2) throw new Error('Stock CSV has a header but no materials.');
+  if (rows.length > 2001) throw new Error('Import no more than 2,000 materials at a time.');
+  const key = (name, unit) => `${name.trim().toLocaleLowerCase()}\u0000${unit.trim().toLocaleLowerCase()}`;
+  const existing = new Map(inventory.items.map((item) => [key(item.name, item.unit), item]));
+  const latest = inventoryPrices(inventory);
+  const seen = new Set();
+  const items = [], movements = [], prices = [];
+  let updated = 0;
+  const createdAt = new Date().toISOString();
+  for (const [index, row] of rows.slice(1).entries()) {
+    const rowNumber = index + 2;
+    if (row.length < headers.length) throw new Error(`Stock CSV row ${rowNumber} is missing one or more columns.`);
+    const cell = (name) => (columns[name] < 0 ? '' : String(row[columns[name]] || '').trim());
+    const name = cell('name'), unit = cell('unit');
+    const category = INVENTORY_CATEGORIES.find((entry) => entry.toLocaleLowerCase() === cell('category').toLocaleLowerCase());
+    if (!name || name.length > 120 || !unit || unit.length > 30) {
+      throw new Error(`Stock CSV row ${rowNumber} needs a name of 1-120 characters and a unit of 1-30 characters.`);
+    }
+    const rowKey = key(name, unit);
+    if (seen.has(rowKey)) throw new Error(`Stock CSV row ${rowNumber} repeats ${name} (${unit}).`);
+    seen.add(rowKey);
+    let amount = null;
+    try {
+      if (cell('price').replace(/,/g, '')) amount = bookkeepingAmount(cell('price').replace(/,/g, ''), true);
+    } catch (error) {
+      throw new Error(`Stock CSV row ${rowNumber}: ${error.message}`);
+    }
+    const match = existing.get(rowKey);
+    if (match) {
+      if (amount !== null && latest.get(match.id)?.amount !== amount) {
+        prices.push({ id: makeId('stock-price'), itemId: match.id, amount, date, createdAt, actor });
+        updated += 1;
+      }
+      continue;
+    }
+    if (!category) throw new Error(`Stock CSV row ${rowNumber} needs a category: ${INVENTORY_CATEGORIES.join(', ')}.`);
+    let quantity = 0;
+    try {
+      if (cell('quantity').replace(/,/g, '')) quantity = inventoryQuantity(cell('quantity').replace(/,/g, ''), true);
+    } catch (error) {
+      throw new Error(`Stock CSV row ${rowNumber}: ${error.message}`);
+    }
+    const item = { id: makeId('stock-item'), name, category, unit };
+    items.push(item);
+    if (quantity) movements.push({ id: makeId('stock-movement'), itemId: item.id, type: 'opening', quantity, date, createdAt, project: '', notes: 'Imported from CSV', actor });
+    if (amount !== null) prices.push({ id: makeId('stock-price'), itemId: item.id, amount, date, createdAt, actor });
+  }
+  if (!items.length && !prices.length) throw new Error('The CSV has no new materials or price changes.');
+  return { inventory: normalizeInventory({ items: [...inventory.items, ...items], movements: [...inventory.movements, ...movements],
+    prices: [...inventory.prices, ...prices] }), added: items.length, updated };
+}
+
+function downloadInventoryCsv(template = false) {
+  if (!hasPermission(template ? 'inventory.edit' : 'view.inventory')) return showToast('Your assigned role cannot download this stock CSV.', true);
+  if (template) {
+    return downloadCsv(INVENTORY_CSV_HEADERS, [['Sample 18 mm plywood', 'Plywood', 'sheets', '2450.00', '10'],
+      ['Sample soft-close hinge', 'Hardware', 'pieces', '85.50', '0']], 'stock-import-template.csv');
+  }
+  const { rows } = inventoryStockValue(normalizeInventory(state.inventory));
+  downloadCsv([...INVENTORY_CSV_HEADERS, 'stock value'], [...rows].sort((a, b) => a.item.name.localeCompare(b.item.name))
+    .map(({ item, quantity, price, value }) => [item.name, item.category, item.unit, price === null ? '' : (price / 100).toFixed(2),
+      String(quantity / 1000), price === null ? '' : (value / 100).toFixed(2)]), 'stock-register.csv');
+}
+
+async function importInventoryCsv(file) {
+  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot import stock items.', true);
+  if (!file) return;
+  if (!/\.csv$/i.test(file.name)) return showToast('Choose a .csv file to import.', true);
+  if (file.size > 2 * 1024 * 1024) return showToast('CSV files must be smaller than 2 MB.', true);
+  const workspace = state;
+  const account = driveAccountEmail;
+  const before = JSON.parse(JSON.stringify(normalizeInventory(state.inventory)));
+  let result;
+  try {
+    const text = await file.text();
+    if (state !== workspace || account !== driveAccountEmail || !hasPermission('inventory.edit')
+      || !sameJsonData(before, normalizeInventory(state.inventory))) {
+      throw new Error('The workspace or stock register changed while the CSV was loading. Review it and try again.');
+    }
+    result = inventoryFromCsv(text, state.inventory, localDateString(), currentActor().actor.slice(0, 200));
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The stock CSV could not be imported.', true);
+  }
+  const next = result.inventory;
+  return commitSharedChange((data) => { data.inventory = next; },
+    `${result.added} material${result.added === 1 ? '' : 's'} added and ${result.updated} price${result.updated === 1 ? '' : 's'} updated.`,
+    'inventory.edit', 'the stock register', (data) => normalizeInventory(data.inventory));
 }
 
 async function commitSharedChange(applyChange, successMessage, permission, label, selectRecords) {
@@ -7400,13 +7578,18 @@ function makeSampleHistory(base) {
   ];
   data.inventory = normalizeInventory({ items: sampleItems, movements: [
     { id: 'sample-stock-opening', itemId: sampleItems[0].id, type: 'opening', quantity: 12000,
-      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: 'Existing factory stock', actor: 'Sample user' },
+      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: 'Existing store stock', actor: 'Sample user' },
     { id: 'sample-stock-return', itemId: sampleItems[1].id, type: 'return', quantity: 2500,
       date: dateDaysAgo(3), createdAt: `${dateDaysAgo(3)}T12:00:00.000Z`, project: data.projects[0].name, notes: 'Returned from site', actor: 'Sample user' },
     { id: 'sample-stock-issue', itemId: sampleItems[0].id, type: 'issue', quantity: 3000,
       date: dateDaysAgo(1), createdAt: `${dateDaysAgo(1)}T12:00:00.000Z`, project: data.projects[1].name, notes: 'Issued to site', actor: 'Sample user' },
     { id: 'sample-stock-laminate-opening', itemId: sampleItems[2].id, type: 'opening', quantity: 4000,
       date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: '', actor: 'Sample user' }
+  ], prices: [
+    { id: 'sample-stock-price-hinges', itemId: sampleItems[0].id, amount: 8500, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-plywood', itemId: sampleItems[1].id, amount: 245000, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-laminate', itemId: sampleItems[2].id, amount: 120000, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-hinges-new', itemId: sampleItems[0].id, amount: 9200, date: dateDaysAgo(2), createdAt: `${dateDaysAgo(2)}T12:00:00.000Z`, actor: 'Sample user' }
   ] });
   addSampleBookkeeping(data);
   return hydrateState(data);
@@ -7501,6 +7684,7 @@ function renderDashboard() {
     <section class="dashboard-financial-grid" aria-label="Financial overview">
       ${hasPermission('view.accounting') ? renderDashboardBalances() : ''}
       ${canProjects ? renderDashboardOrderBook() : ''}
+      ${hasPermission('view.inventory') ? renderDashboardStock() : ''}
     </section>
 
     <section class="dashboard-chart-grid" aria-label="Module charts">
@@ -7706,6 +7890,24 @@ function renderDashboardOrderBook() {
       ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
+  }
+}
+
+function renderDashboardStock() {
+  const heading = (total = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">STOCK REGISTER</span><h2>Stock in store</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total stock net worth</span></div>` : ''}${renderDashboardHelp('About stock in store', '<p>Available quantity of each material multiplied by its latest price per unit in the Stock Register. Materials without a price are not counted.</p>')}</div>`;
+  try {
+    const { rows, total, unpriced } = inventoryStockValue(normalizeInventory(state.inventory));
+    const currency = state.settings.currency;
+    const format = (cents) => money(cents / 100, currency);
+    if (!rows.length) return `<article class="dashboard-chart-card dashboard-stock-card">${heading()}<p>Add materials in the Stock Register to see the stock value.</p><button class="button button-secondary" type="button" data-nav="inventory">Open Stock Register</button></article>`;
+    const top = rows.filter((row) => row.value > 0).sort((a, b) => b.value - a.value);
+    return `<article class="dashboard-chart-card dashboard-stock-card">${heading(format(total))}
+      <dl class="financial-account-list">${top.slice(0, 5).map(({ item, quantity, value }) => `<div><dt>${escapeHtml(item.name)} <span class="field-help">${formatInventoryQuantity(quantity)} ${escapeHtml(item.unit)}</span></dt><dd>${format(value)}</dd></div>`).join('')}
+      ${top.length > 5 ? `<div><dt>${top.length - 5} other material${top.length - 5 === 1 ? '' : 's'}</dt><dd>${format(top.slice(5).reduce((sum, row) => sum + row.value, 0))}</dd></div>` : ''}</dl>
+      <p class="field-help">${rows.length} material${rows.length === 1 ? '' : 's'} in the register</p>
+      ${unpriced ? `<p class="report-notice" role="status">${unpriced} material${unpriced === 1 ? ' has' : 's have'} stock but no price.</p>` : ''}</article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Stock value could not be calculated.')}</p></article>`;
   }
 }
 
@@ -10833,7 +11035,7 @@ function renderSettings() {
         <section class="section-card" data-settings-panel ${settingsPage === 'sample' && !window.quoteStudioDemoEnabled ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Start with empty business history</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
           <div class="section-card-body">
-            <p>Remove all customers, quotations, invoices and payments, leads, projects, factory inventory, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
+            <p>Remove all customers, quotations, invoices and payments, leads, projects, stock register, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
             <p>${storageCopy('Back up your workspace first. Close all other installations and update them before reconnecting. Older versions can restore deleted history; Drive writes are not transactional. Existing exported files and old Drive file versions are not deleted.', 'Back up your workspace first. Close other sessions before continuing. Existing exported files are not deleted.', '')}</p>
             ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="clear-workspace-history">Clear business history</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to clear history.', 'Connect as an Admin to clear history.', '')}</p>`}
           </div>
@@ -13345,7 +13547,7 @@ async function replaceWithSampleData() {
   }
   if (!window.confirm(window.quoteStudioCloudDemo
     ? 'Replace the entire demo workspace, including its settings and library, with fictional samples? The real workspace is not affected. Close other demo sessions first.'
-    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects, factory inventory and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
+    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects, stock register and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
   if (!window.confirm('Final confirmation: replace the shared business history now? This removes the current records from the active workspace.')) return;
 
   replacingHistory = true;
@@ -13415,7 +13617,7 @@ async function clearWorkspaceHistory() {
     showToast(storageCopy('Connect to Drive as an Admin and wait for sync before clearing history.', 'Sign in as an Admin and wait for saving before clearing history.', 'Wait for demo storage to be available before clearing history.'), true);
     return;
   }
-  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, factory inventory, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
+  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, stock register, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
   if (!window.confirm('Final confirmation: permanently clear the active workspace history? This cannot be undone in the app.')) return;
 
   replacingHistory = true;
@@ -14324,6 +14526,9 @@ function handleAction(button) {
   if (action === 'export-vendors-csv') return downloadVendorsCsv();
   if (action === 'download-vendors-template') return downloadVendorsCsv(true);
   if (action === 'choose-vendors-csv') return document.getElementById('vendorsCsvInput')?.click();
+  if (action === 'export-inventory-csv') return downloadInventoryCsv();
+  if (action === 'download-inventory-template') return downloadInventoryCsv(true);
+  if (action === 'choose-inventory-csv') return document.getElementById('inventoryCsvInput')?.click();
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });
@@ -15553,6 +15758,12 @@ document.addEventListener('change', (event) => {
     const file = target.files?.[0];
     target.value = '';
     if (file) void importVendorsCsv(file);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.inventoryImport !== undefined) {
+    const file = target.files?.[0];
+    target.value = '';
+    if (file) void importInventoryCsv(file);
     return;
   }
 

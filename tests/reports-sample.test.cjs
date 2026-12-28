@@ -1557,7 +1557,7 @@ test('empty workspace reset verifies Drive and preserves configuration and libra
     'ledgerAccounts','ledgerJournals','ledgerVendors','hrEvents','activityLog']) {
     assert.deepEqual(result.state[key], [], key);
   }
-  assert.deepEqual(result.state.inventory, {items:[],movements:[]});
+  assert.deepEqual(result.state.inventory, {items:[],movements:[],prices:[]});
   assert.equal(result.state.ledgerEnabled, false);
   assert.equal(result.state.sampleData, false);
   assert.match(result.state.workspaceResetId, /^reset-/);
