@@ -2604,6 +2604,7 @@ let leadDateFrom = '';
 let leadDateTo = '';
 let editingLeadId = '';
 let salesLeadPage = -1;
+let salesLeadOpenId = '';
 let projectSearch = '';
 let projectStatusFilter = '';
 let editingProjectId = '';
@@ -8917,19 +8918,28 @@ function renderSalesLeads() {
   const followUpAvailable = salesFollowUpAvailable();
   const history = salesLeadPage >= 0 || !canEdit;
   const leads = history ? [...state.leads].sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt))) : [];
-  const index = Math.min(Math.max(0, salesLeadPage), Math.max(0, leads.length - 1));
-  const lead = leads[index];
+  const lead = leads.find((entry) => entry.id === salesLeadOpenId);
   const image = leadBuildingImage(lead?.buildingImage);
   const map = googleMapsUrl(lead?.googleLocation);
+  const stageLabel = (status) => leadStages().find(([id]) => id === status)?.[1] || status || 'New';
   return `<section class="section-card sales-capture">
     <header><h1>${history ? 'My leads' : 'Add a lead'}</h1>
       ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="sales-lead-page" data-index="${history ? -1 : 0}">${history ? 'Add a lead' : 'My leads'}</button>` : ''}</header>
     ${followUpAvailable ? '' : '<p class="report-notice" role="status">Follow-up dates require the latest workspace update. Ask an Admin to apply it.</p>'}
-    ${history ? (lead ? `
+    ${history && !lead ? (leads.length ? `
+      <p class="field-help sales-lead-count">${leads.length} ${leads.length === 1 ? 'lead' : 'leads'} · tap a lead to ${canEdit ? 'update it' : 'view it'}</p>
+      <ul class="sales-lead-list" aria-label="My leads">${leads.map((entry) => `
+        <li><button class="sales-lead-row" type="button" data-action="sales-lead-open" data-lead-id="${escapeHtml(entry.id)}">
+          <span class="sales-lead-row-main"><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.phone || '—')}</span></span>
+          <span class="sales-lead-row-meta"><span class="status-pill lead-status-${escapeHtml(entry.status)}">${escapeHtml(stageLabel(entry.status))}</span>
+            <span>${entry.followUpDate ? `Follow-up ${escapeHtml(formatDate(entry.followUpDate))}` : 'No follow-up'}</span></span>
+        </button></li>`).join('')}
+      </ul>` : '<p>No leads submitted yet.</p>') : history ? `
+      <button class="button button-small sales-lead-back" type="button" data-action="sales-lead-page" data-index="0">← Back to my leads</button>
       <div class="sales-lead-record">
         <h2>${escapeHtml(lead.name)}</h2><p>${escapeHtml(lead.phone)}</p>
         ${lead.status === 'converted' || !canEdit
-          ? `<p>Status: ${escapeHtml(leadStages().find(([id]) => id === lead.status)?.[1] || lead.status)}</p>`
+          ? `<p>Status: ${escapeHtml(stageLabel(lead.status))}</p>`
           : `<label class="field-group"><span class="field-label">Status</span>${salesLeadStatusSelect(lead.status, lead.id)}</label>`}
         ${lead.status === 'converted' || !canEdit || !followUpAvailable
           ? `<p>Follow-up date: ${escapeHtml(formatDate(lead.followUpDate))}</p>`
@@ -8941,10 +8951,7 @@ function renderSalesLeads() {
         ${lead.notes ? `<p class="sales-lead-notes">${escapeHtml(lead.notes)}</p>` : ''}
         ${image ? `<img class="sales-lead-photo" src="${image}" alt="Building photo">` : ''}
       </div>
-      <nav aria-label="My leads pages"><button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index - 1}" ${index === 0 ? 'disabled' : ''}>Previous</button>
-        <span>${index + 1} of ${leads.length}</span>
-        <button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index + 1}" ${index + 1 >= leads.length ? 'disabled' : ''}>Next</button></nav>
-    ` : '<p>No leads submitted yet.</p>') : `
+    ` : `
       <form id="leadForm">
         <label class="field-group"><span class="field-label">Name *</span><input class="form-control" name="name" maxlength="120" autocomplete="name" required></label>
         <label class="field-group"><span class="field-label">Phone number *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required autocomplete="tel"></label>
@@ -9009,6 +9016,8 @@ function renderLeads() {
           ${leadBuildingImage(editingLead?.buildingImage) ? `<img class="sales-lead-photo" src="${editingLead.buildingImage}" alt="Building photo">` : ''}
           <div class="lead-form-actions">
             ${editingLead && editingLead.status !== 'converted' && editingLead.status !== 'lost' ? `<button class="button button-secondary" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(editingLead.id)}">Convert to customer</button>` : ''}
+            ${editingLead ? whatsAppButton('lead_followup', `data-lead-id="${escapeHtml(editingLead.id)}"`, 'WhatsApp') : ''}
+            ${editingLead ? `<button class="button button-danger" type="button" data-action="delete-lead" data-lead-id="${escapeHtml(editingLead.id)}">Remove lead</button>` : ''}
             <span class="lead-action-spacer"></span>
             <button class="button" type="button" data-action="cancel-lead-edit">Cancel</button>
             <button class="button button-primary" type="submit">Save lead</button>
@@ -9210,7 +9219,7 @@ function updateLeadDuplicateWarning() {
 function renderLeadList(matches = filterLeads()) {
   return `<div class="quote-table-wrap" id="leadListTable">
       ${matches.length ? `<table class="list-table lead-table"><thead><tr><th>Lead / Project</th><th>Contact</th><th>Date</th><th>Google Maps</th><th>Generated by</th><th>Stage</th><th>Follow-up</th><th></th></tr></thead><tbody>${matches.map((lead) => `
-        <tr>
+        <tr data-lead-row data-lead-id="${escapeHtml(lead.id)}">
           <td>${escapeHtml(lead.name)}${lead.project ? `<span class="field-help">${escapeHtml(lead.project)}</span>` : ''}</td>
           <td>${[lead.phone, lead.email].filter(Boolean).map((value) => `<span class="lead-contact-line">${escapeHtml(value)}</span>`).join('') || '—'}</td>
           <td>${formatDate(leadRecordDate(lead))}</td>
@@ -14241,7 +14250,10 @@ function saveLeadFromForm(buildingImage = '') {
     return;
   }
   editingLeadId = '';
-  if (sales) salesLeadPage = 0;
+  if (sales) {
+    salesLeadPage = 0;
+    salesLeadOpenId = '';
+  }
   showView('leads');
   showToast(sales ? `${lead.name} was added to your leads.`
     : existing ? `${lead.name}'s lead details were updated.` : `${lead.name} was added to leads.`);
@@ -15063,7 +15075,15 @@ function handleAction(button) {
     if (!isSalesCapture()) return;
     const index = Number(button.dataset.index);
     salesLeadPage = Number.isSafeInteger(index) && index >= -1 ? index : -1;
+    salesLeadOpenId = '';
     return showView('leads', { syncDrive: false });
+  }
+  if (action === 'sales-lead-open') {
+    if (!isSalesCapture() || !state.leads.some((lead) => lead.id === leadId)) return;
+    salesLeadPage = Math.max(0, salesLeadPage);
+    salesLeadOpenId = leadId;
+    showView('leads', { syncDrive: false });
+    return pageContent.querySelector('.sales-capture')?.scrollIntoView?.({ block: 'start' });
   }
   if (action === 'clear-lead-filters') {
     leadSearch = '';
@@ -15081,7 +15101,9 @@ function handleAction(button) {
   if (action === 'edit-lead') {
     if (!state.leads.some((lead) => lead.id === leadId)) return;
     editingLeadId = leadId;
-    return showView('leads');
+    showView('leads');
+    if (window.matchMedia?.('(max-width: 820px)').matches) pageContent.querySelector('.lead-editor')?.scrollIntoView?.({ block: 'start' });
+    return;
   }
   if (action === 'cancel-lead-edit') {
     editingLeadId = '';
@@ -15220,6 +15242,12 @@ document.addEventListener('click', (event) => {
     });
     refreshLeadList();
     return;
+  }
+
+  const leadRow = event.target.closest('tr[data-lead-row]');
+  if (leadRow && !event.target.closest('a, button, input, select, textarea, label')
+    && window.matchMedia?.('(max-width: 767.98px)').matches) {
+    return handleAction({ id: '', dataset: { action: 'edit-lead', leadId: leadRow.dataset.leadId } });
   }
 
   const actionButton = event.target.closest('[data-action]');

@@ -3775,6 +3775,75 @@ td > span.field-help,
   object-fit: contain;
 }
 
+.sales-lead-count {
+  margin: 8px 0 4px;
+}
+
+.sales-lead-list {
+  display: grid;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.sales-lead-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.sales-lead-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sales-lead-row:hover,
+.sales-lead-row:focus-visible {
+  background: #faf5ec;
+}
+
+.sales-lead-row-main,
+.sales-lead-row-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sales-lead-row-main strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sales-lead-row-main > span,
+.sales-lead-row-meta > span:last-child {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.sales-lead-row-meta {
+  flex: 0 0 auto;
+  justify-items: end;
+  text-align: right;
+}
+
+.sales-lead-back {
+  justify-self: start;
+  margin-top: 8px;
+}
+
 .lead-form-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -9075,6 +9144,71 @@ td > span.field-help,
     align-items: center;
     min-height: 36px;
     margin-block: -10px;
+  }
+
+  /* Leads list: one compact tappable row per lead; the row opens the editor. */
+  html body .application .page-content .mobile-record-table.lead-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+    padding: 10px 14px;
+    cursor: pointer;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table tbody tr:active {
+    background: #faf5ec;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td::before,
+  html body .application .page-content .mobile-record-table.lead-table td:is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(8)),
+  html body .application .page-content .mobile-record-table.lead-table .lead-contact-line ~ .lead-contact-line {
+    display: none;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(1) .field-help {
+    display: inline;
+    margin-left: 6px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+    color: var(--ink-soft);
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(6) {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(7) {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    color: var(--ink-soft);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(7)::before {
+    display: inline;
+    margin: 0;
+    content: "Follow-up ";
   }
 }
 

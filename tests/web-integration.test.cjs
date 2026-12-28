@@ -978,9 +978,18 @@ test('Design and Sales land only in their modules and restricted saves send no o
         assert.equal(vm.runInContext('salesLeadPage',context),0);
         vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-page',index:'-1'}})",context);
         assert.equal(vm.runInContext('salesLeadPage',context),-1);
-        vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'}]; salesLeadPage=0",context);
+        vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'},{...makeDemoData().leads[0],id:'own-lead-2',name:'Second lead',status:'new'}]; salesLeadPage=0; salesLeadOpenId=''",context);
+        const list = vm.runInContext('renderLeads()',context);
+        assert.match(list,/data-action="sales-lead-open" data-lead-id="own-lead"/);
+        assert.match(list,/data-action="sales-lead-open" data-lead-id="own-lead-2"/);
+        assert.doesNotMatch(list,/data-sales-lead-status/);
+        vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-open',leadId:'own-lead'}})",context);
+        assert.equal(vm.runInContext('salesLeadOpenId',context),'own-lead');
         assert.match(vm.runInContext('renderLeads()',context),/data-sales-lead-status data-lead-id="own-lead"/);
         assert.match(vm.runInContext('renderLeads()',context),/data-sales-followup-form data-lead-id="own-lead"/);
+        vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-page',index:'0'}})",context);
+        assert.equal(vm.runInContext('salesLeadOpenId',context),'');
+        vm.runInContext("state.leads=state.leads.slice(0,1)",context);
         vm.runInContext("updateSalesLeadStatus('own-lead','contacted')",context);
         assert.equal(vm.runInContext('state.leads[0].status',context),'contacted');
         vm.runInContext("updateSalesLeadStatus('own-lead','converted')",context);
@@ -1017,7 +1026,7 @@ test('Sales can use existing lead features but cannot save follow-up dates befor
   const addPage = vm.runInContext('renderLeads()',context);
   assert.match(addPage,/Follow-up dates require the latest workspace update/);
   assert.doesNotMatch(addPage,/name="followUpDate"/);
-  const history = vm.runInContext('salesLeadPage=0; renderLeads()',context);
+  const history = vm.runInContext("salesLeadPage=0; salesLeadOpenId='existing'; renderLeads()",context);
   assert.match(history,/data-sales-lead-status/);
   assert.doesNotMatch(history,/data-sales-followup-form/);
   vm.runInContext("updateSalesLeadStatus('existing','contacted')",context);
