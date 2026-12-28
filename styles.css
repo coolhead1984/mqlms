@@ -9606,6 +9606,185 @@ td > span.field-help,
     font-size: 16px;
   }
 
+  /* Duplicate page add buttons: the floating + menu offers the same action on phones. */
+  html body .application .page-content .phone-fab-duplicate {
+    display: none !important;
+  }
+
+  /* List rows: one compact line per record; a tap opens the full record in a sheet. */
+  html body .application .page-content .mobile-record-table tbody tr.phone-row {
+    grid-template-areas: "primary aside chevron" "secondary aside chevron";
+    grid-template-columns: minmax(0, 1fr) auto 12px;
+    align-items: center;
+    gap: 2px 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:has(> td[data-phone-slot="select"]:not([hidden])) {
+    grid-template-areas: "select primary aside chevron" "select secondary aside chevron";
+    grid-template-columns: 32px minmax(0, 1fr) auto 12px;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:active {
+    background: #faf5ec;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row::after {
+    grid-area: chevron;
+    color: var(--ink-soft);
+    content: "\203A";
+    font-size: 20px;
+    line-height: 1;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td:not([data-phone-slot]) {
+    display: none;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot] {
+    position: static;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot]::before,
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="select"]::after {
+    content: none;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="select"]:not([hidden]) {
+    display: grid;
+    grid-area: select;
+    place-items: center;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="primary"] {
+    grid-area: primary;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="primary"] :is(.field-help, div) {
+    display: inline;
+    margin-left: 6px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="secondary"] {
+    grid-area: secondary;
+    overflow: hidden;
+    color: var(--ink-soft);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] {
+    grid-area: aside;
+    justify-self: end;
+    max-width: 44vw;
+    font-weight: 700;
+    text-align: right;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] .field-help {
+    display: block;
+    font-size: 11px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"]:not(:has(.status-pill))::before {
+    display: block;
+    margin: 0;
+    color: var(--ink-soft);
+    content: attr(data-mobile-label);
+    font-size: 10px;
+    font-weight: 400;
+  }
+
+  html body .application .phone-record-actions > :only-child {
+    grid-column: 1 / -1;
+  }
+  html body .application .phone-sheet-panel.is-record {
+    max-height: 88%;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 18px 18px 0 0;
+  }
+
+  html body .application .phone-record-title {
+    min-width: 0;
+  }
+
+  html body .application .phone-record-title p {
+    margin: 2px 0 0;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  html body .application .phone-record-contact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  html body .application .phone-record-contact .phone-action {
+    min-height: 64px;
+    text-decoration: none;
+  }
+
+  html body .application .phone-record-details {
+    margin: 0;
+  }
+
+  html body .application .phone-record-details > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  html body .application .phone-record-details dt {
+    flex: 0 0 auto;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  html body .application .phone-record-details dd {
+    min-width: 0;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+
+  html body .application .phone-record-details dd :is(.field-help, div) {
+    display: block;
+    font-weight: 400;
+  }
+
+  html body .application .phone-record-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  html body .application .phone-record-actions .button {
+    width: 100%;
+    min-height: 46px;
+    justify-content: center;
+    text-align: center;
+  }
+
   html body.phone-sheet-open .toast {
     z-index: 60;
   }

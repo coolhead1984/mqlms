@@ -1612,10 +1612,13 @@ test('mobile presentation labels record cards and preserves expanded optional fi
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     const details = {dataset:{},open:true};
-    const cells = [{dataset:{},colSpan:1},{dataset:{},colSpan:1}];
-    const table = {tHead:{rows:[{cells:[{textContent:'Client'},{textContent:'Amount'}]}]},
-      tBodies:[{rows:[{cells}]}],classList:{add() {}}};
-    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : [details];
+    const cell = (text, money = false) => ({dataset:{},colSpan:1,tagName:'TD',textContent:text,querySelector:() => null,matches:() => money});
+    const cells = [cell('Asha'),cell('Q-1'),cell('Rs 10'),cell('Rs 20',true)];
+    const classes = new Set();
+    const row = {cells,querySelector:() => null,classList:{contains:(name) => classes.has(name),add:(name) => classes.add(name)}};
+    const table = {tHead:{rows:[{cells:['Client','Quote','Paid','Amount'].map((textContent) => ({textContent}))}]},
+      tBodies:[{rows:[row]}],classList:{add() {}}};
+    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : selector.startsWith('.page-heading') ? [] : [details];
     window.matchMedia = () => ({matches:true});
     updateMobileLayout();
     const collapsed = !details.open;
@@ -1624,12 +1627,15 @@ test('mobile presentation labels record cards and preserves expanded optional fi
     const retained = details.open;
     window.matchMedia = () => ({matches:false});
     updateMobileLayout();
-    return JSON.stringify({collapsed,retained,desktop:details.open,labels:cells.map((cell) => cell.dataset.mobileLabel)});
+    return JSON.stringify({collapsed,retained,desktop:details.open,labels:cells.map((cell) => cell.dataset.mobileLabel),
+      slots:cells.map((cell) => cell.dataset.phoneSlot || ''),phoneRow:classes.has('phone-row')});
   })()`, context));
   assert.equal(result.collapsed, true);
   assert.equal(result.retained, true);
   assert.equal(result.desktop, true);
-  assert.deepEqual(result.labels, ['Client', 'Amount']);
+  assert.deepEqual(result.labels, ['Client', 'Quote', 'Paid', 'Amount']);
+  assert.deepEqual(result.slots, ['primary', 'secondary', '', 'aside']);
+  assert.equal(result.phoneRow, true);
 });
 
 test('mobile lead disclosure retains editable fields without a generated-by selector', () => {

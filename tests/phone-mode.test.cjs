@@ -49,7 +49,8 @@ test('phone quick actions follow the role and the phone Home lists due follow-up
     const offline = phoneQuickActions().length;
     return JSON.stringify({site, home, none, empty, offline});
   })()`, context));
-  assert.deepEqual(result.site, ['lead', 'update', 'progress', 'share']);
+  assert.deepEqual(result.site, ['lead', 'update', 'progress', 'share', 'project']);
+  assert.doesNotMatch(result.home, /data-action="new-project"/);
   assert.match(result.home, /class="phone-home"/);
   assert.match(result.home, /data-action="phone-quick" data-quick="progress"/);
   assert.match(result.home, /data-action="phone-quick" data-quick="lead" data-lead-id="[^"]+"[^]*Overdue Lead[^]*is-overdue/);
@@ -238,4 +239,32 @@ test('phone Home shows permission-gated money figures with Surplus or Deficit co
   assert.equal(result.tones[net], result.labels[net] === 'Surplus' ? 'is-positive' : 'is-negative');
   assert.match(result.home, /<dl class="phone-figures">[^]*data-nav="bookkeeping"/);
   assert.ok(result.stockOnly.every((label) => label === 'Stock value'));
+});
+
+test('the + menu offers page add actions and hides only the matching duplicate heading buttons', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = (permission) => permission !== 'inventory.edit';
+    const actions = phoneQuickActions();
+    const menu = renderPhoneQuickMenu();
+    const home = renderPhoneHome();
+    const button = (action) => ({dataset: action.startsWith('fab:') ? {phoneFab: action.slice(4)} : {action}, hidden: false, classList: {toggle(name, on) { this.owner.hidden = on; }}});
+    const buttons = ['new-quote', 'new-customer', 'add-stock-item', 'export-inventory-csv', 'fab:progress', 'fab:stock'].map((action) => {
+      const entry = button(action); entry.classList.owner = entry; return entry;
+    });
+    markPhoneFabDuplicates({querySelectorAll: () => buttons});
+    const hidden = buttons.map((entry) => entry.hidden);
+    driveHistoryReady = false;
+    markPhoneFabDuplicates({querySelectorAll: () => buttons});
+    return JSON.stringify({ids: actions.map((entry) => entry.id), menu, home, hidden, offline: buttons.map((entry) => entry.hidden)});
+  })()`, context));
+  assert.equal(result.ids[0], 'quote');
+  assert.ok(['customer', 'project'].every((id) => result.ids.includes(id)));
+  assert.ok(!result.ids.includes('material'));
+  assert.match(result.menu, /data-action="new-quote"[^]*data-action="new-customer"[^]*data-action="new-project"/);
+  assert.match(result.home, /data-action="new-quote"/);
+  assert.doesNotMatch(result.home, /data-action="new-customer"|data-action="new-project"/);
+  assert.deepEqual(result.hidden, [true, true, false, false, true, false]);
+  assert.deepEqual(result.offline, [false, false, false, false, false, false]);
 });

@@ -3855,6 +3855,7 @@ function updateNavigation() {
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
   const phoneQuickFab = document.getElementById('phoneQuickFab');
   if (phoneQuickFab) phoneQuickFab.hidden = currentView === 'builder' || !phoneQuickActions().length;
+  markPhoneFabDuplicates();
 }
 
 function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
@@ -4097,6 +4098,8 @@ function updateMobileLayout() {
       }
     }
   });
+  updatePhoneRows();
+  markPhoneFabDuplicates();
 }
 
 window.addEventListener('resize', updateMobileLayout);
@@ -4414,7 +4417,7 @@ function renderInventory(page = 'register') {
         ${renderStockUnpricedNotice(stock)}</div></section>`;
   return `${heading('Stock Register', 'Track materials in store and the value of stock on hand. This register does not affect bookkeeping.')}
     ${stockTable}
-    ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
+    ${canEdit && items.length ? `<section class="section-card" data-phone-fab="stock"><div class="section-card-heading"><div><h2>Record stock movement</h2>
       <p>Use stock in for site returns, and stock out when materials leave the store. Record a reverse movement to correct a mistake.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
@@ -7758,7 +7761,13 @@ const PHONE_ICONS = {
   expense: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/>',
   stock: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8"/>',
   progress: '<path d="M4 20h16M6 16l4-5 3 3 5-7"/><path d="M15 7h3v3"/>',
-  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>'
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  quote: '<path d="M14 3H6v18h12V7zM14 3v4h4"/><path d="M12 10v6M9 13h6"/>',
+  customer: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/>',
+  project: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10M10 20v-5h4v5"/>',
+  material: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5"/><path d="M17 17h5M19.5 14.5v5"/>',
+  call: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
+  chat: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.2z"/><path d="M9 10h6M9 13h4"/>'
 };
 
 function phoneLastAccount() {
@@ -7847,6 +7856,7 @@ function phoneQuickActions() {
   const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
   const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
   return [
+    hasPermission('quotes.edit') && { id: 'quote', label: 'New quotation', action: 'new-quote' },
     hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
     hasPermission('leads.edit') && phoneUpdatableLeads().length && { id: 'update', label: 'Update lead', sheet: 'lead' },
     hasPermission('invoices.edit') && !editingInvoiceId && state.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0)
@@ -7855,7 +7865,10 @@ function phoneQuickActions() {
     book && state.ledgerVendors.length && { id: 'bill', label: 'Vendor bill', sheet: 'bill' },
     hasPermission('inventory.edit') && normalizeInventory(state.inventory).items.length && { id: 'stock', label: 'Stock in / out', sheet: 'stock' },
     hasPermission('projects.edit') && phoneProgressProjects().length && { id: 'progress', label: 'Site progress', sheet: 'progress' },
-    share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share }
+    share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share },
+    hasPermission('customers.edit') && { id: 'customer', label: 'Add customer', action: 'new-customer', menuOnly: true },
+    hasPermission('projects.edit') && !editingProjectId && { id: 'project', label: 'Add project', action: 'new-project', menuOnly: true },
+    hasPermission('inventory.edit') && { id: 'material', label: 'Add material', action: 'add-stock-item', menuOnly: true }
   ].filter(Boolean);
 }
 
@@ -7866,7 +7879,7 @@ function phoneActionButton(entry, className) {
 }
 
 function renderPhoneHome() {
-  const actions = phoneQuickActions();
+  const actions = phoneQuickActions().filter((entry) => !entry.menuOnly);
   const today = localDateString();
   const followUps = hasPermission('view.leads') ? state.leads
     .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
@@ -7998,17 +8011,114 @@ function renderPhoneQuickMenu() {
 }
 
 function openPhoneSheet(kind, selectedId = '') {
-  const sheet = document.getElementById('phoneSheet');
-  if (!sheet) return;
   const body = kind === 'menu' ? renderPhoneQuickMenu() : renderPhoneQuickForm(kind, selectedId);
   if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
+  const sheet = showPhoneSheet(body, kind === 'menu' ? 'is-menu' : 'is-form', kind === 'menu' ? 'Quick add' : 'Quick entry');
+  if (sheet && kind !== 'menu') sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
+}
+
+function showPhoneSheet(body, variant, label) {
+  const sheet = document.getElementById('phoneSheet');
+  if (!sheet) return null;
   sheet.innerHTML = `<button class="phone-sheet-backdrop" type="button" data-action="phone-sheet-close" aria-label="Close" tabindex="-1"></button>
-    <div class="phone-sheet-panel ${kind === 'menu' ? 'is-menu' : 'is-form'}" role="dialog" aria-modal="true" aria-label="${kind === 'menu' ? 'Quick add' : 'Quick entry'}">${body}</div>`;
+    <div class="phone-sheet-panel ${variant}" role="dialog" aria-modal="true" aria-label="${escapeHtml(label)}">${body}</div>`;
   sheet.hidden = false;
   phoneSheetOpen = true;
   document.body.classList.add('phone-sheet-open');
   enhanceDateInputs(sheet);
-  if (kind !== 'menu') sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
+  return sheet;
+}
+
+function isPhoneScreen() {
+  return window.matchMedia?.('(max-width: 767.98px)').matches || false;
+}
+
+// Page add buttons and forms are hidden on phones when the floating + menu already offers the same action.
+function markPhoneFabDuplicates(root = pageContent) {
+  if (!root) return;
+  const actions = phoneQuickActions();
+  const offered = new Set(actions.map((entry) => entry.action).filter(Boolean));
+  const ids = new Set(actions.map((entry) => entry.id));
+  root.querySelectorAll('.page-heading [data-action], [data-phone-fab]').forEach((element) => {
+    element.classList.toggle('phone-fab-duplicate', element.dataset.phoneFab ? ids.has(element.dataset.phoneFab) : offered.has(element.dataset.action));
+  });
+}
+
+// Phones show list rows as one compact line (primary, secondary, aside); a tap opens the full record in a sheet.
+function updatePhoneRows(root = pageContent) {
+  root?.querySelectorAll('table.mobile-record-table:not(.lead-table)').forEach((table) => {
+    for (const section of table.tBodies) {
+      for (const row of section.rows) {
+        if (row.classList.contains('phone-row') || row.classList.contains('quote-group-row') || row.classList.contains('record-form-row')) continue;
+        const cells = [...row.cells];
+        if (cells.length < 2 || cells.some((cell) => cell.tagName !== 'TD')
+          || row.querySelector('form, select, textarea, input:not([data-bulk-select])')) continue;
+        const content = cells.filter((cell) => !cell.querySelector('[data-bulk-select], .table-actions') && cell.textContent.trim());
+        const hasActions = cells.some((cell) => cell.querySelector('.table-actions'));
+        if (!content.length || (content.length < 3 && !hasActions)) continue;
+        if (!cells.some((cell) => cell.dataset.phoneSlot)) {
+          content[0].dataset.phoneSlot = 'primary';
+          if (content[1]) content[1].dataset.phoneSlot = 'secondary';
+          const aside = content.find((cell) => !cell.dataset.phoneSlot && cell.querySelector('.status-pill'))
+            || content.filter((cell) => !cell.dataset.phoneSlot && cell.matches('.record-money, .text-right, .project-invoice-amount')).pop();
+          if (aside) aside.dataset.phoneSlot = 'aside';
+        }
+        cells.forEach((cell) => {
+          if (cell.querySelector('[data-bulk-select]')) cell.dataset.phoneSlot = 'select';
+        });
+        row.classList.add('phone-row');
+      }
+    }
+  });
+}
+
+function phoneCellTitle(cell) {
+  const copy = cell.cloneNode(true);
+  copy.querySelectorAll('.field-help, .project-risk-badge').forEach((node) => node.remove());
+  return copy.textContent.trim();
+}
+
+function openPhoneRecord(row) {
+  const cells = [...row.cells];
+  const primary = cells.find((cell) => cell.dataset.phoneSlot === 'primary');
+  const actions = cells.find((cell) => cell.querySelector('.table-actions'))?.querySelector('.table-actions');
+  const title = primary ? phoneCellTitle(primary) : 'Details';
+  const subtitle = primary ? [...primary.querySelectorAll('.field-help')].map((node) => node.textContent.trim()).filter(Boolean).join(' · ') : '';
+  const tel = String(row.dataset.phoneTel || '').trim();
+  const telDigits = tel.replace(/[^\d+]/g, '');
+  const waNumber = tel ? whatsAppNumber(tel) : '';
+  const contact = telDigits.replace(/\D/g, '').length >= 6 ? `<div class="phone-record-contact">
+      <a class="phone-action" href="tel:${escapeHtml(telDigits)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.call}</svg></span><span>Call</span></a>
+      ${waNumber ? `<a class="phone-action" href="https://wa.me/${waNumber}" target="_blank" rel="noopener noreferrer"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.chat}</svg></span><span>WhatsApp</span></a>` : ''}
+    </div>` : '';
+  const sheet = showPhoneSheet(`<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button>
+      <div class="phone-record-title"><h2>${escapeHtml(title)}</h2>${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}</div></header>
+    <div class="phone-sheet-body">${contact}<dl class="phone-record-details"></dl><div class="phone-record-actions"></div></div>`, 'is-record', title);
+  if (!sheet) return;
+  const list = sheet.querySelector('.phone-record-details');
+  cells.forEach((cell) => {
+    if (cell === primary || cell.dataset.phoneSlot === 'select' || cell.querySelector('.table-actions') || !cell.textContent.trim()) return;
+    const item = document.createElement('div');
+    const label = document.createElement('dt');
+    const value = document.createElement('dd');
+    label.textContent = cell.dataset.mobileLabel || '';
+    value.append(...[...cell.childNodes].map((node) => node.cloneNode(true)));
+    item.append(label, value);
+    list.append(item);
+  });
+  if (!list.children.length) list.remove();
+  const actionBox = sheet.querySelector('.phone-record-actions');
+  if (actions) {
+    actions.querySelectorAll('button, a').forEach((control) => {
+      if (control.hidden) return;
+      const copy = control.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.className = `button ${control.classList.contains('table-action-danger') ? 'button-danger' : 'button-secondary'}`;
+      actionBox.append(copy);
+    });
+  }
+  if (!actionBox.children.length) actionBox.remove();
+  sheet.querySelector('.phone-sheet-close')?.focus({ preventScroll: true });
 }
 
 function closePhoneSheet() {
@@ -8577,13 +8687,13 @@ function renderInvoices() {
         const totals = invoicePaymentTotals(invoice);
         return `<tr>
           ${renderBulkCheckbox('invoices', invoice)}
-          <td>${escapeHtml(invoice.number)}</td>
-          <td>${escapeHtml(invoice.clientName || 'Client')}${invoice.projectName ? `<span class="field-help">${escapeHtml(invoice.projectName)}</span>` : ''}</td>
+          <td data-phone-slot="secondary">${escapeHtml(invoice.number)}</td>
+          <td data-phone-slot="primary">${escapeHtml(invoice.clientName || 'Client')}${invoice.projectName ? `<span class="field-help">${escapeHtml(invoice.projectName)}</span>` : ''}</td>
           <td>${escapeHtml(invoice.quoteNumber || '—')}</td>
           <td>${formatDate(invoice.issueDate)}</td>
           <td>${escapeHtml(packageEntry?.name || 'Package')}</td>
           <td class="text-right">${money(totals.invoiceTotal, snapshot.companyDetails.currency)}</td>
-          <td>${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
+          <td data-phone-slot="aside">${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
           <td><div class="table-actions"><button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open</button></div></td>
         </tr>`;
       }).join('')}</tbody></table></div>` : '<div class="search-empty">No invoices yet. Open a quotation and choose Create invoice to get started.</div>'}
@@ -8961,7 +9071,7 @@ function renderCustomers() {
       </div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
       ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
-        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
+        `<tr data-phone-tel="${escapeHtml(entry.phone || '')}"><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
           ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
       ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
 }
@@ -10147,7 +10257,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
     ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
       .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
     : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
-  return `<tr>
+  return `<tr data-phone-tel="${escapeHtml(project.phone || '')}">
     <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
@@ -15624,6 +15734,10 @@ document.addEventListener('click', (event) => {
   if (leadRow && !event.target.closest('a, button, input, select, textarea, label')
     && window.matchMedia?.('(max-width: 767.98px)').matches) {
     return handleAction({ id: '', dataset: { action: 'edit-lead', leadId: leadRow.dataset.leadId } });
+  }
+  const phoneRow = event.target.closest('#pageContent tr.phone-row');
+  if (phoneRow && !event.target.closest('a, button, input, select, textarea, label') && isPhoneScreen()) {
+    return openPhoneRecord(phoneRow);
   }
 
   const actionButton = event.target.closest('[data-action]');
