@@ -683,6 +683,79 @@ end;
 $$;
 revoke all on function public.quote_studio_append_sales_leads(jsonb,jsonb) from public,anon,authenticated;
 
+create or replace function public.quote_studio_activity_records(contents jsonb, record_path text[], deleted_key text)
+returns jsonb language sql immutable set search_path = '' as $$
+  select coalesce(jsonb_object_agg(entry->>'id',entry),'{}'::jsonb)
+  from jsonb_array_elements(case when jsonb_typeof(contents #> record_path)='array'
+    then contents #> record_path else '[]'::jsonb end) entry
+  where coalesce(entry->>'id','')<>''
+    and not (coalesce(contents->deleted_key,'[]'::jsonb) ? (entry->>'id'));
+$$;
+revoke all on function public.quote_studio_activity_records(jsonb,text[],text) from public,anon,authenticated;
+
+create or replace function public.quote_studio_record_staff_activity(previous jsonb, incoming jsonb)
+returns jsonb language plpgsql volatile set search_path = '' as $$
+declare spec record; changed record; old_records jsonb; new_records jsonb; additions jsonb := '[]';
+  actor_name text; actor_email text; stamp text; action text; label text; item jsonb; history jsonb;
+begin
+  select coalesce(nullif(u.username,''),nullif(to_jsonb(a)->>'email',''),auth.uid()::text),
+    coalesce(to_jsonb(a)->>'email','') into actor_name,actor_email
+    from auth.users a left join public.quote_studio_users u on u.user_id=a.id where a.id=auth.uid();
+  stamp := to_char(now() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  for spec in select * from (values
+    (array['quotes'],'deletedQuoteIds','quotation','Quotation'),
+    (array['invoices'],'deletedInvoiceIds','invoice','Invoice'),
+    (array['customers'],'deletedCustomerIds','customer','Customer'),
+    (array['leads'],'deletedLeadIds','lead','Lead'),
+    (array['projects'],'deletedProjectIds','project','Project'),
+    (array['ledgerVendors'],'','vendor','Vendor'),
+    (array['settings','items'],'deletedCatalogItemIds','catalog-item','Library item'),
+    (array['bookkeeping','accounts'],'','bookkeeping-account','Bank/cash account'),
+    (array['bookkeeping','entries'],'','bookkeeping','Bookkeeping entry'),
+    (array['inventory','items'],'','inventory-item','Inventory item'),
+    (array['inventory','movements'],'','inventory-movement','Inventory movement')
+  ) kinds(record_path,deleted_key,entity_type,entity_label) loop
+    exit when jsonb_array_length(additions)>=500;
+    if (previous #> spec.record_path) is not distinct from (incoming #> spec.record_path)
+      and (previous->spec.deleted_key) is not distinct from (incoming->spec.deleted_key) then continue; end if;
+    old_records := public.quote_studio_activity_records(previous,spec.record_path,spec.deleted_key);
+    new_records := public.quote_studio_activity_records(incoming,spec.record_path,spec.deleted_key);
+    for changed in select coalesce(old.key,new.key) id,old.value before,new.value after
+      from jsonb_each(old_records) old full join jsonb_each(new_records) new on old.key=new.key
+      where old.value is distinct from new.value order by coalesce(old.key,new.key)
+      limit 500-jsonb_array_length(additions) loop
+      action := case when changed.before is null then 'created' when changed.after is null then 'deleted' else 'updated' end;
+      item := coalesce(changed.after,changed.before);
+      label := spec.entity_label || ' ' || coalesce(nullif(item->>'number',''),nullif(item->>'name',''),
+        nullif(item->>'ledgerAccountName',''),nullif(item->>'party',''),nullif(item->>'description',''),
+        nullif(item->>'type',''),changed.id);
+      if spec.entity_type='lead' and changed.before is not null and changed.after is not null
+        and changed.before->'status' is distinct from changed.after->'status' then
+        label := label || ' (status: ' || coalesce(changed.before->>'status','') || ' -> ' || coalesce(changed.after->>'status','') || ')';
+      elsif spec.entity_type='invoice' and changed.before is not null and changed.after is not null
+        and changed.before->'payments' is distinct from changed.after->'payments' then
+        label := label || ' (payments changed)';
+      end if;
+      additions := additions || jsonb_build_array(jsonb_build_object('id','activity-' || pg_catalog.gen_random_uuid()::text,
+        'action',action,'entityType',spec.entity_type,'entityId',changed.id,'label',left(label,260),
+        'actor',actor_name,'actorEmail',actor_email,'at',stamp));
+    end loop;
+  end loop;
+  if jsonb_array_length(additions)<500
+    and ((previous->'settings') - array['items','updatedAt']) is distinct from ((incoming->'settings') - array['items','updatedAt']) then
+    additions := additions || jsonb_build_array(jsonb_build_object('id','activity-' || pg_catalog.gen_random_uuid()::text,
+      'action','updated','entityType','settings','entityId','','label','Workspace settings',
+      'actor',actor_name,'actorEmail',actor_email,'at',stamp));
+  end if;
+  if additions='[]'::jsonb then return incoming; end if;
+  select jsonb_agg(entry.value order by entry.ordinality) into history
+    from (select value,ordinality from jsonb_array_elements(additions || coalesce(previous->'activityLog','[]'::jsonb))
+      with ordinality order by ordinality limit 500) entry;
+  return jsonb_set(incoming,'{activityLog}',history);
+end;
+$$;
+revoke all on function public.quote_studio_record_staff_activity(jsonb,jsonb) from public,anon,authenticated;
+
 create or replace function public.quote_studio_save_workspace_internal(expected_revision bigint, workspace_data jsonb, allow_demo_reset boolean)
 returns bigint language plpgsql security definer set search_path = ''
 as $$
@@ -795,6 +868,9 @@ begin
         workspace_data := public.quote_studio_prepare_invoice_projects(old_data, workspace_data);
       end if;
     end if;
+    if not public.quote_studio_is_admin() then
+      workspace_data := public.quote_studio_record_staff_activity(old_data,workspace_data);
+    end if;
     if expected_revision = 0 then
       insert into public.quote_studio_workspace (id, revision, data) values (true, 1, workspace_data)
       on conflict (id) do nothing returning revision into saved_revision;
@@ -809,6 +885,9 @@ begin
       or (workspace_data -> 'sampleData' = 'true'::jsonb and coalesce(old_data -> 'sampleData', 'false'::jsonb) <> 'true'::jsonb)
     ) then
       raise exception 'Use the demo reset RPC for reset or sample replacement' using errcode = '42501';
+    end if;
+    if not public.quote_studio_is_admin() then
+      workspace_data := public.quote_studio_record_staff_activity(old_data,workspace_data);
     end if;
     if expected_revision = 0 then
       insert into public.quote_studio_demo_workspace (id, revision, data) values (true, 1, workspace_data)

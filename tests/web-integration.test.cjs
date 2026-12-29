@@ -919,6 +919,48 @@ test('signing out clears web session data before another user can sign in', asyn
   assert.notEqual(vm.runInContext('state.settings.companyName', context), 'Private company');
 });
 
+test('staff saves verify with server-generated activity and Admin loads and preserves that history', async () => {
+  const staff = harness(storage(),'designer');
+  const {context,handlers,remote} = staff;
+  remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())',context));
+  remote.data.activityLog = [{id:'admin-event',action:'created',entityType:'quotation',entityId:'old',
+    label:'Old quotation',actor:'Admin',actorEmail:'admin@example.test',at:'2025-01-01T00:00:00.000Z'}];
+  remote.revision = 1;
+  remote.user = {id:'design-id',email:'design@example.test'};
+  remote.projectRead = ({version,quotes,invoices,nextSequence,nextInvoiceSequence,settings}) =>
+    ({version,quotes,invoices,nextSequence,nextInvoiceSequence,settings});
+  remote.transformData = (data) => ({...data,activityLog:[{
+    id:'server-event',action:'created',entityType:'quotation',entityId:data.quotes[0].id,
+    label:`Quotation ${data.quotes[0].number}`,actor:'design.one',actorEmail:remote.user.email,at:new Date().toISOString()
+  },...data.activityLog]});
+  handlers.submit.find(entry=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'design.one',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',context));
+  vm.runInContext('createQuote(); state.activityLog[0].actor = "Forged admin"',context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(remote.revision,2,vm.runInContext('driveConnectionError',context));
+  assert.equal(remote.lastWrite.activityLog,undefined);
+  assert.equal(remote.data.activityLog[0].actor,'design.one');
+  assert.equal(remote.data.activityLog[1].id,'admin-event');
+  assert.equal(vm.runInContext('driveConnectionError',context),'');
+  delete remote.projectRead;
+  delete remote.transformData;
+  remote.user = {id:'admin-id',email:'admin@example.test'};
+  const owner = harness(storage(),true,'https://project.example','real',remote);
+  owner.handlers.submit.find(entry=>entry.capture).handler({
+    target:{id:'webSignInForm',values:{username:'test.admin',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',owner.context));
+  assert.match(vm.runInContext('settingsPage = "activity"; renderSettings()',owner.context),/design\.one.*created Quotation/);
+  vm.runInContext('state.settings.companyName = "After staff save"; state.settings.updatedAt = new Date().toISOString()',owner.context);
+  await vm.runInContext('persistDriveHistory()',owner.context);
+  assert.equal(remote.revision,3,vm.runInContext('driveConnectionError',owner.context));
+  assert.deepEqual(remote.data.activityLog.map(entry=>entry.id),['server-event','admin-event']);
+});
+
 test('Design and Sales land only in their modules and restricted saves send no other workspace data',async () => {
     for (const [role,home,allowed,denied] of [
       ['designer','quotes',['quotes.edit','invoices.edit'],['leads.edit','settings.edit','view.dashboard','view.accounting']],

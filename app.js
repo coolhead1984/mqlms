@@ -10480,13 +10480,13 @@ function renderSettings() {
         </section>` : ''}
 
         <section class="section-card" data-settings-panel ${settingsPage === 'activity' ? '' : 'hidden'}>
-          <div class="section-card-heading"><div><h2>Activity log</h2><p>Recent quotation and cashbook changes.</p></div></div>
+          <div class="section-card-heading"><div><h2>Activity log</h2><p>Recent saved workspace changes.</p></div></div>
           <div class="section-card-body">
             ${(Array.isArray(state.activityLog) ? state.activityLog : []).length
               ? `<div>${state.activityLog.slice(0, 20).map((entry) =>
                   `<div class="field-help" style="margin-bottom:10px"><strong>${escapeHtml(entry.actor || entry.actorEmail || 'Unknown account')}</strong> ${escapeHtml(entry.action)} ${escapeHtml(entry.label || entry.entityType)}<br>${escapeHtml(formatActivityDate(entry.at))}${entry.actorEmail ? ` · ${escapeHtml(entry.actorEmail)}` : ''}</div>`
                 ).join('')}</div>`
-              : '<p class="field-help">Quotation and cashbook activity will appear here.</p>'}
+              : '<p class="field-help">Saved workspace activity will appear here.</p>'}
           </div>
         </section>
 

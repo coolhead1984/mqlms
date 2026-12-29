@@ -744,6 +744,93 @@ test('unsupported roles and conflicting real/demo memberships fail closed', asyn
   await assert.rejects(db.query("select public.quote_studio_reset_demo(0, '{}'::jsonb)"), /Workspace access denied/);
 });
 
+test('staff activity is attributed by the server, retained for Admins and committed only with accepted changes', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const staff = '55555555-5555-4555-8555-555555555555';
+  await db.exec('alter table auth.users add column email text');
+  await db.query('insert into auth.users(id,email) values ($1,$2)',[staff,'staff@example.test']);
+  await db.query('insert into public.quote_studio_users values ($1,$2)',[staff,'staff.one']);
+  await db.query("insert into public.quote_studio_members values ($1,'real','operations')",[staff]);
+  await asUser(db,admin);
+  await db.query(`select public.quote_studio_configure_role('operations','Operations',
+    '{"quotes":"edit","invoices":"edit","customers":"edit","leads":"edit","projects":"edit","inventory":"edit","bookkeeping":"edit","catalog":"edit","settings":"edit"}')`);
+  const originalActivity = {id:'admin-event',action:'created',entityType:'quotation',entityId:'q',
+    label:'Quotation Q-1',actor:'Admin',actorEmail:'admin@example.test',at:'2025-01-01T00:00:00.000Z'};
+  const original = {version:1,quotes:[{id:'q',number:'Q-1'}],invoices:[{id:'i',number:'INV-1',payments:[]}],
+    customers:[],leads:[],projects:[],ledgerVendors:[],inventory:{items:[],movements:[]},
+    settings:{companyName:'Studio',items:[]},activityLog:[originalActivity]};
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(original)]);
+  await asUser(db,staff);
+  assert.equal((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.activityLog,undefined);
+  await assert.rejects(db.query(`select public.quote_studio_record_staff_activity('{}','{}')`),/permission denied/);
+  await assert.rejects(db.query(`select public.quote_studio_save_workspace(1,'{"activityLog":[{"actor":"Admin"}]}'::jsonb)`),/cannot change/);
+  const patch = {quotes:[{id:'q',number:'Q-1',clientName:'Customer'},{id:'new-q',number:'Q-2'}],
+    invoices:[{...original.invoices[0],payments:[{id:'payment',amount:100}]}],
+    customers:[{id:'customer',name:'Customer'}],leads:[{id:'lead',name:'Lead'}],projects:[{id:'project',name:'Project'}],
+    ledgerVendors:[{id:'vendor',name:'Vendor'}],settings:{companyName:'Updated studio',items:[{id:'library',name:'Cabinet'}]},
+    bookkeeping:{version:1,accounts:[{id:'bank',name:'Bank',openingCents:0}],
+      entries:[{id:'expense',type:'expense',ledgerAccountName:'Office expenses',actor:'Forged',at:'1900-01-01'}]},
+    inventory:{items:[{id:'stock',name:'Plywood'}],movements:[{id:'movement',itemId:'stock',type:'opening',quantity:10}]}};
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify(patch)]);
+  assert.equal((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.activityLog,undefined);
+  await asUser(db,admin);
+  const saved = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  const events = saved.activityLog.filter(entry=>entry.id!==originalActivity.id);
+  assert.equal(events.length,13);
+  assert.deepEqual(saved.activityLog.at(-1),originalActivity);
+  for (const entry of events) {
+    assert.equal(entry.actor,'staff.one');
+    assert.equal(entry.actorEmail,'staff@example.test');
+    assert.match(entry.at,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.ok(Date.parse(entry.at)>Date.parse(originalActivity.at));
+  }
+  assert.equal(events.find(entry=>entry.entityId==='q').action,'updated');
+  assert.equal(events.find(entry=>entry.entityId==='new-q').action,'created');
+  assert.match(events.find(entry=>entry.entityId==='i').label,/INV-1.*payments changed/);
+  assert.equal(events.find(entry=>entry.entityId==='expense').entityType,'bookkeeping');
+  assert.equal(new Set(events.map(entry=>entry.id)).size,events.length);
+  await asUser(db,staff);
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({
+    quotes:[...patch.quotes].reverse(),settings:{updatedAt:'2026-01-01T00:00:00.000Z'}})]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({quotes:[]})]),/Workspace changed/);
+  await assert.rejects(db.query(`select public.quote_studio_save_workspace(3,'{"customers":[]}'::jsonb)`),/Only Admin/);
+  await db.query(`select public.quote_studio_save_workspace(3,'{"deletedQuoteIds":["new-q"]}'::jsonb)`);
+  await asUser(db,admin);
+  const final = (await db.query('select data,revision from public.quote_studio_read_workspace()')).rows[0];
+  assert.equal(final.revision,4);
+  assert.equal(final.data.activityLog.length,saved.activityLog.length+1);
+  assert.deepEqual(final.data.activityLog.slice(1),saved.activityLog);
+  assert.equal(final.data.activityLog[0].action,'deleted');
+  assert.equal(final.data.activityLog[0].entityId,'new-q');
+  await db.query('select public.quote_studio_save_workspace(4,$1::jsonb)',[JSON.stringify(final.data)]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.activityLog,final.data.activityLog);
+});
+
+test('staff bulk activity keeps only 500 entries and does not affect the real workspace from demo', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const staff = '55555555-5555-4555-8555-555555555555';
+  await db.query('insert into auth.users values ($1)',[staff]);
+  await db.query("insert into public.quote_studio_members values ($1,'demo','designer')",[staff]);
+  await asUser(db,admin);
+  const real = {version:1,quotes:[{id:'real-quote'}],settings:{companyName:'Real studio'}};
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(real)]);
+  await asUser(db,demoAdmin);
+  await db.query(`select public.quote_studio_save_workspace(0,'{"version":1,"quotes":[],"settings":{},"activityLog":[{"id":"old"}]}'::jsonb)`);
+  await asUser(db,staff);
+  const quotes = Array.from({length:550},(_,index)=>({id:`q-${String(index).padStart(3,'0')}`}));
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({quotes})]);
+  await asUser(db,demoAdmin);
+  const saved = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.equal(saved.quotes.length,550);
+  assert.equal(saved.activityLog.length,500);
+  assert.equal(new Set(saved.activityLog.map(entry=>entry.entityId)).size,500);
+  assert.ok(saved.activityLog.every(entry=>entry.actor===staff && entry.action==='created'));
+  await asUser(db,admin);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data,real);
+});
+
 test('Design and Sales reads and writes are scoped on the server without erasing other modules', async (t) => {
   const db = await database();
   t.after(() => db.close());
@@ -817,6 +904,13 @@ test('Design and Sales reads and writes are scoped on the server without erasing
   assert.deepEqual(final.quotes,[{id:'new-quote'}]);
   assert.deepEqual(final.leads,[...original.leads,...own]);
   for (const key of ['invoices','customers','projects','bookkeeping','ledgerJournals','settings']) assert.deepEqual(final[key],original[key]);
+  assert.equal(final.activityLog.length,6);
+  const salesEvents = final.activityLog.filter(entry=>entry.actor===sales);
+  assert.equal(salesEvents.length,4);
+  assert.ok(salesEvents.every(entry=>entry.entityId==='new-lead' && entry.label.includes('Test lead')));
+  assert.equal(salesEvents.filter(entry=>entry.action==='created').length,1);
+  assert.ok(salesEvents.some(entry=>entry.label.includes('lost -> qualified')));
+  assert.ok(final.activityLog.every(entry=>entry.actor===design || entry.actor===sales));
 });
 
 test('custom roles, user activation and workspace boundaries are enforced independently of browser state', async (t) => {
