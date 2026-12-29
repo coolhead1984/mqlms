@@ -5002,7 +5002,7 @@ function renderExpenseCategorySettings() {
       [...accounts].sort((a, b) => BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === a.type) - BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === b.type) || a.name.localeCompare(b.name)),
       (entry) => [`<strong>${escapeHtml(entry.name)}</strong>`, escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1]),
         entry.type === 'asset' ? (entry.lifeYears ? `${entry.lifeYears} yr${entry.lifeYears === 1 ? '' : 's'}` : 'Not depreciated') : '—',
-        entry.type === 'expense' ? escapeHtml(entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing sub-head' : 'Unassigned') : '—',
+        entry.type === 'expense' ? ledgerSubheadCell(entry, heads, headNames) : '—',
         `<span class="status-pill ${entry.active ? 'status-paid' : 'status-unpaid'}">${entry.active ? 'Active' : 'Disabled'}</span>`],
       (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}`, 'No ledger accounts yet.')}
     <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
@@ -5077,6 +5077,51 @@ function saveExpenseCategory(form) {
   settingsEditRecord = '';
   showView('settings', { syncDrive: false });
   showToast('Ledger accounts saved. Existing entries are unchanged; reports use current sub-heads.');
+}
+
+// Admins assign any Expense account, including ones created earlier, to a sub-head straight from the ledger list.
+function ledgerSubheadCell(entry, heads, headNames) {
+  const label = entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing sub-head' : 'Unassigned';
+  const choices = heads.filter((head) => head.active || head.id === entry.expenseSubheadId);
+  if (!hasPermission('settings.edit') || !choices.length) return escapeHtml(label);
+  const missing = entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId);
+  return `<select class="form-control ledger-subhead-select" data-ledger-subhead="${escapeHtml(entry.id)}" aria-label="Expense sub-head for ${escapeHtml(entry.name)}">
+    <option value="">Unassigned</option>${missing ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — choose another</option>` : ''}${choices.map((head) =>
+    `<option value="${escapeHtml(head.id)}" ${head.id === entry.expenseSubheadId ? 'selected' : ''}>${escapeHtml(head.name)}${head.active ? '' : ' (disabled)'}</option>`).join('')}</select>`;
+}
+
+function assignLedgerSubhead(accountId, headId) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure ledger accounts.', true);
+  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing ledger accounts.', true);
+  let categories;
+  let accountName = '';
+  try {
+    const current = normalizeExpenseCategories(state.settings.expenseCategories);
+    const existing = current.find((entry) => entry.id === accountId);
+    if (!existing || existing.type !== 'expense') throw new Error('This Expense account is unavailable. Reconnect and review Settings.');
+    if (headId) {
+      const head = normalizeExpenseSubheads(state.settings.expenseSubheads).find((item) => item.id === headId);
+      if (!head || (!head.active && existing.expenseSubheadId !== head.id)) throw new Error('Choose an available expense sub-head.');
+    }
+    if ((existing.expenseSubheadId || '') === headId) return;
+    const { expenseSubheadId: _previous, ...rest } = existing;
+    const entry = { ...rest, ...(headId ? { expenseSubheadId: headId } : {}),
+      updatedAt: new Date(Math.max(Date.now(), existing.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
+    accountName = existing.name;
+    categories = normalizeExpenseCategories([...current.filter((item) => item.id !== entry.id), entry]);
+  } catch (error) {
+    showView('settings', { syncDrive: false });
+    return showToast(error instanceof Error ? error.message : 'Ledger accounts could not be validated.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, expenseCategories: categories, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    showView('settings', { syncDrive: false });
+    return showToast('Ledger account changes could not be saved.', true);
+  }
+  showView('settings', { syncDrive: false });
+  showToast(`${accountName} ${headId ? 'assigned to its sub-head' : 'is now unassigned'}. Reports use the current sub-heads.`);
 }
 
 function ledgerLineMarkup(accounts) {
@@ -16037,6 +16082,7 @@ function refreshProjectList() {
 
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target?.dataset?.ledgerSubhead !== undefined) return assignLedgerSubhead(target.dataset.ledgerSubhead, target.value);
   const phoneProgress = typeof target?.closest === 'function' ? target.closest('[data-phone-progress-form]') : null;
   if (phoneProgress?.dataset?.phoneProgressForm !== undefined
     && (target.dataset?.phoneProgressProject !== undefined || target.name === 'progressMilestone')) {

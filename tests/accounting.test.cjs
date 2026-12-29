@@ -2446,6 +2446,35 @@ test('expense sub-head settings validate assignments, disabled records and faile
   assert.deepEqual(result.old, []);
 });
 
+test('an existing Expense account can be assigned to a sub-head from the ledger list', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeDefaultState(); hasPermission=()=>true; saveState=()=>true; showView=()=>{};
+    let message=''; showToast=(value)=>{message=value;};
+    state.settings.expenseSubheads=[{id:'admin',name:'Administration',active:true,updatedAt:''},{id:'old',name:'Old head',active:false,updatedAt:''}];
+    const office=normalizeExpenseCategories(state.settings.expenseCategories).find((entry)=>entry.type==='expense' && !entry.expenseSubheadId);
+    const income=normalizeExpenseCategories(state.settings.expenseCategories).find((entry)=>entry.type==='income');
+    const html=renderExpenseCategorySettings();
+    assignLedgerSubhead(office.id,'admin');
+    const saved=normalizeExpenseCategories(state.settings.expenseCategories).find((entry)=>entry.id===office.id);
+    assignLedgerSubhead(office.id,'old'); const disabled=message;
+    assignLedgerSubhead(income.id,'admin'); const notExpense=message;
+    const before=JSON.stringify(state.settings); saveState=()=>false;
+    assignLedgerSubhead(office.id,''); const rollback=before===JSON.stringify(state.settings);
+    saveState=()=>true; assignLedgerSubhead(office.id,'');
+    const cleared=normalizeExpenseCategories(state.settings.expenseCategories).find((entry)=>entry.id===office.id);
+    return JSON.stringify({html,officeId:office.id,saved,disabled,notExpense,rollback,cleared});
+  })()`, context));
+  assert.ok(result.html.includes(`data-ledger-subhead="${result.officeId}"`));
+  assert.doesNotMatch(result.html, /<option value="old"/);
+  assert.equal(result.saved.expenseSubheadId, 'admin');
+  assert.equal(result.saved.name.length > 0, true);
+  assert.match(result.disabled, /available expense sub-head/);
+  assert.match(result.notExpense, /Expense account is unavailable/);
+  assert.equal(result.rollback, true);
+  assert.equal(result.cleared.expenseSubheadId, undefined);
+});
+
 test('profit and loss uses current expense sub-heads without changing historical names or totals', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
