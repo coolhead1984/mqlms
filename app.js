@@ -455,6 +455,7 @@ const ACTION_PERMISSIONS = {
   'whatsapp-send': 'whatsapp.send',
   'export-invoice-statement': 'invoices.export',
   'reset-agreement-clauses': 'settings.edit',
+  'generate-invoice-agreement': 'invoices.edit',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
   'delete-customer': window.quoteStudioWebEnabled ? 'customers.delete' : 'customers.edit',
@@ -2159,8 +2160,11 @@ function mergeDriveData(local, remote) {
         throw new Error(`A deleted payment on invoice ${invoice.number} was changed elsewhere. Preserve both copies and resolve the conflict.`);
       }
     }
+    const agreements = [previous.agreement, invoice.agreement].filter(Boolean)
+      .sort((first, second) => String(first.generatedAt).localeCompare(String(second.generatedAt)));
     invoicesByQuoteId.set(key, {
       ...winner,
+      ...(agreements.length ? { agreement: agreements[0] } : {}),
       versions: [...versions.values()],
       editDraft: mergeInvoiceDraft(previous.editDraft, invoice.editDraft, invoice.number),
       deletedPayments: [...deletedPayments.values()],
@@ -3002,6 +3006,7 @@ function hydrateState(value) {
         throw new Error(`A deleted payment on invoice ${entry.number} has conflicting details. Preserve the backup and resolve the conflict.`);
       }
     }
+    const agreement = normalizeInvoiceAgreement(entry.agreement, entry.number);
     const invoice = {
       id: entry.id,
       number: entry.number,
@@ -3009,6 +3014,7 @@ function hydrateState(value) {
       quoteNumber: String(entry.quoteNumber || ''),
       ...(entry.portalProjectId ? { portalProjectId: entry.portalProjectId } : {}),
       ...(entry.projectCostEstimate !== undefined ? { projectCostEstimate: entry.projectCostEstimate } : {}),
+      ...(agreement ? { agreement } : {}),
       issueDate: snapshot.issueDate,
       clientName: snapshot.clientName,
       projectName: snapshot.projectName,
@@ -7856,7 +7862,8 @@ function makeSampleHistory(base) {
     data.quotes.push(quote);
     data.invoices.push({ id: invoiceId, quoteId, quoteNumber: quote.number, number, issueDate: snapshot.issueDate,
       clientName: customer.name, projectName: quote.projectName, snapshot, versions, currentVersionId: versions[versions.length - 1].id,
-      payments, createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
+      payments, agreement: invoiceAgreementRecord(number, base.settings, snapshot.issueDate),
+      createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
       source: 'Sample', googleLocation: customer.googleLocation, salesperson: `sample.sales${index % 3 + 1}`, leadDate: leadRecordDate(customer), status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: convertedLead ? '' : dateDaysAgo(-index), notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
@@ -9089,7 +9096,7 @@ function renderInvoiceDetail(invoice) {
           : hasPermission('projects.edit') && hasPermission('view.invoiceDetails') ? `<button class="button button-secondary" type="button" data-action="create-project-from-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Create project</button>` : '') : ''}
         ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
-        <button class="button" type="button" data-action="open-agreement" data-agreement-source="invoice:${escapeHtml(invoice.id)}">Agreement</button>
+        <button class="button" type="button" data-action="open-agreement" data-agreement-source="invoice:${escapeHtml(invoice.id)}">${invoice.agreement ? `Agreement ${escapeHtml(invoice.agreement.number)}` : 'Agreement'}</button>
         <button class="button button-secondary" type="button" data-action="share-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Share on WhatsApp</button>
         ${whatsAppButton('invoice_pdf', `data-invoice-id="${escapeHtml(invoice.id)}"`)}
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
@@ -10116,14 +10123,58 @@ function agreementClauseList(settings = state.settings) {
   return clauses.length ? clauses : [...DEFAULT_AGREEMENT_CLAUSES];
 }
 
-// Agreements are generated on demand from an invoice snapshot (automatic after conversion) or a quotation.
+// Converting a quotation to an invoice generates its agreement record, freezing the number, date, GSTIN and
+// clauses used at conversion; later Settings changes do not alter an agreement that was already generated.
+function invoiceAgreementRecord(invoiceNumber, settings = state.settings, date = localDateString()) {
+  return { number: `AGR-${invoiceNumber}`, date, generatedAt: new Date().toISOString(), ...currentActor(),
+    companyGstin: normalizeGstin(settings.companyGstin), clauses: agreementClauseList(settings) };
+}
+
+function normalizeInvoiceAgreement(value, invoiceNumber) {
+  if (value === undefined) return undefined;
+  const fail = () => { throw new Error(`Invoice ${invoiceNumber} has an invalid client agreement.`); };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail();
+  const clauses = value.clauses;
+  if (typeof value.number !== 'string' || !value.number || value.number.length > 80
+    || typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.date)
+    || typeof value.generatedAt !== 'string' || !Number.isFinite(Date.parse(value.generatedAt))
+    || (value.companyGstin !== undefined && (typeof value.companyGstin !== 'string' || (value.companyGstin && normalizeGstin(value.companyGstin) !== value.companyGstin)))
+    || !Array.isArray(clauses) || !clauses.length || clauses.length > 200
+    || clauses.some((clause) => typeof clause !== 'string' || !clause.trim())
+    || clauses.join('\n').length > AGREEMENT_CLAUSES_LIMIT) fail();
+  return { number: value.number, date: value.date, generatedAt: value.generatedAt,
+    actor: String(value.actor || ''), actorEmail: String(value.actorEmail || ''),
+    companyGstin: value.companyGstin || '', clauses: clauses.map((clause) => clause.trim()) };
+}
+
+function generateInvoiceAgreement(invoiceId) {
+  const invoice = state.invoices.find((entry) => entry.id === invoiceId);
+  if (!invoice) return showToast('This invoice is no longer available.', true);
+  if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot generate invoice agreements.', true);
+  if (invoice.agreement) return showToast(`Agreement ${invoice.agreement.number} was already generated.`);
+  const previousUpdatedAt = invoice.updatedAt;
+  invoice.agreement = invoiceAgreementRecord(invoice.number);
+  invoice.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    delete invoice.agreement;
+    invoice.updatedAt = previousUpdatedAt;
+    return showToast('The agreement could not be saved.', true);
+  }
+  selectedAgreementSource = `invoice:${invoice.id}`;
+  showView('agreements');
+  showToast(`Agreement ${invoice.agreement.number} was generated.`);
+}
+
+// Invoices carry the agreement generated at conversion; quotations (and invoices created before agreements existed)
+// are prepared from the current Settings until an agreement is generated for them.
 function agreementSource(key) {
   const [kind, id] = String(key || '').split(':');
   if (kind === 'invoice') {
     const invoice = state.invoices.find((entry) => entry.id === id);
     if (!invoice) return null;
     const document = invoice.snapshot;
-    return { key, kind, label: 'Invoice', number: invoice.number, date: invoice.issueDate, document,
+    return { key, kind, label: 'Invoice', number: invoice.number, date: invoice.issueDate, document, invoiceId: invoice.id,
+      record: invoice.agreement || null,
       packageId: document.presentationPackageId, process: document.invoiceProcess?.milestones?.length ? document.invoiceProcess : null,
       signatureImage: document.signatureImage || '1' };
   }
@@ -10159,7 +10210,7 @@ function renderAgreementDocument(source) {
     phone: companyDetails.companyPhone || settings.companyPhone,
     email: companyDetails.companyEmail || settings.companyEmail,
     address: companyDetails.companyAddress || settings.companyAddress,
-    gstin: settings.companyGstin
+    gstin: source.record ? source.record.companyGstin : settings.companyGstin
   };
   const currency = companyDetails.currency;
   const totals = packageQuoteTotals(document, source.packageId);
@@ -10169,13 +10220,15 @@ function renderAgreementDocument(source) {
   const scheduleTotal = schedule.rows.reduce((sum, entry) => sum + entry.cents, 0) / 100;
   const clientName = document.clientName || 'Client';
   const property = document.clientAddress || 'the property address to be confirmed';
-  const agreementDate = formatDate(localDateString());
+  const agreementDate = formatDate(source.record?.date || localDateString());
+  const agreementNumber = source.record?.number || `AGR-${source.number}`;
+  const clauses = source.record?.clauses || agreementClauseList();
   return `<article class="project-invoice-paper agreement-paper" aria-label="Interior design agreement">
     ${renderDocumentWatermark('agreement')}
     <header class="project-invoice-header">
       <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
       <div class="project-invoice-company"><strong>${escapeHtml(company.name)}</strong><span>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</span><span>${escapeHtml(company.address || '')}</span>${company.gstin ? `<span>GSTIN: ${escapeHtml(company.gstin)}</span>` : ''}</div>
-      <div class="project-invoice-title"><strong>INTERIOR DESIGN AGREEMENT</strong><span>Agreement AGR-${escapeHtml(source.number)}</span><span>Dated ${agreementDate}</span></div>
+      <div class="project-invoice-title"><strong>INTERIOR DESIGN AGREEMENT</strong><span>Agreement ${escapeHtml(agreementNumber)}</span><span>Dated ${agreementDate}</span></div>
     </header>
     <p class="agreement-intro">This agreement is made on <strong>${agreementDate}</strong> between <strong>${escapeHtml(company.name)}</strong>${company.gstin ? ` (GSTIN ${escapeHtml(company.gstin)})` : ''}${company.address ? `, ${escapeHtml(company.address)}` : ''} (“the Company”) and <strong>${escapeHtml(clientName)}</strong>${document.clientAddress ? `, ${escapeHtml(document.clientAddress)}` : ''} (“the Client”) for the interior works at ${escapeHtml(property)}, as described in ${escapeHtml(source.label.toLowerCase())} <strong>${escapeHtml(source.number)}</strong>.</p>
     <section class="agreement-parties" aria-label="Parties">
@@ -10202,7 +10255,7 @@ function renderAgreementDocument(source) {
     : '<p class="invoice-process-note">Payments are due as agreed in writing. Set up the payment schedule in Settings › Invoice.</p>'}
     </div>
     <h2>General terms and conditions</h2>
-    <ol class="agreement-clauses">${agreementClauseList().map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
+    <ol class="agreement-clauses">${clauses.map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
     <p class="agreement-intro">Both parties have read and agree to the terms above. The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
     <section class="agreement-signatures" aria-label="Signatures">
       <div class="agreement-signature">
@@ -10225,7 +10278,7 @@ function renderAgreementDocument(source) {
 function agreementSourceKeys() {
   const invoices = hasPermission('view.invoiceDetails')
     ? [...state.invoices].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((invoice) => ({
-      key: `invoice:${invoice.id}`, label: `${invoice.number} · ${invoice.clientName || invoice.snapshot?.clientName || 'Customer'}` }))
+      key: `invoice:${invoice.id}`, label: `${invoice.agreement?.number || invoice.number} · ${invoice.clientName || invoice.snapshot?.clientName || 'Customer'}${invoice.agreement ? '' : ' · not generated yet'}` }))
     : [];
   const quotes = hasPermission('view.quoteDetails')
     ? [...state.quotes].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((quote) => ({
@@ -10248,15 +10301,18 @@ function renderAgreements() {
       preview = `<p class="report-notice">${escapeHtml(error instanceof Error ? error.message : 'The agreement could not be prepared.')}</p>`;
     }
   }
+  const legacyInvoice = source?.kind === 'invoice' && !source.record;
   return `<div class="page-heading">
-      <div><p class="eyebrow">Utilities</p><h1>Agreements</h1><p>Client agreements with your GSTIN, the highlighted payment schedule, general clauses and signatures. Every invoice has its agreement ready automatically; you can also prepare one from a quotation.</p></div>
-      ${source ? `<div class="print-actions"><button class="button button-primary" type="button" data-action="export-agreement-pdf" data-agreement-source="${escapeHtml(source.key)}">Export agreement PDF</button></div>` : ''}
+      <div><p class="eyebrow">Utilities</p><h1>Agreements</h1><p>Client agreements with your GSTIN, the highlighted payment schedule, general clauses and signatures. Converting a quotation to an invoice generates its agreement automatically; you can also prepare one from a quotation.</p></div>
+      ${source ? `<div class="print-actions">${legacyInvoice ? `<button class="button" type="button" data-action="generate-invoice-agreement" data-invoice-id="${escapeHtml(source.invoiceId)}" data-required-permission="invoices.edit">Generate agreement</button>` : ''}<button class="button button-primary" type="button" data-action="export-agreement-pdf" data-agreement-source="${escapeHtml(source.key)}">Export agreement PDF</button></div>` : ''}
     </div>
     ${keys.length ? `<label class="field-group agreement-source-picker"><span class="field-label">Agreement for</span><select class="form-control" data-agreement-source-select>
       ${invoices.length ? `<optgroup label="Invoices (generated on conversion)">${invoices.map(option).join('')}</optgroup>` : ''}
       ${quotes.length ? `<optgroup label="Quotations">${quotes.map(option).join('')}</optgroup>` : ''}
     </select></label>` : ''}
-    ${state.settings.companyGstin ? '' : '<p class="field-help">Add your GST number in Settings › Studio to print it on agreements.</p>'}
+    ${source?.record ? `<p class="field-help">Generated ${escapeHtml(formatDate(source.record.date))}${source.record.actor ? ` by ${escapeHtml(source.record.actor)}` : ''} when ${escapeHtml(source.number)} was created. Its date, GSTIN and clauses stay as generated; amounts and the payment schedule follow the invoice.</p>` : ''}
+    ${legacyInvoice ? '<p class="field-help">This invoice was created before agreements were generated on conversion. The preview uses the current Settings; use Generate agreement to save it to the invoice.</p>' : ''}
+    ${!source?.record && !state.settings.companyGstin ? '<p class="field-help">Add your GST number in Settings › Studio to print it on agreements.</p>' : ''}
     ${source?.kind === 'quote' && !source.document.presentationPackageId ? '<p class="field-help">This quotation has several packages; the agreement uses its selected package. Convert it to a single-package quotation for a fixed scope.</p>' : ''}
     ${preview}`;
 }
@@ -10276,7 +10332,7 @@ function exportAgreementPdf(key) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The agreement could not be prepared.', true);
   }
-  return exportPaymentStatementPdf(markup, 'Agreement', `AGR-${source.number}`, source.document.clientName);
+  return exportPaymentStatementPdf(markup, 'Agreement', source.record?.number || `AGR-${source.number}`, source.document.clientName);
 }
 
 function renderProjectInvoice(project) {
@@ -12918,6 +12974,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
       snapshot: JSON.parse(JSON.stringify(normalizedSnapshot))
     }],
     payments: [],
+    agreement: invoiceAgreementRecord(invoiceNumber, state.settings, normalizedSnapshot.issueDate),
     createdAt: now,
     updatedAt: now
   };
@@ -12958,7 +13015,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   showView('invoice');
   showToast(`${portalProjectId
     ? `${invoice.number} was created from quotation ${quote.number}. The project and customer link will be created when the cloud save completes.`
-    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`} Its client agreement is ready under Utilities › Agreements.`);
+    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`} Client agreement ${invoice.agreement.number} was generated — open it with Agreement on the invoice or in Utilities › Agreements.`);
 }
 
 function readInvoiceDraftItems() {
@@ -15601,6 +15658,7 @@ function handleAction(button) {
     return showView('agreements');
   }
   if (action === 'export-agreement-pdf') return exportAgreementPdf(button.dataset.agreementSource);
+  if (action === 'generate-invoice-agreement') return generateInvoiceAgreement(button.dataset.invoiceId);
   if (action === 'reset-agreement-clauses') {
     if (!window.confirm('Replace the agreement clauses with the standard interior design clauses?')) return;
     state.settings.agreementClauses = DEFAULT_AGREEMENT_CLAUSES.join('\n');

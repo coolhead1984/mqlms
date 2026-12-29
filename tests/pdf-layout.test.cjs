@@ -1066,18 +1066,31 @@ test('client agreements carry the GSTIN, highlighted payment schedule, clauses, 
     state.settings.agreementClauses = 'Clause one <b>\\n\\nClause two';
     state.settings.watermarks.agreement = { ...defaultWatermark(), mode: 'text', text: 'AGREEMENT COPY', updatedAt: '' };
     const invoice = state.invoices[0];
+    const sampleRecord = Boolean(invoice.agreement);
+    delete invoice.agreement;
     const quote = state.quotes[0];
     const invoiceAgreement = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
     const quoteAgreement = renderAgreementDocument(agreementSource('quote:' + quote.id));
+    const legacyView = renderAgreements();
     let exported = null;
     exportPaymentStatementPdf = (...args) => { exported = args; };
     handleAction({ dataset: { action: 'export-agreement-pdf', agreementSource: 'invoice:' + invoice.id } });
     state.settings.agreementClauses = '';
     const defaults = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
-    return JSON.stringify({ gstin: state.settings.companyGstin, invalid, invoiceAgreement, quoteAgreement, defaults,
+    saveState = () => true; showView = () => {}; showToast = () => {};
+    handleAction({ dataset: { action: 'generate-invoice-agreement', invoiceId: invoice.id } });
+    return JSON.stringify({ gstin: state.settings.companyGstin, invalid, invoiceAgreement, quoteAgreement, defaults, sampleRecord, legacyView,
+      generated: invoice.agreement, selected: selectedAgreementSource, invoiceId: invoice.id,
       exported: exported && exported.slice(1), invoiceNumber: invoice.number, quoteNumber: quote.number,
       watermarkKeys: WATERMARK_DOCUMENTS.map(([key]) => key), view: renderAgreements() });
   })()`, context));
+  assert.equal(result.sampleRecord, true);
+  assert.match(result.legacyView, /data-action="generate-invoice-agreement"/);
+  assert.equal(result.generated.number, `AGR-${result.invoiceNumber}`);
+  assert.match(result.generated.clauses[0], /Scope of work:/);
+  assert.equal(result.selected, `invoice:${result.invoiceId}`);
+  assert.doesNotMatch(result.view, /data-action="generate-invoice-agreement"/);
+  assert.match(result.view, /Generated .* when/);
   assert.equal(result.gstin, '29ABCDE1234F1Z5');
   assert.equal(result.invalid, '');
   assert.ok(result.watermarkKeys.includes('agreement'));

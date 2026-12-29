@@ -900,6 +900,44 @@ test('non-final invoice creation requires confirmation and leaves the quotation 
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
 });
 
+test('converting a quotation to an invoice generates and keeps its client agreement', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.settings.companyGstin = '29ABCDE1234F1Z5';
+    state.settings.agreementClauses = 'Clause at conversion';
+    const source = state.quotes[0];
+    currentView = 'invoice-conversion';
+    validateForPrint = () => true;
+    window.confirm = () => true;
+    let toast = '';
+    showToast = (message) => { toast = message; };
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id);
+    const invoice = state.invoices[0];
+    const generated = JSON.parse(JSON.stringify(invoice.agreement));
+    state.settings.companyGstin = '';
+    state.settings.agreementClauses = 'Changed later';
+    const html = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
+    const restored = hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].agreement;
+    let invalid = '';
+    try { hydrateState({ ...JSON.parse(JSON.stringify(state)), invoices: [{ ...JSON.parse(JSON.stringify(invoice)), agreement: { number: 'x' } }] }); }
+    catch (error) { invalid = error.message; }
+    return JSON.stringify({ generated, number: invoice.number, issueDate: invoice.issueDate, toast, html, restored, invalid });
+  })()`, context));
+  assert.equal(result.generated.number, `AGR-${result.number}`);
+  assert.equal(result.generated.date, result.issueDate);
+  assert.equal(result.generated.companyGstin, '29ABCDE1234F1Z5');
+  assert.deepEqual(result.generated.clauses, ['Clause at conversion']);
+  assert.match(result.toast, new RegExp(`Client agreement AGR-${result.number} was generated`));
+  assert.match(result.html, /GSTIN 29ABCDE1234F1Z5/);
+  assert.match(result.html, /<li>Clause at conversion<\/li>/);
+  assert.doesNotMatch(result.html, /Changed later/);
+  assert.deepEqual(result.restored, result.generated);
+  assert.match(result.invalid, /invalid client agreement/);
+});
+
 test('invoice conversion uses quotation customer and contact details without prompting for another customer', () => {
   const context = appContext();
   vm.runInContext(`
