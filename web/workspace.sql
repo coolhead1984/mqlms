@@ -431,7 +431,7 @@ as $$ select
       where key <> all(array['roleAssignments','googleDriveClientId']) and (
         access ? 'settings' or key = any(array['companyName','currency'])
         or (access ?| array['quotes','invoices'] and key = any(array[
-          'companyEmail','companyPhone','companyAddress','defaultValidity','defaultTax','authorizedSignatureImage',
+          'companyEmail','companyPhone','companyAddress','companyGstin','agreementClauses','agreementTemplate','defaultValidity','defaultTax','authorizedSignatureImage',
           'authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
           'quotationTemplate','invoiceTemplate','watermarks','terms','termsHtml','termsImage','termsImageUpdatedAt','packages','items']))
         or (access ? 'catalog' and key = any(array['packages','items']))
@@ -487,7 +487,7 @@ begin
             (select coalesce(jsonb_object_agg(setting.key, setting.value), '{}'::jsonb)
              from jsonb_each(coalesce(workspace.data -> 'settings', '{}'::jsonb)) as setting
              where setting.key = any (array[
-               'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency',
+               'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'companyGstin', 'agreementClauses', 'agreementTemplate', 'currency',
                'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2',
                'instagramQrImage', 'instagramQrUpdatedAt', 'googleMapsQrImage', 'googleMapsQrUpdatedAt',
                'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess',
@@ -523,7 +523,7 @@ begin
   end if;
   if patch ? 'settings' then
     settings_keys := case when access ->> 'settings' = 'edit' then array[
-      'companyName','companyEmail','companyPhone','companyAddress','currency','defaultValidity','defaultTax',
+      'companyName','companyEmail','companyPhone','companyAddress','companyGstin','agreementClauses','agreementTemplate','currency','defaultValidity','defaultTax',
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
@@ -579,6 +579,18 @@ begin
       or exists(select 1 from jsonb_array_elements(previous->'bookkeeping'->'entries') old
         where not exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry where entry=old))) then
       raise exception 'Only Admin can reset opening balances or remove/change bookkeeping history; add reversals instead' using errcode='42501';
+    end if;
+    if exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry
+      where not exists(select 1 from jsonb_array_elements(coalesce(previous->'bookkeeping'->'entries','[]')) old where old=entry)
+        and (entry->>'type'='day-close' or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') target
+          where target->>'id'=entry->>'targetId' and target->>'type'='day-close')))) then
+      raise exception 'Only Admin can close or reopen bookkeeping days' using errcode='42501';
+    end if;
+    if exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry
+      where not exists(select 1 from jsonb_array_elements(coalesce(previous->'bookkeeping'->'entries','[]')) old where old=entry)
+        and (coalesce(entry->>'sourceId','') like 'balance-adjustment-%' or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') target
+          where target->>'id'=entry->>'targetId' and coalesce(target->>'sourceId','') like 'balance-adjustment-%')))) then
+      raise exception 'Only Admin can record or reverse bank/cash balance adjustments' using errcode='42501';
     end if;
   end if;
   if previous->'ledgerEnabled' = 'true'::jsonb and patch ?| array['invoices','deletedInvoiceIds']
@@ -847,16 +859,19 @@ begin
   if workspace_data ? 'inventory' then
     if jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
       or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
-      or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array' then
-      raise exception 'Factory inventory data is invalid' using errcode='22023';
+      or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
+      or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array' then
+      raise exception 'Stock register data is invalid' using errcode='22023';
     end if;
     if old_data ? 'inventory' and old_data->'inventory' is distinct from workspace_data->'inventory'
       and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
       and (exists(select 1 from jsonb_array_elements(old_data->'inventory'->'items') old
           where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'items') item where item=old))
         or exists(select 1 from jsonb_array_elements(old_data->'inventory'->'movements') old
-          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))) then
-      raise exception 'Factory inventory history cannot be removed or changed; record a correction instead' using errcode='42501';
+          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))
+        or exists(select 1 from jsonb_array_elements(coalesce(old_data->'inventory'->'prices', '[]'::jsonb)) old
+          where not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) price where price=old))) then
+      raise exception 'Stock register history cannot be removed or changed; record a correction instead' using errcode='42501';
     end if;
   end if;
   if ctx = 'real' then
@@ -953,6 +968,7 @@ begin
     or jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
     or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
     or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
+    or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array'
     or jsonb_typeof(workspace_data->'bookkeeping') not in ('object','null')
     or not workspace_data ? 'bookkeeping'
     or jsonb_typeof(workspace_data->'nextSequence') is distinct from 'number'
@@ -1306,6 +1322,27 @@ begin
       insert into public.quote_studio_portal_assignments(project_id, user_id) values (project_id, auth.uid());
     end if;
   end loop;
+  -- Linked invoice employees (Settings > Invoice) on a new or changed escalation matrix get Site work access.
+  insert into public.quote_studio_portal_assignments(project_id, user_id)
+  select distinct linked.project_id, linked.user_id from (
+    select inv.value->>'portalProjectId' as project_id,
+      case when emp.value->>'userId' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+        then (emp.value->>'userId')::uuid end as user_id
+    from jsonb_array_elements(new_invoices) as inv(value)
+    cross join lateral jsonb_array_elements(case when jsonb_typeof(inv.value->'snapshot'->'escalation') = 'array'
+      then inv.value->'snapshot'->'escalation' else '[]'::jsonb end) as esc(value)
+    join jsonb_array_elements(case when jsonb_typeof(saved->'settings'->'invoiceTeam'->'employees') = 'array'
+      then saved->'settings'->'invoiceTeam'->'employees' else '[]'::jsonb end) as emp(value)
+      on emp.value->>'id' = esc.value->>'employeeId'
+    where inv.value ? 'portalProjectId'
+      and inv.value->'snapshot'->'escalation' is distinct from (select old_invoice.value->'snapshot'->'escalation'
+        from jsonb_array_elements(old_invoices) as old_invoice(value) where old_invoice.value->>'id' = inv.value->>'id' limit 1)
+  ) linked
+  where linked.user_id is not null
+    and exists (select 1 from public.quote_studio_portal_projects p where p.project_id = linked.project_id)
+    and exists (select 1 from public.quote_studio_identity_for_user(linked.user_id) i
+      where i.workspace = 'real' and i.role in ('designer', 'site_engineer'))
+  on conflict do nothing;
 end; $$;
 revoke all on function public.quote_studio_prepare_invoice_projects(jsonb,jsonb),
   public.quote_studio_register_invoice_projects(jsonb,jsonb) from public, anon, authenticated;
@@ -1514,6 +1551,21 @@ begin
   return jsonb_build_object('projectName', project->>'name', 'clientName', project->>'clientName',
     'companyName', contents->'settings'->>'companyName', 'currency', contents->'settings'->>'currency',
     'update', portal.public_update, 'reminderAmount', portal.reminder_amount, 'reminderMessage', portal.reminder_message,
+    -- Milestone progress recorded in Projects; internal notes are never exposed to customers.
+    'progress', coalesce((select jsonb_agg(jsonb_build_object('date', e->>'date',
+        'milestone', coalesce((select m->>'name' from jsonb_array_elements(case when jsonb_typeof(contents->'settings'->'projectMilestones') = 'array'
+          then contents->'settings'->'projectMilestones' else '[]'::jsonb end) m
+          where m->>'id' = e->>'milestoneId' and jsonb_typeof(m->'name') = 'string' limit 1),
+          regexp_replace(e->>'milestoneLabel', '^P[0-9]+ - ', '')),
+        'workPercent', (e->>'workPercent')::numeric)
+      order by e->>'date', coalesce(e->>'at', ''), e->>'id')
+      from jsonb_array_elements(case when jsonb_typeof(project->'progress'->'history') = 'array'
+        then project->'progress'->'history' else '[]'::jsonb end) e
+      where jsonb_typeof(e) = 'object' and coalesce(e->>'date', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        and jsonb_typeof(e->'id') = 'string' and jsonb_typeof(e->'milestoneLabel') = 'string'
+        and jsonb_typeof(e->'workPercent') = 'number' and (e->>'workPercent')::numeric between 0 and 100
+        and not coalesce(case when jsonb_typeof(project->'progress'->'deletedIds') = 'array'
+          then project->'progress'->'deletedIds' else '[]'::jsonb end ? (e->>'id'), false)), '[]'::jsonb),
     'updates', coalesce((select jsonb_agg(jsonb_build_object('message', u.message, 'createdAt', u.created_at)
       order by u.created_at desc, u.id desc) from public.quote_studio_portal_updates u
       where u.project_id = portal.project_id), '[]'::jsonb));

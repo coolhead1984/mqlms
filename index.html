@@ -60,10 +60,6 @@
           <span>Projects</span>
           <span class="nav-count" id="projectCount">0</span>
         </button>
-        <button class="nav-link" type="button" data-nav="inventory" title="Factory inventory">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9 12 4l9 5v10H3zM3 9h18M8 19v-6h8v6"/></svg>
-          <span>Factory inventory</span>
-        </button>
         <button class="nav-link" type="button" data-nav="bookkeeping" title="Bookkeeping">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h4M15 13h2M7 17h4M15 17h2"/></svg>
           <span>Bookkeeping</span>
@@ -72,10 +68,31 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M6 17v-5M12 17V5M18 17V9"/></svg>
           <span>Reports</span>
         </button>
-        <button class="nav-link" type="button" data-nav="catalog" title="Line item library">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h7v6H4zM14 14h6v6h-6z"/><path d="M9 7h.01M16 17h.01"/></svg>
-          <span>Line item library</span>
-        </button>
+        <div class="nav-group" id="utilityNavigation" hidden>
+          <button class="nav-link nav-group-toggle" id="utilityNavToggle" type="button" data-action="toggle-utility-nav" aria-expanded="false" aria-controls="utilityNavItems" title="Utilities">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6a5 5 0 0 0-7 6L3 16l5 5 4-4a5 5 0 0 0 6-7l-3 3-3-3z"/></svg>
+            <span>Utilities</span>
+            <svg class="nav-group-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <div class="nav-group-items" id="utilityNavItems" hidden>
+            <button class="nav-link" type="button" data-nav="inventory" title="Stock Register">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9 12 4l9 5v10H3zM3 9h18M8 19v-6h8v6"/></svg>
+              <span>Stock Register</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="stock-library" title="Stock item library">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4H4zM4 11h16v4H4zM4 17h16v3H4z"/><path d="M8 7h.01M8 13h.01"/></svg>
+              <span>Stock item library</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="catalog" title="Line item library">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h7v6H4zM14 14h6v6h-6z"/><path d="M9 7h.01M16 17h.01"/></svg>
+              <span>Line item library</span>
+            </button>
+            <button class="nav-link" type="button" data-nav="agreements" title="Agreements">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h7M9 16h4M14 18l1.5 1.5L19 16"/></svg>
+              <span>Agreements</span>
+            </button>
+          </div>
+        </div>
         <button class="nav-link" type="button" data-nav="settings" title="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .1v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.1l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.1-3h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .1-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.1v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .1l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .1 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-1.1 1.9Z"/></svg>
           <span>Settings</span>
@@ -123,19 +140,27 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l5 5v12a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v6h6M9 14h7M9 17h7"/></svg>
         <span>Quotes</span>
       </button>
+      <button class="mobile-nav-link mobile-nav-phone-only" type="button" data-nav="invoices">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/></svg>
+        <span>Invoices</span>
+      </button>
       <button class="mobile-nav-link" type="button" data-nav="leads">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1zM16 5.5a3 3 0 0 1 0 5.8M17 14a4.5 4.5 0 0 1 3.5 4.4v.6h-3"/></svg>
         <span>Leads</span>
       </button>
-      <button class="mobile-nav-link" type="button" data-nav="projects">
+      <button class="mobile-nav-link mobile-nav-tablet-only" type="button" data-nav="projects">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h6M7 16h3"/></svg>
         <span>Projects</span>
       </button>
-      <button class="mobile-nav-link" type="button" data-action="toggle-sidebar">
+      <button class="mobile-nav-link" type="button" data-action="phone-more">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
         <span>More</span>
       </button>
     </nav>
+    <button class="phone-quick-fab" id="phoneQuickFab" type="button" data-action="phone-quick-menu" aria-label="Quick add" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <div class="phone-sheet" id="phoneSheet" hidden></div>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

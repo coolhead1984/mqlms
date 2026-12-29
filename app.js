@@ -92,8 +92,10 @@ const PROJECT_STAGES = [
   ['on_hold', 'On hold']
 ];
 const BOOK_ACCOUNT_TYPES = [['expense', 'Expense'], ['income', 'Income'], ['liability', 'Liability'], ['asset', 'Asset']];
+const INVOICE_TEAM_LOGIN_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
 const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
+const ENTRY_PROJECT_NOT_NEEDED = 'Not needed – General sub-head';
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
 const BOOK_ASSET_TYPES = ['asset-buy', 'asset-sell'];
 const BOOK_OWNER_ACCOUNT_ID = 'owner-account';
@@ -127,7 +129,36 @@ const WATERMARK_DOCUMENTS = [
   ['quotation', 'Quotation'],
   ['invoice', 'Invoice'],
   ['invoiceStatement', 'Invoice payment statement'],
-  ['projectStatement', 'Project payment statement']
+  ['projectStatement', 'Project payment statement'],
+  ['agreement', 'Agreement']
+];
+const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const AGREEMENT_CLAUSES_LIMIT = 12000;
+const DEFAULT_AGREEMENT_CLAUSES = [
+  'Scope of work: The Company will design, supply and execute the interior works described in the referenced quotation or invoice. Any work not listed there is outside the scope of this agreement.',
+  'Payments: The Client will pay each instalment of the payment schedule on reaching its milestone. Work on the next stage starts only after the due instalment is received.',
+  'Design approval: The Client will approve drawings, 3D views, materials and finishes in writing before production. Changes requested after approval may change the cost and the timeline.',
+  'Variations: Additional work or changes in quantity, specification or finish will be quoted separately and carried out only after the Client approves the revised cost in writing.',
+  'Materials and brands: Materials, finishes and brands will be as specified. If a specified item is unavailable, the Company may offer an equivalent of the same or better quality with the Client\'s consent.',
+  'Timeline: The Company will make every effort to complete the work in the agreed time. Delays caused by late payments, late approvals, design changes, site unavailability or events beyond the Company\'s control will extend the timeline accordingly.',
+  'Site readiness and access: The Client will provide a ready site with access, electricity, water, storage space and any society or building permissions needed for the work during agreed working hours.',
+  'Natural variations: Wood grain, stone, veneer, fabric and colour shades are natural materials and may vary slightly from samples and photographs. Such variation is not a defect.',
+  'Warranty: Workmanship is covered for the period stated in the quotation or invoice. Manufacturer warranties apply to hardware, appliances and branded products. Damage from misuse, water, pests or alterations by others is not covered.',
+  'Handover: The Client will inspect the work at handover and list any snags in writing. The Company will attend to genuine snags within a reasonable time. Final payment is due on handover.',
+  'Cancellation: If the Client cancels after work or orders have started, payments made towards design, materials ordered and work completed are not refundable, and any further costs already incurred are payable.',
+  'Design ownership: Drawings, 3D designs and concepts remain the intellectual property of the Company and may not be used for any other project without written consent. The Company may photograph the finished work for its portfolio without showing personal details.',
+  'Taxes: GST and other applicable taxes are charged as shown in the quotation or invoice and are payable by the Client.',
+  'Disputes: The parties will first try to resolve any dispute through discussion. Unresolved disputes are subject to the jurisdiction of the courts where the Company\'s office is located.'
+];
+// Editable wording of the client agreement template: [key, label, max length, standard text]. Party, invoice, customer,
+// site, amount and schedule details are filled from the invoice or quotation and are never part of the editable template.
+const AGREEMENT_TEMPLATE_FIELDS = [
+  ['title', 'Document title', 80, 'INTERIOR DESIGN AGREEMENT'],
+  ['scheduleHeading', 'Payment schedule heading', 80, 'Payment schedule'],
+  ['paymentNote', 'Note below the payment schedule', 600, 'The Client agrees to pay each instalment when its milestone is reached. Percentages apply to the agreement value including tax.'],
+  ['termsHeading', 'Terms and conditions heading', 80, 'General terms and conditions'],
+  ['closing', 'Closing statement', 600, 'Both parties have read and agree to the terms above.'],
+  ['footer', 'Footer', 300, 'This agreement is signed in two copies, one for each party.']
 ];
 const WATERMARK_POSITIONS = [
   ['top-left', 'Top left', 'left', 'top'], ['top', 'Top center', 'center', 'top'], ['top-right', 'Top right', 'right', 'top'],
@@ -393,6 +424,8 @@ function permissionForView(view) {
     leads: 'view.leads',
     projects: 'view.projects',
     inventory: 'view.inventory',
+    'stock-library': 'view.inventory',
+    agreements: hasPermission('view.invoiceDetails') ? 'view.invoiceDetails' : 'view.quoteDetails',
     reports: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.reports' : 'view.dashboard',
     bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
@@ -431,6 +464,8 @@ const ACTION_PERMISSIONS = {
   'share-invoice-pdf': 'invoices.export',
   'whatsapp-send': 'whatsapp.send',
   'export-invoice-statement': 'invoices.export',
+  'reset-agreement-clauses': 'settings.edit',
+  'generate-invoice-agreement': 'invoices.edit',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
   'delete-customer': window.quoteStudioWebEnabled ? 'customers.delete' : 'customers.edit',
@@ -452,6 +487,12 @@ const ACTION_PERMISSIONS = {
   'export-vendors-csv': 'view.settings',
   'download-vendors-template': 'settings.edit',
   'choose-vendors-csv': 'settings.edit',
+  'export-inventory-csv': 'view.inventory',
+  'download-inventory-template': 'inventory.edit',
+  'choose-inventory-csv': 'inventory.edit',
+  'add-stock-item': 'inventory.edit',
+  'edit-stock-item': 'inventory.edit',
+  'cancel-stock-item': 'view.inventory',
   'new-lead': 'leads.edit',
   'edit-lead': 'leads.edit',
   'use-lead-location': 'leads.edit',
@@ -509,6 +550,7 @@ const ACTION_PERMISSIONS = {
   'business-report-tab': 'view.dashboard',
   'bookkeeping-tab': 'view.accounting',
   'bookkeeping-void': 'accounting.edit',
+  'bookkeeping-reopen-day': '*',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
   'payment-inbox-review': 'accounting.edit',
@@ -531,13 +573,14 @@ const ACTION_PERMISSIONS = {
 
 function permissionForInput(target) {
   if (target.dataset.vendorImport !== undefined) return 'settings.edit';
+  if (target.dataset.inventoryImport !== undefined) return 'inventory.edit';
   if (target.dataset.bulkSelect !== undefined || target.dataset.bulkSelectAll !== undefined) {
     return currentView === 'invoices' ? 'invoices.edit' : 'quotes.edit';
   }
   if (target.closest('#customerForm') || target.closest('[data-inline-customer]')) return 'customers.edit';
   if (target.dataset.customerSelect !== undefined) return currentView === 'invoice' || currentView === 'invoice-conversion' ? 'invoices.edit' : 'quotes.edit';
-  if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]')) return 'leads.edit';
-  if (target.closest('#projectForm')) return 'projects.edit';
+  if (target.closest('#leadForm') || target.closest('[data-sales-followup-form]') || target.closest('[data-phone-lead-form]')) return 'leads.edit';
+  if (target.closest('#projectForm') || target.closest('[data-phone-progress-form]')) return 'projects.edit';
   if (target.closest('[data-inventory-form]')) return 'inventory.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]') || target.closest('[data-payment-inbox-form]') || target.closest('[data-payment-inbox-paste]')) return 'accounting.edit';
@@ -552,12 +595,14 @@ function permissionForInput(target) {
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
-  if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm')) return 'invoices.edit';
-  if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined) return 'invoices.edit';
+  if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm') || target.closest('[data-phone-quick="payment"]')) return 'invoices.edit';
+  if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined
+    || target.dataset.invoiceAddress !== undefined || target.dataset.invoiceLocation !== undefined) return 'invoices.edit';
   if (target.closest('#roleAssignmentForm') || target.closest('#salesExecutiveForm') || target.closest('#leadStageForm') || target.closest('[data-document-template-form]') || target.closest('[data-watermark-form]')
     || target.closest('#termsEditor')
     || target.dataset.termsColor !== undefined
     || target.dataset.settingField
+    || target.dataset.agreementTemplateField
     || target.dataset.packageField
     || target.dataset.packageFinishOptionName !== undefined
     || target.dataset.packageFinishOptionDescription !== undefined
@@ -966,10 +1011,12 @@ function normalizeExpenseSubheads(value = []) {
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
       || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
+      || (entry.general !== undefined && typeof entry.general !== 'boolean')
       || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
       throw new Error('Enter a valid expense sub-head name and availability.');
     }
-    return { id: entry.id, name: entry.name.trim(), active: entry.active, updatedAt: entry.updatedAt };
+    // General sub-heads (office, admin) never link entries to a project; every other expense needs one.
+    return { id: entry.id, name: entry.name.trim(), active: entry.active, ...(entry.general ? { general: true } : {}), updatedAt: entry.updatedAt };
   });
   if (new Set(heads.map((entry) => entry.id)).size !== heads.length
     || new Set(heads.map((entry) => entry.name.toLocaleLowerCase())).size !== heads.length) {
@@ -988,6 +1035,13 @@ function mergeExpenseSubheads(local, remote) {
     if (!previous || entry.updatedAt > previous.updatedAt) heads.set(entry.id, entry);
   }
   return normalizeExpenseSubheads([...heads.values()]);
+}
+
+// Income and expense entries must name a project, except expenses whose ledger sits under a General sub-head.
+function ledgerProjectRule(kind, ledger, heads = normalizeExpenseSubheads(state.settings.expenseSubheads)) {
+  if (kind === 'income') return 'required';
+  if (kind !== 'expense') return 'none';
+  return heads.find((head) => head.id === ledger?.expenseSubheadId)?.general ? 'none' : 'required';
 }
 
 // Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense, Liability or Asset account.
@@ -1061,7 +1115,7 @@ function normalizeBookkeeping(value) {
   if (ids.has(BOOK_OWNER_ACCOUNT_ID)) throw new Error('Owner account is reserved for personal payments, not a business bank account.');
   const accountDates = new Map(accounts.map((account) => [account.id, account.openingDate || value.openingDate]));
   accountDates.set(BOOK_OWNER_ACCOUNT_ID, value.openingDate);
-  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES];
+  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'day-close'];
   const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
@@ -1090,6 +1144,15 @@ function normalizeBookkeeping(value) {
     if (entry.lifeMonths !== undefined) {
       if (entry.type !== 'asset-buy' || !Number.isInteger(entry.lifeMonths) || entry.lifeMonths < 0 || entry.lifeMonths > BOOK_ASSET_MAX_LIFE_YEARS * 12) invalid();
       links.lifeMonths = entry.lifeMonths;
+    }
+    if ((entry.counts !== undefined) !== (entry.type === 'day-close')) invalid();
+    if (entry.type === 'day-close') {
+      if (entry.amountCents !== 0 || entry.accountId || !Array.isArray(entry.counts) || !entry.counts.length || entry.counts.length > accounts.length) invalid();
+      links.counts = entry.counts.map((count) => {
+        if (!count || !ids.has(count.accountId) || !Number.isSafeInteger(count.cents) || Math.abs(count.cents) > ACCOUNTING_MAX_CENTS) invalid();
+        return { accountId: count.accountId, cents: count.cents };
+      });
+      if (new Set(links.counts.map((count) => count.accountId)).size !== links.counts.length) invalid();
     }
     if (entry.type === 'asset-buy' && (links.lifeMonths === undefined || entry.amountCents <= 0
       || (entry.date < value.openingDate ? entry.accountId !== '' : !ids.has(entry.accountId) && !ownerPayment))) invalid();
@@ -1169,18 +1232,19 @@ function inventoryQuantity(value, allowZero = false) {
 }
 
 function normalizeInventory(value) {
-  if (value === undefined) return { items: [], movements: [] };
-  if (!value || !Array.isArray(value.items) || !Array.isArray(value.movements)) throw new Error('Factory inventory data is invalid.');
+  if (value === undefined) return { items: [], movements: [], prices: [] };
+  if (!value || !Array.isArray(value.items) || !Array.isArray(value.movements)
+    || (value.prices !== undefined && !Array.isArray(value.prices))) throw new Error('Stock register data is invalid.');
   const ids = new Set(), names = new Set();
   const items = value.items.map((item) => {
     if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 260
       || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120
       || !INVENTORY_CATEGORIES.includes(item.category)
       || typeof item.unit !== 'string' || !item.unit.trim() || item.unit.length > 30) {
-      throw new Error('Factory inventory contains an invalid item.');
+      throw new Error('Stock register contains an invalid item.');
     }
     const key = `${item.name.trim().toLocaleLowerCase()}\u0000${item.unit.trim().toLocaleLowerCase()}`;
-    if (ids.has(item.id) || names.has(key)) throw new Error('Factory inventory contains duplicate items.');
+    if (ids.has(item.id) || names.has(key)) throw new Error('Stock register contains duplicate items.');
     ids.add(item.id);
     names.add(key);
     return { id: item.id, name: item.name.trim(), category: item.category, unit: item.unit.trim() };
@@ -1194,7 +1258,7 @@ function normalizeInventory(value) {
       || typeof entry.project !== 'string' || entry.project.length > 120
       || typeof entry.notes !== 'string' || entry.notes.length > 300
       || typeof entry.actor !== 'string' || entry.actor.length > 200) {
-      throw new Error('Factory inventory contains an invalid stock movement.');
+      throw new Error('Stock register contains an invalid stock movement.');
     }
     movementIds.add(entry.id);
     return { id: entry.id, itemId: entry.itemId, type: entry.type, quantity: entry.quantity,
@@ -1211,7 +1275,18 @@ function normalizeInventory(value) {
     if (!Number.isSafeInteger(balance) || balance < 0) throw new Error('Stock cannot become negative. Review the movement dates and quantities.');
     balances.set(entry.itemId, balance);
   }
-  return { items, movements };
+  const priceIds = new Set();
+  const prices = (value.prices || []).map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 260 || priceIds.has(entry.id)
+      || !ids.has(entry.itemId) || !Number.isSafeInteger(entry.amount) || entry.amount < 0 || entry.amount > ACCOUNTING_MAX_CENTS
+      || !validAccountingDate(entry.date) || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt))
+      || typeof entry.actor !== 'string' || entry.actor.length > 200) {
+      throw new Error('Stock register contains an invalid price.');
+    }
+    priceIds.add(entry.id);
+    return { id: entry.id, itemId: entry.itemId, amount: entry.amount, date: entry.date, createdAt: entry.createdAt, actor: entry.actor };
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  return { items, movements, prices };
 }
 
 function mergeInventory(local, remote) {
@@ -1220,12 +1295,36 @@ function mergeInventory(local, remote) {
     const records = new Map();
     for (const record of [...a, ...b]) {
       const previous = records.get(record.id);
-      if (previous && !sameJsonData(previous, record)) throw new Error('Factory inventory contains conflicting history. Reconnect and review it.');
+      if (previous && !sameJsonData(previous, record)) throw new Error('Stock register contains conflicting history. Reconnect and review it.');
       records.set(record.id, record);
     }
     return [...records.values()];
   };
-  return normalizeInventory({ items: merge(first.items, second.items), movements: merge(first.movements, second.movements) });
+  return normalizeInventory({ items: merge(first.items, second.items), movements: merge(first.movements, second.movements),
+    prices: merge(first.prices, second.prices) });
+}
+
+// Latest price per item in paise per unit; prices are append-only, so the newest record wins.
+function inventoryPrices(inventory) {
+  const prices = new Map();
+  for (const entry of inventory.prices || []) prices.set(entry.itemId, entry);
+  return prices;
+}
+
+function inventoryStockValue(inventory) {
+  const balances = inventoryBalances(inventory);
+  const prices = inventoryPrices(inventory);
+  let total = 0, unpriced = 0;
+  const rows = inventory.items.map((item) => {
+    const quantity = balances.get(item.id);
+    const price = prices.get(item.id);
+    if (!price && quantity > 0) unpriced += 1;
+    const value = price ? Math.round(quantity * price.amount / 1000) : 0;
+    total += value;
+    return { item, quantity, price: price ? price.amount : null, value };
+  });
+  if (!Number.isSafeInteger(total)) throw new Error('Stock value exceeds supported precision.');
+  return { rows, total, unpriced };
 }
 
 function inventoryBalances(inventory) {
@@ -2073,8 +2172,11 @@ function mergeDriveData(local, remote) {
         throw new Error(`A deleted payment on invoice ${invoice.number} was changed elsewhere. Preserve both copies and resolve the conflict.`);
       }
     }
+    const agreements = [previous.agreement, invoice.agreement].filter(Boolean)
+      .sort((first, second) => String(first.generatedAt).localeCompare(String(second.generatedAt)));
     invoicesByQuoteId.set(key, {
       ...winner,
+      ...(agreements.length ? { agreement: agreements[0] } : {}),
       versions: [...versions.values()],
       editDraft: mergeInvoiceDraft(previous.editDraft, invoice.editDraft, invoice.number),
       deletedPayments: [...deletedPayments.values()],
@@ -2189,6 +2291,9 @@ function makeDefaultState() {
       companyEmail: window.quoteStudioWebEnabled ? '' : 'info@lacasa-decores.com',
       companyPhone: '',
       companyAddress: window.quoteStudioWebEnabled ? '' : 'Bengaluru, Karnataka 560091',
+      companyGstin: '',
+      agreementClauses: DEFAULT_AGREEMENT_CLAUSES.join('\n'),
+      agreementTemplate: normalizeAgreementTemplate({}),
       currency: 'INR',
       defaultValidity: 30,
       defaultTax: 0,
@@ -2255,11 +2360,13 @@ function normalizeInvoiceTeam(value) {
       throw new Error('Every invoice employee needs a name and a 10-digit phone number.');
     }
     if ((entry.roleId !== undefined && typeof entry.roleId !== 'string')
-      || (entry.photo !== undefined && !validDocumentImage(entry.photo))) {
-      throw new Error('An invoice employee role or photo is invalid.');
+      || (entry.photo !== undefined && !validDocumentImage(entry.photo))
+      || (entry.userId !== undefined && entry.userId !== '' && !INVOICE_TEAM_LOGIN_PATTERN.test(entry.userId))) {
+      throw new Error('An invoice employee role, login or photo is invalid.');
     }
     return { id: entry.id, name: entry.name.trim(), phone: entry.phone,
-      ...(entry.roleId ? { roleId: entry.roleId } : {}), ...(entry.photo ? { photo: entry.photo } : {}) };
+      ...(entry.roleId ? { roleId: entry.roleId } : {}), ...(entry.userId ? { userId: entry.userId.toLowerCase() } : {}),
+      ...(entry.photo ? { photo: entry.photo } : {}) };
   });
   const roles = value.roles.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string'
@@ -2432,6 +2539,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     clientPhone: String(raw.clientPhone || ''),
     clientEmail: String(raw.clientEmail || ''),
     clientAddress: String(raw.clientAddress || ''),
+    ...(googleMapsUrl(raw.siteLocation) ? { siteLocation: googleMapsUrl(raw.siteLocation) } : {}),
     projectName: String(raw.projectName || ''),
     ...(raw.signatureImage === '2' ? { signatureImage: '2' } : {}),
     ...(escalation.length ? { escalation } : {}),
@@ -2532,10 +2640,14 @@ let ledgerReportCurrency = '';
 let businessReportPeriod = { preset: 'all', start: '', end: '' };
 let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
+let selectedAgreementSource = '';
 let quoteSearch = '';
+let invoiceSearch = '';
 let sidebarCollapsed = true;
 let utilityNavigationOpen = false;
 let editingCatalogItemId = '';
+let editingStockItemId = '';
+let addingStockItem = false;
 let quoteEdit = null;
 let quoteEditorSections = { quoteId: '', client: true, materials: true };
 let storedQuoteEdits = {};
@@ -2548,6 +2660,7 @@ let leadDateFrom = '';
 let leadDateTo = '';
 let editingLeadId = '';
 let salesLeadPage = -1;
+let salesLeadOpenId = '';
 let projectSearch = '';
 let projectStatusFilter = '';
 let editingProjectId = '';
@@ -2908,6 +3021,7 @@ function hydrateState(value) {
         throw new Error(`A deleted payment on invoice ${entry.number} has conflicting details. Preserve the backup and resolve the conflict.`);
       }
     }
+    const agreement = normalizeInvoiceAgreement(entry.agreement, entry.number);
     const invoice = {
       id: entry.id,
       number: entry.number,
@@ -2915,6 +3029,7 @@ function hydrateState(value) {
       quoteNumber: String(entry.quoteNumber || ''),
       ...(entry.portalProjectId ? { portalProjectId: entry.portalProjectId } : {}),
       ...(entry.projectCostEstimate !== undefined ? { projectCostEstimate: entry.projectCostEstimate } : {}),
+      ...(agreement ? { agreement } : {}),
       issueDate: snapshot.issueDate,
       clientName: snapshot.clientName,
       projectName: snapshot.projectName,
@@ -2943,7 +3058,7 @@ function hydrateState(value) {
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
     bookkeepingResetId: value.bookkeepingResetId || '',
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'stock-library', 'agreements', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -3005,6 +3120,9 @@ function hydrateState(value) {
       companyEmail: String(value.settings.companyEmail || ''),
       companyPhone: String(value.settings.companyPhone || ''),
       companyAddress: String(value.settings.companyAddress || ''),
+      companyGstin: normalizeGstin(value.settings.companyGstin),
+      agreementClauses: String(value.settings.agreementClauses ?? defaults.settings.agreementClauses).slice(0, AGREEMENT_CLAUSES_LIMIT),
+      agreementTemplate: normalizeAgreementTemplate(value.settings.agreementTemplate),
       currency: CURRENCY_OPTIONS.some(([code]) => code === value.settings.currency)
         ? value.settings.currency
         : 'INR',
@@ -3579,6 +3697,7 @@ function enhanceDateInputs(container = pageContent) {
       calendar = document.createElement('input');
       calendar.type = 'date';
       calendar.className = 'date-input-calendar';
+      calendar.setAttribute('data-date-calendar', '');
       const label = input.labels?.[0]?.querySelector('.field-label')?.textContent
         || input.getAttribute('aria-label') || input.name || 'date';
       if (!input.getAttribute('aria-label')) input.setAttribute('aria-label', label.trim());
@@ -3590,6 +3709,11 @@ function enhanceDateInputs(container = pageContent) {
       };
       input.addEventListener('input', sync);
       input.addEventListener('change', sync);
+      // Open the picker from anywhere on the icon button, in browsers that only open it from their own indicator.
+      calendar.addEventListener('click', () => {
+        if (calendar.disabled || typeof calendar.showPicker !== 'function') return;
+        try { calendar.showPicker(); } catch { /* the browser opens its own picker */ }
+      });
       calendar.addEventListener('change', () => {
         if (input.disabled || input.readOnly) return;
         input.value = dateInputValue(calendar.value);
@@ -3602,6 +3726,87 @@ function enhanceDateInputs(container = pageContent) {
     calendar.min = input.min || '';
     calendar.max = input.max || '';
   }
+  if (typeof HTMLInputElement === 'undefined') return;
+  for (const input of container.querySelectorAll('input[type="date"]:not([data-date-calendar])')) {
+    if (input.type === 'date' && input.getAttribute('data-date-calendar') === null) enhanceNativeDateInput(input);
+  }
+}
+
+// Native date inputs keep their name and ISO value for existing form code; a DD/MM/YYYY text box is shown in front,
+// and the native input becomes the same calendar button used by the text date fields.
+function enhanceNativeDateInput(input) {
+  const property = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  let text = input.previousElementSibling;
+  if (input.dataset.nativeDate === undefined || !text?.matches('[data-date-display]')) {
+    const label = (input.labels?.[0]?.querySelector('.field-label')?.textContent
+      || input.getAttribute('aria-label') || input.name || 'date').trim();
+    const control = document.createElement('span');
+    control.className = 'date-input-control';
+    input.before(control);
+    text = document.createElement('input');
+    text.type = 'text';
+    text.className = input.className || 'form-control';
+    text.inputMode = 'numeric';
+    text.autocomplete = 'off';
+    text.placeholder = 'DD/MM/YYYY';
+    text.dataset.dateDisplay = '';
+    text.setAttribute('aria-label', `${label} (DD/MM/YYYY)`);
+    control.append(text, input);
+    input.className = 'date-input-calendar';
+    input.dataset.nativeDate = '';
+    input.setAttribute('aria-label', `Choose ${label} from calendar`);
+    let committed = property.get.call(input), typing = false;
+    const show = () => {
+      if (typing) return;
+      text.value = dateInputValue(property.get.call(input));
+      text.setCustomValidity('');
+    };
+    Object.defineProperty(input, 'value', { configurable: true,
+      get() { return property.get.call(input); },
+      set(value) { property.set.call(input, value); committed = property.get.call(input); show(); } });
+    const rangeMessage = (iso) => iso === null ? 'Enter a valid date in DD/MM/YYYY format.'
+      : iso && input.min && iso < input.min ? `Choose a date on or after ${formatDate(input.min)}.`
+        : iso && input.max && iso > input.max ? `Choose a date on or before ${formatDate(input.max)}.` : '';
+    // Typed changes are re-dispatched from the named input, so existing handlers see a single ISO value.
+    const typed = (event) => {
+      event.stopPropagation();
+      const iso = parseDisplayDate(text.value);
+      typing = true;
+      try {
+        if (property.get.call(input) !== (iso || '')) {
+          property.set.call(input, iso || '');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (event.type === 'change' && committed !== property.get.call(input)) {
+          committed = property.get.call(input);
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } finally { typing = false; }
+      if (text.isConnected) text.setCustomValidity(rangeMessage(iso));
+    };
+    text.addEventListener('input', typed);
+    text.addEventListener('change', typed);
+    input.addEventListener('input', show);
+    input.addEventListener('change', () => { committed = property.get.call(input); show(); });
+    input.addEventListener('click', () => {
+      if (input.disabled || input.readOnly || typeof input.showPicker !== 'function') return;
+      try { input.showPicker(); } catch { /* the browser opens its own picker */ }
+    });
+    input.form?.addEventListener('reset', () => setTimeout(() => { committed = property.get.call(input); show(); }));
+    show();
+  }
+  text.required = input.required;
+  text.disabled = input.disabled;
+  text.readOnly = input.readOnly;
+}
+
+if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => { pending = false; enhanceDateInputs(document.body); });
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 function formatActivityDate(dateString) {
@@ -3709,6 +3914,9 @@ function updateNavigation() {
   }
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
+  const phoneQuickFab = document.getElementById('phoneQuickFab');
+  if (phoneQuickFab) phoneQuickFab.hidden = currentView === 'builder' || !phoneQuickActions().length;
+  markPhoneFabDuplicates();
 }
 
 function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
@@ -3722,7 +3930,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'stock-library', 'agreements', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
     : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
@@ -3773,6 +3981,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     invoiceVersionCustomerId = '';
   }
   if (!preserveSearch && currentView !== 'quotes') quoteSearch = '';
+  if (!preserveSearch && currentView !== 'invoices') invoiceSearch = '';
   if (currentView !== 'customers') {
     currentCustomerId = '';
     editingCustomerId = '';
@@ -3809,8 +4018,9 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     customers: 'Customers',
     leads: 'Lead management',
     projects: 'Project management',
-    inventory: 'Factory inventory',
-    'project-files': 'Project Files',
+    inventory: 'Stock Register',
+    'stock-library': 'Stock item library',
+    agreements: 'Agreements',
     'site-work': 'Site work',
     'utility-tools': 'WhatsApp groups',
     whatsapp: 'WhatsApp',
@@ -3822,10 +4032,13 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   }[currentView];
   breadcrumbMarkup(viewTitle);
 
-  if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
+  if (isPhoneScreen() && PHONE_LAPTOP_VIEWS.includes(currentView) && driveHistoryReady && navigator.onLine) pageContent.innerHTML = renderPhoneLaptopNotice();
+  else if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
   else if (currentView === 'inventory') pageContent.innerHTML = renderInventory();
+  else if (currentView === 'stock-library') pageContent.innerHTML = renderInventory('library');
+  else if (currentView === 'agreements') pageContent.innerHTML = renderAgreements();
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
   else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
@@ -3864,6 +4077,10 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   } else if (currentView === 'catalog') pageContent.innerHTML = renderCatalog();
   else pageContent.innerHTML = renderSettings();
 
+  if (pageContent.dataset) {
+    pageContent.classList.toggle('phone-view-enter', pageContent.dataset.view !== currentView);
+    pageContent.dataset.view = currentView;
+  }
   applyRoleUi();
   fitQuotePreview();
   updateHorizontalScrollRegions();
@@ -3950,6 +4167,9 @@ function updateMobileLayout() {
       }
     }
   });
+  updatePhoneRows();
+  updatePhoneListFolds();
+  markPhoneFabDuplicates();
 }
 
 window.addEventListener('resize', updateMobileLayout);
@@ -4227,15 +4447,23 @@ function deleteAccountingEntry(entryId) {
   showToast('Cashbook entry deleted.');
 }
 
-function renderInventory() {
+function renderInventory(page = 'register') {
   const inventory = normalizeInventory(state.inventory);
-  const balances = inventoryBalances(inventory);
   const canEdit = hasPermission('inventory.edit');
   const today = localDateString();
+  const currency = state.settings.currency;
   const items = [...inventory.items].sort((a, b) => a.name.localeCompare(b.name));
   const itemById = new Map(items.map((item) => [item.id, item]));
-  const stockRows = items.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.category)}</td>
-    <td>${escapeHtml(item.unit)}</td><td class="record-money">${formatInventoryQuantity(balances.get(item.id))}</td></tr>`).join('');
+  let stock;
+  try {
+    stock = inventoryStockValue(inventory);
+  } catch (error) {
+    return `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>Stock Register</h1></div></div><p class="report-notice" role="alert">${escapeHtml(error.message)}</p>`;
+  }
+  const format = (cents) => money(cents / 100, currency);
+  const stockRows = [...stock.rows].sort((a, b) => a.item.name.localeCompare(b.item.name)).map(({ item, quantity, price, value }) => `<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(item.category)}</td>
+    <td>${escapeHtml(item.unit)}</td><td class="record-money">${price === null ? '—' : format(price)}</td>
+    <td class="record-money">${formatInventoryQuantity(quantity)}</td><td class="record-money">${price === null ? '—' : format(value)}</td></tr>`).join('');
   const movementRows = [...inventory.movements].reverse().map((entry) => {
     const item = itemById.get(entry.itemId);
     const label = { opening: 'Opening', return: 'Stock in / return', issue: 'Stock out / issue' }[entry.type];
@@ -4243,30 +4471,30 @@ function renderInventory() {
       <td class="record-money">${entry.type === 'issue' ? '−' : '+'}${formatInventoryQuantity(entry.quantity)} ${escapeHtml(item.unit)}</td>
       <td>${escapeHtml(entry.project || '—')}</td><td>${escapeHtml(entry.notes || '—')}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
   }).join('');
-  return `<div class="page-heading"><div><p class="eyebrow">Factory stock</p><h1>Factory inventory</h1>
-    <p>Track quantities returned from sites and issued from the factory. This register does not affect bookkeeping.</p></div></div>
-    ${canEdit ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add material</h2>
-      <p>Use a distinct name for each size, finish or hardware type. Names and units cannot be changed later. Enter existing stock as the opening balance.</p></div></div>
-      <div class="section-card-body"><form data-inventory-form="item"><div class="form-grid form-grid-three">
-        <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required></label>
-        <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets or pieces" required></label>
-        <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
-        <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
-        <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
-      </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Add material</button></div></form></div></section>` : ''}
-    <section class="section-card"><div class="section-card-heading"><div><h2>Stock on hand</h2></div></div>
+  const priceRows = [...inventory.prices].reverse().slice(0, 50).map((entry) => {
+    const item = itemById.get(entry.itemId);
+    return `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(item.name)}</td><td class="record-money">${format(entry.amount)} / ${escapeHtml(item.unit)}</td><td>${escapeHtml(entry.actor)}</td></tr>`;
+  }).join('');
+  const heading = (title, text) => `<div class="page-heading"><div><p class="eyebrow">Utilities</p><h1>${title}</h1><p>${text}</p></div></div>`;
+  if (page === 'library') return renderStockLibrary({ stock, items, canEdit, today, format, priceRows });
+  const stockTable = `<section class="section-card"><div class="section-card-heading"><div><h2>Stock in store</h2>
+      <p>Available quantity and value of each material. Add materials and prices in the Stock item library.</p></div>
+      <div class="catalog-toolbar-actions"><button class="button button-secondary button-small" type="button" data-nav="stock-library">Open Stock item library</button></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
-        <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Available</th></tr></thead>
-        <tbody>${stockRows || '<tr><td colspan="4">No materials added yet.</td></tr>'}</tbody></table></div></div></section>
-    ${canEdit && items.length ? `<section class="section-card"><div class="section-card-heading"><div><h2>Record stock movement</h2>
-      <p>Use stock in for site returns, and stock out when materials leave the factory. Record a reverse movement to correct a mistake.</p></div></div>
+        <thead><tr><th>Material</th><th>Category</th><th>Unit</th><th class="record-money">Price / unit</th><th class="record-money">Available</th><th class="record-money">Stock value</th></tr></thead>
+        <tbody>${stockRows || '<tr><td colspan="6">No materials added yet.</td></tr>'}</tbody>
+        ${items.length ? `<tfoot><tr><th colspan="5">Total stock value in store</th><th class="record-money"><strong>${format(stock.total)}</strong></th></tr></tfoot>` : ''}</table></div>
+        ${renderStockUnpricedNotice(stock)}</div></section>`;
+  return `${heading('Stock Register', 'Track materials in store and the value of stock on hand. This register does not affect bookkeeping.')}
+    ${stockTable}
+    ${canEdit && items.length ? `<section class="section-card" data-phone-fab="stock"><div class="section-card-heading"><div><h2>Record stock movement</h2>
+      <p>Use stock in for site returns, and stock out when materials leave the store. Record a reverse movement to correct a mistake.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Material</span><select class="form-control" name="itemId" required>${items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.unit)})</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Movement</span><select class="form-control" name="type"><option value="return">Stock in / return</option><option value="issue">Stock out / issue</option></select></label>
         <label class="field-group"><span class="field-label">Quantity</span><input class="form-control" type="number" name="quantity" min="0.001" max="999999999.999" step="0.001" required></label>
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
-        <label class="field-group"><span class="field-label">Site or project (optional)</span><input class="form-control" name="project" maxlength="120"></label>
+        ${stockProjectField()}
         <label class="field-group"><span class="field-label">Notes (optional)</span><input class="form-control" name="notes" maxlength="300"></label>
       </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save movement</button></div></form></div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
@@ -4275,8 +4503,96 @@ function renderInventory() {
         <tbody>${movementRows || '<tr><td colspan="7">No stock movements yet.</td></tr>'}</tbody></table></div></div></section>`;
 }
 
+// Stock movements must name an ongoing project; roles without project access type the site name instead.
+function stockMovementProjects() {
+  return state.projects.filter((project) => project.status !== 'completed' && String(project.name || '').trim())
+    .map((project) => project.name.trim().slice(0, 120))
+    .filter((name, index, names) => names.indexOf(name) === index)
+    .sort((first, second) => first.localeCompare(second, undefined, { sensitivity: 'base', numeric: true }));
+}
+
+function stockProjectField(className = 'field-group') {
+  if (!hasPermission('view.projects')) {
+    return `<label class="${className}"><span class="field-label">Site or project</span><input class="form-control" name="project" maxlength="120" required></label>`;
+  }
+  const projects = stockMovementProjects();
+  return `<label class="${className}"><span class="field-label">Project</span><select class="form-control" name="project" required>
+    <option value="">${projects.length ? 'Choose an ongoing project' : 'No ongoing projects'}</option>
+    ${projects.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('')}</select>
+    ${projects.length ? '' : '<span class="field-help">Add a project in Projects, or reopen a completed one, before recording stock.</span>'}</label>`;
+}
+
+function renderStockUnpricedNotice(stock) {
+  return stock.unpriced ? `<p class="report-notice" role="status">${stock.unpriced} material${stock.unpriced === 1 ? ' has' : 's have'} stock but no price, so ${stock.unpriced === 1 ? 'it is' : 'they are'} not counted in the stock value.</p>` : '';
+}
+
+function renderStockLibrary({ stock, items, canEdit, today, format, priceRows }) {
+  const adding = canEdit && addingStockItem;
+  const sorted = [...stock.rows].sort((a, b) => a.item.name.localeCompare(b.item.name, undefined, { sensitivity: 'base', numeric: true }));
+  const readonlyField = (label, value) => `<label class="field-group"><span class="field-label" hidden>${label}</span><input class="form-control" value="${escapeHtml(value)}" aria-label="${label}" readonly tabindex="-1"></label>`;
+  const currentPrices = inventoryPrices(normalizeInventory(state.inventory));
+  const rows = sorted.map(({ item, quantity, price, value }) => {
+    const editing = canEdit && editingStockItemId === item.id;
+    const currentDate = currentPrices.get(item.id)?.date;
+    const dateField = editing ? `<div class="stock-price-date"><label class="field-group"><span class="field-label">Price effective from</span>
+        <input class="form-control" type="date" name="date" value="${today}" max="${today}" required aria-label="${escapeHtml(item.name)} price effective from"></label>
+        <span class="stock-price-note">${currentDate ? `Current price applies from ${escapeHtml(currentDate)}. A date earlier than that is kept in the price history but does not replace the current price.` : 'Earlier prices stay in the price history.'}</span></div>`
+      : `<input type="hidden" name="date" value="${today}">`;
+    return `<form class="catalog-item-row stock-item-row${editing ? ' is-editing' : ''}" data-inventory-form="price" data-stock-row="${escapeHtml(item.id)}">
+      ${readonlyField('Material', item.name)}${readonlyField('Category', item.category)}${readonlyField('Unit', item.unit)}
+      <label class="field-group"><span class="field-label" hidden>Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01"
+        value="${price === null ? '' : (price / 100).toFixed(2)}" placeholder="${editing ? '0.00' : '—'}" aria-label="${escapeHtml(item.name)} price per unit" inputmode="decimal" ${editing ? 'required autofocus' : 'readonly'}></label>
+      ${readonlyField('Available', `${formatInventoryQuantity(quantity)} ${item.unit}`)}${readonlyField('Stock value', price === null ? '—' : format(value))}
+      <input type="hidden" name="itemId" value="${escapeHtml(item.id)}">
+      <div class="catalog-row-actions">${!canEdit ? '' : editing
+        ? `<button class="button button-primary button-small" type="submit">Save</button><button class="button button-secondary button-small" type="button" data-action="cancel-stock-item">Cancel</button>`
+        : `<button class="button button-secondary button-small" type="button" data-action="edit-stock-item" data-stock-id="${escapeHtml(item.id)}">Edit</button>`}</div>
+      ${dateField}
+    </form>`;
+  }).join('');
+  const addRow = adding ? `<form class="catalog-item-row stock-item-row stock-item-new" data-inventory-form="item">
+      <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required autofocus></label>
+      <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
+      <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets" required></label>
+      <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
+      <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" placeholder="0.00"></label>
+      <label class="field-group"><span class="field-label">Opening quantity</span><input class="form-control" type="number" name="quantity" min="0" max="999999999.999" step="0.001" value="0" required></label>
+      <label class="field-group"><span class="field-label">Opening date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      <div class="catalog-row-actions"><button class="button button-primary button-small" type="submit">Save</button><button class="button button-secondary button-small" type="button" data-action="cancel-stock-item">Cancel</button></div>
+    </form>` : '';
+  return `<div class="page-heading">
+      <div><p class="eyebrow">Utilities</p><h1>Stock item library</h1><p>Materials kept in store with their unit and price per unit. Changes here are shared with the Stock Register.</p></div>
+      ${canEdit ? '<button class="button button-primary" type="button" data-action="add-stock-item">+ Add a material</button>' : ''}
+    </div>
+    <div class="toolbar">
+      <span class="field-help">${items.length} ${items.length === 1 ? 'material' : 'materials'} · total stock value <strong>${format(stock.total)}</strong></span>
+      <div class="catalog-toolbar-actions">
+        <button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export all CSV</button>
+        ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download sample CSV</button>
+        <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
+        <input id="inventoryCsvInput" type="file" accept=".csv,text/csv" data-inventory-import hidden>` : ''}
+      </div>
+    </div>
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Your stock items</h2><div class="panel-subtitle">Price is per unit. Names and units cannot be changed after saving; a new price is kept in the price history.</div></div></div>
+      <div class="panel-body">
+        <p class="field-help">${canEdit ? 'Choose Edit to change the price of a material. Record stock in and out in the Stock Register.' : 'Ask an Admin or editor to add materials or change prices.'}</p>
+        <div class="catalog-fields">
+        <div class="catalog-headings stock-headings" aria-hidden="true"><span>Material</span><span>Category</span><span>Unit</span><span>Price / unit</span><span>Available</span><span>Stock value</span><span></span></div>
+        <div id="stockRows">${addRow}${rows || (adding ? '' : '<div class="search-empty">Your stock item library is empty. Add a material or import a CSV.</div>')}</div>
+        ${items.length ? `<div class="stock-library-total"><span>Total stock value in store</span><strong>${format(stock.total)}</strong></div>` : ''}
+        </div>
+        ${renderStockUnpricedNotice(stock)}
+      </div>
+    </section>
+    ${priceRows ? `<section class="panel"><div class="panel-heading"><div><h2>Price history</h2><div class="panel-subtitle">Latest 50 price updates.</div></div></div>
+      <div class="panel-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
+        <thead><tr><th>Effective date</th><th>Material</th><th class="record-money">Price</th><th>Recorded by</th></tr></thead>
+        <tbody>${priceRows}</tbody></table></div></div></section>` : ''}`;
+}
+
 async function saveInventoryForm(form) {
-  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot edit factory inventory.', true);
+  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot edit the stock register.', true);
   if (!form.reportValidity()) return;
   const values = new FormData(form);
   const read = (key) => String(values.get(key) || '').trim();
@@ -4292,10 +4608,24 @@ async function saveInventoryForm(form) {
       const quantity = inventoryQuantity(read('quantity'), true);
       const movements = quantity ? [...inventory.movements, { id: makeId('stock-movement'), itemId: item.id, type: 'opening',
         quantity, date, createdAt, project: '', notes: '', actor }] : inventory.movements;
-      next = normalizeInventory({ items: [...inventory.items, item], movements });
+      const prices = read('price') ? [...inventory.prices, { id: makeId('stock-price'), itemId: item.id,
+        amount: bookkeepingAmount(read('price'), true), date, createdAt, actor }] : inventory.prices;
+      next = normalizeInventory({ items: [...inventory.items, item], movements, prices });
+    } else if (form.dataset.inventoryForm === 'price') {
+      if (!inventory.items.some((item) => item.id === read('itemId'))) throw new Error('Choose a material.');
+      const price = { id: makeId('stock-price'), itemId: read('itemId'), amount: bookkeepingAmount(read('price'), true), date, createdAt, actor };
+      if (inventoryPrices(inventory).get(price.itemId)?.amount === price.amount) {
+        editingStockItemId = '';
+        return showView(currentView, { syncDrive: false });
+      }
+      next = normalizeInventory({ ...inventory, prices: [...inventory.prices, price] });
     } else if (form.dataset.inventoryForm === 'movement') {
       const type = read('type');
       if (!['return', 'issue'].includes(type)) throw new Error('Choose a stock movement.');
+      if (!read('project')) throw new Error('Choose the project for this stock movement.');
+      if (hasPermission('view.projects') && !stockMovementProjects().includes(read('project'))) {
+        throw new Error('Choose an ongoing project for this stock movement.');
+      }
       const movement = { id: makeId('stock-movement'), itemId: read('itemId'), type, quantity: inventoryQuantity(read('quantity')),
         date, createdAt, project: read('project'), notes: read('notes'), actor };
       next = normalizeInventory({ ...inventory, movements: [...inventory.movements, movement] });
@@ -4305,8 +4635,114 @@ async function saveInventoryForm(form) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Inventory could not be validated.', true);
   }
-  return commitSharedChange((data) => { data.inventory = next; }, 'Factory inventory saved and verified.', 'inventory.edit',
-    'factory inventory', (data) => normalizeInventory(data.inventory));
+  const editing = [addingStockItem, editingStockItemId];
+  addingStockItem = false;
+  editingStockItemId = '';
+  const saved = await commitSharedChange((data) => { data.inventory = next; }, 'Stock register saved and verified.', 'inventory.edit',
+    'the stock register', (data) => normalizeInventory(data.inventory));
+  if (!saved) [addingStockItem, editingStockItemId] = editing;
+  return saved;
+}
+
+const INVENTORY_CSV_HEADERS = ['name', 'category', 'unit', 'price', 'quantity'];
+
+function inventoryFromCsv(text, current, date, actor) {
+  const inventory = normalizeInventory(current);
+  const rows = catalogCsvRows(text);
+  const headers = rows[0].map((header) => header.trim().toLocaleLowerCase().replace(/[_\s]+/g, ' '));
+  const column = (...names) => headers.findIndex((header) => names.includes(header));
+  const columns = { name: column('name', 'material', 'material name'), category: column('category'), unit: column('unit'),
+    price: column('price', 'price per unit', 'rate'), quantity: column('quantity', 'opening quantity', 'available') };
+  if (columns.name < 0 || columns.category < 0 || columns.unit < 0) {
+    throw new Error('Stock CSV needs name, category and unit columns. Download the template.');
+  }
+  if (rows.length < 2) throw new Error('Stock CSV has a header but no materials.');
+  if (rows.length > 2001) throw new Error('Import no more than 2,000 materials at a time.');
+  const key = (name, unit) => `${name.trim().toLocaleLowerCase()}\u0000${unit.trim().toLocaleLowerCase()}`;
+  const existing = new Map(inventory.items.map((item) => [key(item.name, item.unit), item]));
+  const latest = inventoryPrices(inventory);
+  const seen = new Set();
+  const items = [], movements = [], prices = [];
+  let updated = 0;
+  const createdAt = new Date().toISOString();
+  for (const [index, row] of rows.slice(1).entries()) {
+    const rowNumber = index + 2;
+    if (row.length < headers.length) throw new Error(`Stock CSV row ${rowNumber} is missing one or more columns.`);
+    const cell = (name) => (columns[name] < 0 ? '' : String(row[columns[name]] || '').trim());
+    const name = cell('name'), unit = cell('unit');
+    const category = INVENTORY_CATEGORIES.find((entry) => entry.toLocaleLowerCase() === cell('category').toLocaleLowerCase());
+    if (!name || name.length > 120 || !unit || unit.length > 30) {
+      throw new Error(`Stock CSV row ${rowNumber} needs a name of 1-120 characters and a unit of 1-30 characters.`);
+    }
+    const rowKey = key(name, unit);
+    if (seen.has(rowKey)) throw new Error(`Stock CSV row ${rowNumber} repeats ${name} (${unit}).`);
+    seen.add(rowKey);
+    let amount = null;
+    try {
+      if (cell('price').replace(/,/g, '')) amount = bookkeepingAmount(cell('price').replace(/,/g, ''), true);
+    } catch (error) {
+      throw new Error(`Stock CSV row ${rowNumber}: ${error.message}`);
+    }
+    const match = existing.get(rowKey);
+    if (match) {
+      if (amount !== null && latest.get(match.id)?.amount !== amount) {
+        prices.push({ id: makeId('stock-price'), itemId: match.id, amount, date, createdAt, actor });
+        updated += 1;
+      }
+      continue;
+    }
+    if (!category) throw new Error(`Stock CSV row ${rowNumber} needs a category: ${INVENTORY_CATEGORIES.join(', ')}.`);
+    let quantity = 0;
+    try {
+      if (cell('quantity').replace(/,/g, '')) quantity = inventoryQuantity(cell('quantity').replace(/,/g, ''), true);
+    } catch (error) {
+      throw new Error(`Stock CSV row ${rowNumber}: ${error.message}`);
+    }
+    const item = { id: makeId('stock-item'), name, category, unit };
+    items.push(item);
+    if (quantity) movements.push({ id: makeId('stock-movement'), itemId: item.id, type: 'opening', quantity, date, createdAt, project: '', notes: 'Imported from CSV', actor });
+    if (amount !== null) prices.push({ id: makeId('stock-price'), itemId: item.id, amount, date, createdAt, actor });
+  }
+  if (!items.length && !prices.length) throw new Error('The CSV has no new materials or price changes.');
+  return { inventory: normalizeInventory({ items: [...inventory.items, ...items], movements: [...inventory.movements, ...movements],
+    prices: [...inventory.prices, ...prices] }), added: items.length, updated };
+}
+
+function downloadInventoryCsv(template = false) {
+  if (!hasPermission(template ? 'inventory.edit' : 'view.inventory')) return showToast('Your assigned role cannot download this stock CSV.', true);
+  if (template) {
+    return downloadCsv(INVENTORY_CSV_HEADERS, [['Sample 18 mm plywood', 'Plywood', 'sheets', '2450.00', '10'],
+      ['Sample soft-close hinge', 'Hardware', 'pieces', '85.50', '0']], 'stock-import-template.csv');
+  }
+  const { rows } = inventoryStockValue(normalizeInventory(state.inventory));
+  downloadCsv([...INVENTORY_CSV_HEADERS, 'stock value'], [...rows].sort((a, b) => a.item.name.localeCompare(b.item.name))
+    .map(({ item, quantity, price, value }) => [item.name, item.category, item.unit, price === null ? '' : (price / 100).toFixed(2),
+      String(quantity / 1000), price === null ? '' : (value / 100).toFixed(2)]), 'stock-register.csv');
+}
+
+async function importInventoryCsv(file) {
+  if (!hasPermission('inventory.edit')) return showToast('Your assigned role cannot import stock items.', true);
+  if (!file) return;
+  if (!/\.csv$/i.test(file.name)) return showToast('Choose a .csv file to import.', true);
+  if (file.size > 2 * 1024 * 1024) return showToast('CSV files must be smaller than 2 MB.', true);
+  const workspace = state;
+  const account = driveAccountEmail;
+  const before = JSON.parse(JSON.stringify(normalizeInventory(state.inventory)));
+  let result;
+  try {
+    const text = await file.text();
+    if (state !== workspace || account !== driveAccountEmail || !hasPermission('inventory.edit')
+      || !sameJsonData(before, normalizeInventory(state.inventory))) {
+      throw new Error('The workspace or stock register changed while the CSV was loading. Review it and try again.');
+    }
+    result = inventoryFromCsv(text, state.inventory, localDateString(), currentActor().actor.slice(0, 200));
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The stock CSV could not be imported.', true);
+  }
+  const next = result.inventory;
+  return commitSharedChange((data) => { data.inventory = next; },
+    `${result.added} material${result.added === 1 ? '' : 's'} added and ${result.updated} price${result.updated === 1 ? '' : 's'} updated.`,
+    'inventory.edit', 'the stock register', (data) => normalizeInventory(data.inventory));
 }
 
 async function commitSharedChange(applyChange, successMessage, permission, label, selectRecords) {
@@ -4338,7 +4774,10 @@ async function commitSharedChange(applyChange, successMessage, permission, label
     if (!sameJsonData(selectRecords(merged), expected)) {
       throw new Error(`${label} changed elsewhere. Reconnect and review it before saving.`);
     }
+    const beforeChange = bookkeepingDayCloses(normalizeBookkeeping(merged.bookkeeping)).length
+      ? { ...merged, bookkeeping: JSON.parse(JSON.stringify(merged.bookkeeping)), invoices: JSON.parse(JSON.stringify(merged.invoices)) } : null;
     applyChange(merged);
+    if (beforeChange) assertBooksOpen(beforeChange, merged);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
     uploaded = true;
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
@@ -4589,15 +5028,17 @@ function renderVendorSettings() {
 
 function expenseCategoryForm(entry = {}) {
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const newType = BOOK_ACCOUNT_TYPES[0][0];
+  const typeOnly = (type) => entry.id || newType === type ? '' : ' disabled';
   return `<form data-expense-category-form class="form-grid form-grid-three">
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Ledger account name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Account type</span>${entry.id
       ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1])}">`
-      : `<select class="form-control" name="type">${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
-    ${!entry.id || entry.type === 'expense' ? `<label class="field-group"><span class="field-label">Expense sub-head${entry.id ? '' : ' (Expense accounts only)'}</span><select class="form-control" name="expenseSubheadId"><option value="">Unassigned</option>${entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId) ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — reconnect or choose another</option>` : ''}${heads.filter((head) => head.active || head.id === entry.expenseSubheadId).map((head) =>
+      : `<select class="form-control" name="type" data-ledger-type-select>${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}"${type === newType ? ' selected' : ''}>${label}</option>`).join('')}</select>`}</label>
+    ${!entry.id || entry.type === 'expense' ? `<label class="field-group"><span class="field-label">Expense sub-head${entry.id ? '' : ' (Expense accounts only)'}</span><select class="form-control" name="expenseSubheadId" data-ledger-type-only="expense"${typeOnly('expense')}><option value="">Unassigned</option>${entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId) ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — reconnect or choose another</option>` : ''}${heads.filter((head) => head.active || head.id === entry.expenseSubheadId).map((head) =>
     `<option value="${escapeHtml(head.id)}" ${head.id === entry.expenseSubheadId ? 'selected' : ''}>${escapeHtml(head.name)}${head.active ? '' : ' (disabled)'}</option>`).join('')}</select></label>` : ''}
-    ${!entry.id || entry.type === 'asset' ? `<label class="field-group"><span class="field-label">Useful life in years${entry.id ? '' : ' (Asset accounts only)'}</span><input class="form-control" type="number" name="lifeYears" min="0" max="${BOOK_ASSET_MAX_LIFE_YEARS}" step="1" value="${entry.lifeYears ?? 0}"><span class="field-help">Cost is depreciated evenly over this many years. Use 0 for deposits or land, which do not lose value. Changes apply to new purchases.</span></label>` : ''}
+    ${!entry.id || entry.type === 'asset' ? `<label class="field-group"><span class="field-label">Useful life in years${entry.id ? '' : ' (Asset accounts only)'}</span><input class="form-control" type="number" name="lifeYears" min="0" max="${BOOK_ASSET_MAX_LIFE_YEARS}" step="1" value="${entry.lifeYears ?? 0}" data-ledger-type-only="asset"${typeOnly('asset')}><span class="field-help">Cost is depreciated evenly over this many years. Use 0 for deposits or land, which do not lose value. Changes apply to new purchases.</span></label>` : ''}
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new entries</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save ledger account' : 'Add ledger account'}</button>
   </form>`;
@@ -4608,6 +5049,7 @@ function expenseSubheadForm(entry = {}) {
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Expense sub-head name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for assignment</span></label>
+        <label class="field-group"><span class="field-label">Project link</span><span><input type="checkbox" name="general" ${entry.general ? 'checked' : ''}> General expense – no project</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save sub-head' : 'Add sub-head'}</button>
   </form>`;
 }
@@ -4617,17 +5059,17 @@ function renderExpenseCategorySettings() {
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
   const headNames = new Map(heads.map((head) => [head.id, head.name]));
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense, Liability or Asset account. Use your own names, such as Office rent (Expense), Consultation fees (Income), Bank loan (Liability) or Computers (Asset, 3 years). Asset accounts are for things the business owns and uses for years; their cost is depreciated over the useful life instead of being an expense. The type cannot change after the account is created.</p></div></div>
-    <div class="section-card-body"><h3>Expense sub-heads</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled sub-heads retain their existing assignments.</p>
+    <div class="section-card-body"><h3>Expense sub-heads</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled sub-heads retain their existing assignments. Tick <strong>General expense – no project</strong> for office costs; entries under those ledgers cannot pick a project, while all other income and expenses must name one.</p>
     ${expenseSubheadForm()}
-    ${settingsRecordTable('expense-subhead', ['Sub-head', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
-      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
+    ${settingsRecordTable('expense-subhead', ['Sub-head', 'Project', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
+      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, head.general ? 'General – no project' : 'Required', `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
       (head) => `<p class="record-form-title">Edit <strong>${escapeHtml(head.name)}</strong></p>${expenseSubheadForm(head)}`, 'No expense sub-heads yet.')}
     <h3>Add a ledger account</h3>${expenseCategoryForm()}
     ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Sub-head', 'Status'],
       [...accounts].sort((a, b) => BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === a.type) - BOOK_ACCOUNT_TYPES.findIndex(([type]) => type === b.type) || a.name.localeCompare(b.name)),
       (entry) => [`<strong>${escapeHtml(entry.name)}</strong>`, escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1]),
         entry.type === 'asset' ? (entry.lifeYears ? `${entry.lifeYears} yr${entry.lifeYears === 1 ? '' : 's'}` : 'Not depreciated') : '—',
-        entry.type === 'expense' ? escapeHtml(entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing sub-head' : 'Unassigned') : '—',
+        entry.type === 'expense' ? ledgerSubheadCell(entry, heads, headNames) : '—',
         `<span class="status-pill ${entry.active ? 'status-paid' : 'status-unpaid'}">${entry.active ? 'Active' : 'Disabled'}</span>`],
       (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}`, 'No ledger accounts yet.')}
     <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
@@ -4645,7 +5087,7 @@ function saveExpenseSubhead(form) {
     const existing = current.find((head) => head.id === id);
     if (id && !existing) throw new Error('This expense sub-head is unavailable. Reconnect and review Settings.');
     const entry = { id: id || makeId('expense-subhead'), name: String(values.get('name') || '').trim(),
-      active: values.get('active') === 'on',
+      active: values.get('active') === 'on', ...(values.get('general') === 'on' ? { general: true } : {}),
       updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
     heads = normalizeExpenseSubheads([...current.filter((head) => head.id !== entry.id), entry]);
   } catch (error) {
@@ -4702,6 +5144,51 @@ function saveExpenseCategory(form) {
   settingsEditRecord = '';
   showView('settings', { syncDrive: false });
   showToast('Ledger accounts saved. Existing entries are unchanged; reports use current sub-heads.');
+}
+
+// Admins assign any Expense account, including ones created earlier, to a sub-head straight from the ledger list.
+function ledgerSubheadCell(entry, heads, headNames) {
+  const label = entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing sub-head' : 'Unassigned';
+  const choices = heads.filter((head) => head.active || head.id === entry.expenseSubheadId);
+  if (!hasPermission('settings.edit') || !choices.length) return escapeHtml(label);
+  const missing = entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId);
+  return `<select class="form-control ledger-subhead-select" data-ledger-subhead="${escapeHtml(entry.id)}" aria-label="Expense sub-head for ${escapeHtml(entry.name)}">
+    <option value="">Unassigned</option>${missing ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — choose another</option>` : ''}${choices.map((head) =>
+    `<option value="${escapeHtml(head.id)}" ${head.id === entry.expenseSubheadId ? 'selected' : ''}>${escapeHtml(head.name)}${head.active ? '' : ' (disabled)'}</option>`).join('')}</select>`;
+}
+
+function assignLedgerSubhead(accountId, headId) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure ledger accounts.', true);
+  if (replacingHistory) return showToast('Wait for the workspace operation to finish before changing ledger accounts.', true);
+  let categories;
+  let accountName = '';
+  try {
+    const current = normalizeExpenseCategories(state.settings.expenseCategories);
+    const existing = current.find((entry) => entry.id === accountId);
+    if (!existing || existing.type !== 'expense') throw new Error('This Expense account is unavailable. Reconnect and review Settings.');
+    if (headId) {
+      const head = normalizeExpenseSubheads(state.settings.expenseSubheads).find((item) => item.id === headId);
+      if (!head || (!head.active && existing.expenseSubheadId !== head.id)) throw new Error('Choose an available expense sub-head.');
+    }
+    if ((existing.expenseSubheadId || '') === headId) return;
+    const { expenseSubheadId: _previous, ...rest } = existing;
+    const entry = { ...rest, ...(headId ? { expenseSubheadId: headId } : {}),
+      updatedAt: new Date(Math.max(Date.now(), existing.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
+    accountName = existing.name;
+    categories = normalizeExpenseCategories([...current.filter((item) => item.id !== entry.id), entry]);
+  } catch (error) {
+    showView('settings', { syncDrive: false });
+    return showToast(error instanceof Error ? error.message : 'Ledger accounts could not be validated.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, expenseCategories: categories, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    showView('settings', { syncDrive: false });
+    return showToast('Ledger account changes could not be saved.', true);
+  }
+  showView('settings', { syncDrive: false });
+  showToast(`${accountName} ${headId ? 'assigned to its sub-head' : 'is now unassigned'}. Reports use the current sub-heads.`);
 }
 
 function ledgerLineMarkup(accounts) {
@@ -5007,6 +5494,7 @@ function bookkeepingEntry(type, values = {}) {
     ...(values.ledgerAccountId !== undefined ? { ledgerAccountId: values.ledgerAccountId, ledgerAccountName: values.ledgerAccountName } : {}),
     ...(values.lifeMonths !== undefined ? { lifeMonths: values.lifeMonths } : {}),
     ...(values.assetId !== undefined ? { assetId: values.assetId } : {}),
+    ...(values.counts !== undefined ? { counts: values.counts } : {}),
     ...(values.sourceId ? { sourceId: values.sourceId } : {})
   };
 }
@@ -5059,7 +5547,7 @@ function bookkeepingBalanceAdjustmentEntry(data, adjustment, date, reason, allow
 }
 
 function renderBookkeepingBalanceAdjustment(book, balances) {
-  if (!hasPermission('accounting.edit')) return '';
+  if (!(currentRole() === 'admin' && hasPermission('*'))) return '';
   const enabled = driveHistoryReady && navigator.onLine;
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Adjust bank or cash balance</h2><p>Record a genuine difference without changing opening balances or existing transactions.</p></div></div>
     <div class="section-card-body"><form data-bookkeeping-form="balance-adjustment"><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}><div class="form-grid form-grid-three">
@@ -5099,8 +5587,8 @@ function updateBookkeepingBalanceAdjustment(form) {
 }
 
 async function saveBookkeepingBalanceAdjustment(form) {
-  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
-    return showToast('A connected bookkeeping editor is required.', true);
+  if (!(currentRole() === 'admin' && hasPermission('*')) || !driveHistoryReady || !navigator.onLine) {
+    return showToast('Only a connected Admin can record balance adjustments.', true);
   }
   if (!form.reportValidity()) return;
   const button = form.querySelector('button[type="submit"]');
@@ -5115,6 +5603,8 @@ async function saveBookkeepingBalanceAdjustment(form) {
     if (!reason || reason.length > 360) throw new Error('Enter an adjustment reason of 1-360 characters.');
     adjustment = bookkeepingBalanceAdjustment(state, accountId, date, actual);
     if (adjustment.differenceCents) ledger = bookkeepingBalanceAdjustmentLedger(state, adjustment.differenceCents > 0 ? 'income' : 'expense');
+    if (adjustment.differenceCents) assertBooksOpen(state, { ...state, bookkeeping: { ...state.bookkeeping,
+      entries: [...state.bookkeeping.entries, bookkeepingBalanceAdjustmentEntry(state, adjustment, date, reason)] } });
   } catch (failure) {
     return showToast(failure instanceof Error ? failure.message : 'The balance adjustment is invalid.', true);
   }
@@ -5129,9 +5619,167 @@ async function saveBookkeepingBalanceAdjustment(form) {
       const book = normalizeBookkeeping(data.bookkeeping);
       const entry = bookkeepingBalanceAdjustmentEntry(data, latest, date, reason);
       data.bookkeeping = normalizeBookkeeping({...book,entries:[...book.entries,entry]});
-    }, 'Balance adjustment saved and verified.', 'accounting.edit', 'balance adjustment',
+    }, 'Balance adjustment saved and verified.', '*', 'balance adjustment',
     (data) => [bookkeepingBalancePosition(data, accountId, date),bookkeepingBalanceAdjustmentLedger(data,type)]);
   } finally { button.disabled = false; }
+}
+
+function bookkeepingDayCloses(book) {
+  if (!book) return [];
+  const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  return book.entries.filter((entry) => entry.type === 'day-close' && !voided.has(entry.id))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+function bookkeepingDayCloseAccounts(book, date) {
+  return book.accounts.filter((account) => (account.openingDate || book.openingDate) <= date);
+}
+
+// A closed day keeps the balances that were counted. Any change that would move a bank or cash balance on or
+// before the latest close still present after the change is refused until an Admin reopens that day.
+function closedBooksError(before, after) {
+  let previousBook, nextBook;
+  try {
+    previousBook = normalizeBookkeeping(before.bookkeeping);
+    nextBook = normalizeBookkeeping(after.bookkeeping);
+  } catch { return ''; }
+  const kept = new Set(bookkeepingDayCloses(nextBook).map((entry) => entry.id));
+  const close = bookkeepingDayCloses(previousBook).find((entry) => kept.has(entry.id));
+  if (!close) return '';
+  const all = { preset: 'all', start: '', end: '' };
+  let previous;
+  try { previous = bookkeepingData(before, all, close.date).balances; } catch { return ''; }
+  const next = bookkeepingData(after, all, close.date).balances;
+  const changed = previousBook.accounts.filter((account) => previous.get(account.id) !== next.get(account.id)).map((account) => account.name);
+  return changed.length ? `Books are closed through ${close.date}, and this change would alter the closed ${changed.join(', ')} balance. Date it after ${close.date}, or ask an Admin to reopen the day in Bookkeeping → Accounts → Daily close.` : '';
+}
+
+function assertBooksOpen(before, after) {
+  const message = closedBooksError(before, after);
+  if (message) throw new Error(message);
+}
+
+function bookkeepingDayCloseCheck(data, date, counted) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  if (!book) throw new Error('Set up opening balances first.');
+  const last = bookkeepingDayCloses(book)[0];
+  if (!validAccountingDate(date) || date < book.openingDate || date > localDateString()) throw new Error('Choose a closing date between the opening date and today.');
+  if (last && date <= last.date) throw new Error(`Books are already closed through ${last.date}. Choose a later date, or reopen that day first.`);
+  const totals = bookkeepingData(data, { preset: 'all', start: '', end: '' }, date);
+  if (totals.unallocated.length || totals.missingPaymentDates) {
+    throw new Error('Assign received-in accounts and valid dates to all invoice payments before closing the day.');
+  }
+  const rows = bookkeepingDayCloseAccounts(book, date).map((account) => {
+    const text = String(counted[account.id] ?? '').trim();
+    if (!text) return { account, bookCents: totals.balances.get(account.id), countedCents: null };
+    const countedCents = bookkeepingAmount(text.replace(/^-/, ''), true) * (text.startsWith('-') ? -1 : 1);
+    return { account, bookCents: totals.balances.get(account.id), countedCents };
+  });
+  return { book, rows, currency: book.currency, missing: rows.filter((row) => row.countedCents === null),
+    differences: rows.filter((row) => row.countedCents !== null && row.countedCents !== row.bookCents) };
+}
+
+function bookkeepingDayCloseCounts(form) {
+  const values = new FormData(form);
+  const counted = {};
+  for (const account of state.bookkeeping?.accounts || []) counted[account.id] = values.get(`count-${account.id}`);
+  return { date: String(values.get('date') || ''), counted, note: String(values.get('note') || '').trim() };
+}
+
+function renderBookkeepingDailyClose(book, data, inboxCount) {
+  const closes = bookkeepingDayCloses(book);
+  const last = closes[0];
+  const amount = (cents) => money(cents / 100, book.currency);
+  const admin = currentRole() === 'admin' && hasPermission('*');
+  const today = localDateString();
+  const yesterday = previousAccountingDate(today);
+  let drift = [];
+  if (last) {
+    try {
+      const balances = bookkeepingData(state, { preset: 'all', start: '', end: '' }, last.date).balances;
+      drift = last.counts.filter((count) => balances.get(count.accountId) !== count.cents).map((count) =>
+        `${book.accounts.find((account) => account.id === count.accountId)?.name || 'Removed account'}: counted ${amount(count.cents)}, books now ${amount(balances.get(count.accountId) || 0)}`);
+    } catch { drift = []; }
+  }
+  const status = last
+    ? `Books closed through <strong>${escapeHtml(last.date)}</strong> by ${escapeHtml(last.party || 'Admin')}.${last.date < yesterday ? ` <span class="record-due">${escapeHtml(yesterday)} is not closed yet.</span>` : ''}`
+    : 'No day has been closed yet.';
+  const pending = [
+    inboxCount ? `${inboxCount} WhatsApp payment post(s) are waiting in the WhatsApp payments tab.` : '',
+    data.unallocated.length ? `${data.unallocated.length} invoice payment(s) have no received-in account.` : ''
+  ].filter(Boolean);
+  const defaultDate = last && last.date >= yesterday ? today : yesterday < book.openingDate ? today : yesterday;
+  const form = admin ? `<form data-bookkeeping-form="day-close"><fieldset class="bookkeeping-setup-fields" ${driveHistoryReady && navigator.onLine ? '' : 'disabled'}><div class="form-grid form-grid-three">
+      <label class="field-group"><span class="field-label">Close day (end of day)</span><input class="form-control" type="date" name="date" data-day-close-input min="${escapeHtml(last ? last.date : book.openingDate)}" max="${today}" value="${escapeHtml(defaultDate)}" required></label>
+      ${book.accounts.map((account) => `<label class="field-group"><span class="field-label">Counted ${escapeHtml(account.name)} (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="count-${escapeHtml(account.id)}" data-day-close-input min="-1000000000" max="1000000000" step="0.01" placeholder="Actual balance"></label>`).join('')}
+      <label class="field-group form-span-2"><span class="field-label">Note (optional)</span><input class="form-control" name="note" maxlength="300"></label>
+    </div><div data-day-close-preview role="status"><p class="field-help">Enter the actual balance of each account from the bank app and the cash count to compare.</p></div>
+    <button class="button button-primary" type="submit">Close day</button></fieldset></form>` : '';
+  const history = closes.slice(0, 10).map((close, index) => `<tr><td data-mobile-label="Date"><strong>${escapeHtml(close.date)}</strong></td>
+      <td data-mobile-label="Closed by">${escapeHtml(close.party || 'Admin')}<div class="field-help">${escapeHtml(close.createdAt.slice(0, 16).replace('T', ' '))} UTC</div></td>
+      <td data-mobile-label="Counted balances">${close.counts.map((count) => `${escapeHtml(book.accounts.find((account) => account.id === count.accountId)?.name || 'Removed account')} ${amount(count.cents)}`).join('<br>')}</td>
+      <td data-mobile-label="Note">${escapeHtml(close.description || '—')}</td>
+      ${admin ? `<td>${index === 0 ? `<div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="bookkeeping-reopen-day" data-entry-id="${escapeHtml(close.id)}">Reopen</button></div>` : ''}</td>` : ''}</tr>`).join('');
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Daily close</h2><p>Match every bank and cash balance with the books each evening, then close the day.</p></div></div><div class="section-card-body">
+    <p role="status">${status}</p>
+    ${drift.length ? `<p class="report-notice" role="alert">Balances for the closed day ${escapeHtml(last.date)} changed after closing — ${drift.map(escapeHtml).join('; ')}. Find the backdated change, or ask an Admin to reopen the day.</p>` : ''}
+    ${pending.length ? `<p class="report-notice" role="status">Before closing: ${pending.map(escapeHtml).join(' ')}</p>` : ''}
+    ${form}
+    <p class="field-help">Every evening staff post all payments, the accountant books them and records the bank app and cash locker balances. ${admin ? 'You close the day only when every account matches; a closed day cannot be changed until you reopen it.' : 'An Admin closes the day when every account matches; closed days cannot be changed until an Admin reopens them.'} If a balance does not match, find the missing entry first; use Adjust bank or cash balance only for a genuine difference.</p>
+    ${closes.length ? `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Closed through</th><th>Closed by</th><th>Counted balances</th><th>Note</th>${admin ? '<th></th>' : ''}</tr></thead><tbody>${history}</tbody></table></div>` : ''}
+  </div></section>`;
+}
+
+function updateBookkeepingDayClose(form) {
+  const preview = form?.querySelector('[data-day-close-preview]');
+  if (!preview) return;
+  const { date, counted } = bookkeepingDayCloseCounts(form);
+  try {
+    const check = bookkeepingDayCloseCheck(state, date, counted);
+    const amount = (cents) => money(cents / 100, check.currency);
+    preview.innerHTML = `<ul class="field-help">${check.rows.map((row) => `<li>${escapeHtml(row.account.name)}: books ${amount(row.bookCents)}${row.countedCents === null ? ' — enter the counted balance'
+      : row.countedCents === row.bookCents ? ' — <strong class="record-in">matches</strong>'
+        : ` — counted ${amount(row.countedCents)}, <strong class="record-due">${row.countedCents > row.bookCents ? 'excess' : 'short'} ${amount(Math.abs(row.countedCents - row.bookCents))}</strong>`}</li>`).join('')}</ul>`;
+  } catch (failure) {
+    preview.innerHTML = `<p class="report-notice" role="alert">${escapeHtml(failure instanceof Error ? failure.message : 'The day cannot be closed.')}</p>`;
+  }
+}
+
+async function closeBookkeepingDay(form) {
+  if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can close a bookkeeping day.', true);
+  if (!driveHistoryReady || !navigator.onLine) return showToast('Connect to the workspace and wait for saving before closing a day.', true);
+  if (!form.reportValidity()) return;
+  const { date, counted, note } = bookkeepingDayCloseCounts(form);
+  const describe = (check) => check.differences.map((row) => `${row.account.name}: books ${money(row.bookCents / 100, check.currency)}, counted ${money(row.countedCents / 100, check.currency)}`).join('; ');
+  let check;
+  try {
+    if (note.length > 300) throw new Error('The note is too long.');
+    check = bookkeepingDayCloseCheck(state, date, counted);
+    if (check.missing.length) throw new Error(`Enter the counted balance for ${check.missing.map((row) => row.account.name).join(', ')}.`);
+    if (check.differences.length) throw new Error(`Balances do not match — ${describe(check)}. Find the missing entry, or record a balance adjustment, before closing.`);
+  } catch (failure) {
+    return showToast(failure instanceof Error ? failure.message : 'The day cannot be closed.', true);
+  }
+  if (!window.confirm(`Close the books through ${date}?\n\n${check.rows.map((row) => `${row.account.name}: ${money(row.bookCents / 100, check.currency)}`).join('\n')}\n\nEntries and payments that change these balances on or before ${date} will be blocked until an Admin reopens the day.`)) return;
+  const counts = check.rows.map((row) => ({ accountId: row.account.id, cents: row.countedCents }));
+  return commitSharedChange((data) => {
+    const latest = bookkeepingDayCloseCheck(data, date, counted);
+    if (latest.missing.length || latest.differences.length) throw new Error(`Balances changed before the day was closed${latest.differences.length ? ` — ${describe(latest)}` : ''}. Review and count again.`);
+    const entry = bookkeepingEntry('day-close', { date, party: currentActor().actor, description: note, counts });
+    data.bookkeeping = normalizeBookkeeping({ ...latest.book, entries: [...latest.book.entries, entry] });
+  }, `Books closed through ${date}.`, '*', 'daily close', (data) => [bookkeepingDayCloses(normalizeBookkeeping(data.bookkeeping)).map((entry) => entry.id)]);
+}
+
+async function reopenBookkeepingDay(id) {
+  if (currentRole() !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can reopen a closed day.', true);
+  const close = bookkeepingDayCloses(normalizeBookkeeping(state.bookkeeping))[0];
+  if (!close || close.id !== id) return showToast('Only the latest closed day can be reopened.', true);
+  if (!window.confirm(`Reopen the books for ${close.date}? Entries on and before that date can be changed again until you close it again.`)) return;
+  return commitSharedChange((data) => {
+    const book = normalizeBookkeeping(data.bookkeeping);
+    if (bookkeepingDayCloses(book)[0]?.id !== id) throw new Error('The latest closed day changed. Review it before reopening.');
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, bookkeepingEntry('void', { targetId: id, description: 'Day reopened' })] });
+  }, `Books reopened for ${close.date}.`, '*', 'daily close', (data) => [bookkeepingDayCloses(normalizeBookkeeping(data.bookkeeping)).map((entry) => entry.id)]);
 }
 
 let bookkeepingSellAssetId = '';
@@ -5226,12 +5874,19 @@ function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
 
 function saveBookkeeping(next, message) {
   const previous = state.bookkeeping;
-  state.bookkeeping = normalizeBookkeeping(next);
+  const normalized = normalizeBookkeeping(next);
+  const closed = closedBooksError(state, { ...state, bookkeeping: normalized });
+  if (closed) {
+    showToast(closed, true);
+    return false;
+  }
+  state.bookkeeping = normalized;
   if (!saveState() || !driveHistoryReady) {
     state.bookkeeping = previous;
     return false;
   }
-  showView(currentView === 'settings' && settingsPage === 'bookkeeping' ? 'settings' : 'bookkeeping', { syncDrive: false });
+  const bookView = currentView === 'settings' && settingsPage === 'bookkeeping' ? 'settings' : 'bookkeeping';
+  showView(isPhoneScreen() && currentView !== bookView ? currentView : bookView, { syncDrive: false });
   showToast(`${message} ${storageCopy('Waiting for the cloud save.', 'Waiting for the cloud save.', 'Changes are saved in this demo tab.')}`);
   return true;
 }
@@ -5275,10 +5930,13 @@ function bookkeepingEntryFromValues(book, type, read) {
     if (!BOOK_LEDGER_ENTRY_TYPES.includes(kind) || !ledger || ledger.type !== kind.split('-')[0]) {
       throw new Error('Choose an available ledger account of this type. An Admin adds ledger accounts in Settings.');
     }
+    const projectRule = ledgerProjectRule(kind, ledger);
     const vendor = kind === 'expense' ? state.ledgerVendors.find((item) => item.id === read('vendorId')) : null;
-    const project = kind === 'expense' ? state.projects.find((item) => item.id === read('projectId')) : null;
-    if (kind === 'expense' && ((read('vendorId') && !vendor) || (read('projectId') && !project))) {
-      throw new Error('The selected vendor or project is unavailable.');
+    const project = projectRule === 'required' ? state.projects.find((item) => item.id === read('projectId')) : null;
+    if (kind === 'expense' && read('vendorId') && !vendor) throw new Error('The selected vendor is unavailable.');
+    if (projectRule === 'required' && !project) {
+      throw new Error(kind === 'income' ? 'Choose the project this income belongs to.'
+        : 'Choose the project for this expense. Office costs go under a ledger whose sub-head is marked General in Settings.');
     }
     entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
       ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
@@ -5294,6 +5952,7 @@ function bookkeepingEntryFromValues(book, type, read) {
 
 function submitBookkeeping(form) {
   if (form.dataset.bookkeepingForm === 'balance-adjustment') return saveBookkeepingBalanceAdjustment(form);
+  if (form.dataset.bookkeepingForm === 'day-close') return closeBookkeepingDay(form);
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
     return showToast('A connected bookkeeping editor is required.', true);
   }
@@ -5376,6 +6035,10 @@ function voidBookkeepingEntry(id) {
     if (!entry || entry.type === 'void' || book.entries.some((item) => item.type === 'void' && item.targetId === id)) {
       throw new Error('This bookkeeping entry is unavailable.');
     }
+    if (entry.type === 'day-close') throw new Error('An Admin reopens a closed day from Bookkeeping → Accounts → Daily close.');
+    if (entry.sourceId?.startsWith('balance-adjustment-') && !(currentRole() === 'admin' && hasPermission('*'))) {
+      throw new Error('Only an Admin can reverse a bank or cash balance adjustment.');
+    }
     const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
     if (entry.type === 'bill' && book.entries.some((item) => item.type === 'vendor-payment' && item.billId === id && !voided.has(item.id))) {
       throw new Error('Reverse this bill’s payments before reversing the bill.');
@@ -5406,6 +6069,28 @@ function bookkeepingEntryForm(book, type, title, options = {}) {
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
+function entryProjectField(kind, ledger, className = 'field-group') {
+  const required = ledgerProjectRule(kind, ledger) === 'required';
+  return `<label class="${className}" data-entry-project ${['expense', 'income'].includes(kind) ? '' : 'hidden'}><span class="field-label">Project</span>
+    <select class="form-control" name="projectId" ${required ? 'required' : 'disabled'}><option value="">${required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${state.projects.map((entry) =>
+      `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
+}
+
+function syncEntryProject(form) {
+  const field = form?.querySelector('[data-entry-project]');
+  const select = field?.querySelector('select[name="projectId"]');
+  if (!select) return;
+  const values = new FormData(form);
+  const kind = String(values.get('entryKind') || '');
+  const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === values.get('ledgerAccountId'));
+  const required = ledgerProjectRule(kind, ledger) === 'required';
+  field.hidden = !['expense', 'income'].includes(kind);
+  select.disabled = !required;
+  select.required = required;
+  if (!required) select.value = '';
+  if (select.options[0]) select.options[0].textContent = required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED;
+}
+
 function bookkeepingLedgerEntryForm(book) {
   if (!hasPermission('accounting.edit')) return '';
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active);
@@ -5414,6 +6099,7 @@ function bookkeepingLedgerEntryForm(book) {
     .filter(([kind]) => accounts.some((entry) => entry.type === kind.split('-')[0]));
   if (!kinds.length) return '<p class="report-notice">No ledger accounts are available. Ask an Admin to add one in Settings &gt; Ledger accounts.</p>';
   const selected = kinds[0][0].split('-')[0];
+  const firstLedger = accounts.find((entry) => entry.type === selected);
   const optional = (name, label, items) => `<label class="field-group"><span class="field-label">${label} (optional)</span>
     <select class="form-control" name="${name}" ${selected !== 'expense' ? 'disabled' : ''}><option value="">None</option>${items.map((entry) =>
       `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
@@ -5427,10 +6113,11 @@ function bookkeepingLedgerEntryForm(book) {
             `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`).join('')}
       ${bookkeepingFormFields(book)}
       <label class="field-group"><span class="field-label">Paid to / received from (optional)</span><input class="form-control" name="party" maxlength="160"></label>
+      ${entryProjectField(selected, firstLedger)}
       <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
-        ${optional('vendorId', 'Vendor', state.ledgerVendors)}${optional('projectId', 'Project', state.projects)}</div>
+        ${optional('vendorId', 'Vendor', state.ledgerVendors)}</div>
     </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
-    <p class="field-help">Customer payments are recorded on the invoice with the account they were received in; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
+    <p class="field-help">Income and expenses need a project, except expenses under a sub-head marked General in Settings (office rent, utilities). Customer payments are recorded on the invoice with the account they were received in; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
 }
 
 function bookkeepingLedgerName(entry) {
@@ -5579,13 +6266,61 @@ const PAYMENT_POST_KEYWORDS = { paid: 'paid', pay: 'paid', exp: 'exp', expense: 
 const PAYMENT_POST_LABELS = { paid: 'Vendor bill payment', exp: 'Expense', recd: 'Customer receipt', move: 'Bank / cash transfer' };
 const PAYMENT_POST_MODES = [[/^(upi|gpay|googlepay|phonepe|paytm)$/, 'UPI'], [/^cash$/, 'Cash'], [/^card$/, 'Card'],
   [/^(cheque|chq|check)$/, 'Cheque'], [/^(neft|rtgs|imps|banktransfer)$/, 'Bank Transfer'], [/^online$/, 'Online']];
-const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|-|:|@)$/i;
+const PAYMENT_POST_FILLER = /^(from|to|in|into|via|by|for|of|on|the|and|a\/?c|ac|account|rs\.?|inr|towards|against|payment|paid|received|bill|invoice|project|site|amount|amt|rupees|today|is|was|has|been|have|we|i|sir|ji|pls|please|done|-|:|@)$/i;
+// Plain sentences ("5000 received for Shankar project to HDFC") are read by these words when the post does not start with a keyword.
+const PAYMENT_POST_CUES = [['recd', /^(recd|rcvd|recvd|received|recieved|receieved|got|collected|credited)$/],
+  ['paid', /^(paid|pay|payed|gave|given|sent|settled|cleared|debited)$/], ['exp', /^(exp|expense|expenses|spent|spend|bought|purchased|purchase)$/],
+  ['move', /^(move|moved|transfer|transferred|trf|withdrew|withdrawn|withdrawal|withdraw|atm|deposit|deposited)$/]];
+// Words too common in account, project and party names to identify one on their own.
+const PAYMENT_POST_GENERIC = /^(bank|account|ac|current|savings?|project|projects|site|sample|main|new|old|pending|dues|expenses?|office|the|and|mr|mrs|ms|dr|pvt|ltd|private|limited|co|company)$/;
 const PAYMENT_INVOICE_MODES = ['UPI', 'Cash', 'Online', 'Bank Transfer', 'Card', 'Cheque', BOOK_OWNER_MODE];
 
 const paymentPostKey = (value) => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
+function paymentPostCue(text) {
+  const tokens = String(text || '').split(/\s+/);
+  const kindOf = (token) => PAYMENT_POST_CUES.find(([, pattern]) => pattern.test(paymentPostKey(token)))?.[0] || '';
+  // Transfer words are often part of another payment ("received by bank transfer"), so they count only when nothing else does.
+  let index = tokens.findIndex((token) => ['recd', 'paid', 'exp'].includes(kindOf(token)));
+  if (index < 0) index = tokens.findIndex(kindOf);
+  return index < 0 ? null : { kind: kindOf(tokens[index]), word: paymentPostKey(tokens[index]), rest: tokens.filter((_, at) => at !== index).join(' ') };
+}
+
+function paymentPostEditDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+// Finds the amount: right at the start, else the first one marked with ₹/Rs/k/lakh, else the first plain number of 3–8 digits.
+function paymentPostFindAmount(text) {
+  const found = [];
+  for (const match of String(text || '').matchAll(/(?:₹\s*|rs\.?\s*|inr\s*)?\d/gi)) {
+    const start = match.index;
+    if (start > 0 && !/\s/.test(text[start - 1])) continue;
+    const parsed = paymentPostAmount(text.slice(start));
+    if (!parsed) continue;
+    const digits = parsed.raw.replace(/[^\d.]/g, '').split('.')[0].replace(/^0+/, '');
+    if (start > 0 && !parsed.marked && (digits.length < 3 || digits.length > 8)) continue;
+    found.push({ ...parsed, start, end: text.length - parsed.rest.length });
+    if (start === 0) break;
+  }
+  const pick = found.find((item) => item.start === 0) || found.find((item) => item.marked) || found[0];
+  return pick ? { cents: pick.cents, rest: `${text.slice(0, pick.start)} ${text.slice(pick.end)}`.trim() } : null;
+}
+
+// Group chat that is not a payment ("ok sir", "on the way") has no payment word and no amount.
+function paymentPostIsChatter(body) {
+  const text = String(body || '').replace(/^\[[a-z_]+\]\s*/i, '');
+  return !paymentPostCue(text) && !paymentPostFindAmount(text);
+}
+
 function paymentPostAmount(text) {
-  const match = /^(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(k|l|lakhs?|lacs?|cr|crores?)?(?:\/-)?(?=\s|$)/i.exec(text);
+  const match = /^(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(k|l|lakhs?|lacs?|cr|crores?)?(?:\s*(?:\/-|rs\.?|rupees|₹))?(?=[\s,!?)]|\.(?:\s|$)|$)/i.exec(text);
   if (!match) return null;
   let cents;
   try {
@@ -5595,15 +6330,27 @@ function paymentPostAmount(text) {
   }
   const unit = (match[2] || '').toLowerCase();
   cents *= unit === 'k' ? 1000 : /^(l|lakhs?|lacs?)$/.test(unit) ? 100000 : /^(cr|crores?)$/.test(unit) ? 10000000 : 1;
-  return Number.isSafeInteger(cents) && cents <= ACCOUNTING_MAX_CENTS ? { cents, rest: text.slice(match[0].length) } : null;
+  return Number.isSafeInteger(cents) && cents <= ACCOUNTING_MAX_CENTS
+    ? { cents, rest: text.slice(match[0].length), raw: match[1], marked: /[₹a-z/]/i.test(match[0]) } : null;
 }
 
 // Picks the item whose name is spelled by a run of unused words (spaces and punctuation ignored). With `prefix`, a run
-// of 4+ characters that starts a name also counts (for example "HDFC" for "HDFC Bank"). Ties return nothing.
-function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix = true } = {}) {
+// of 4+ characters that starts a name also counts (for example "HDFC" for "HDFC Bank"), as does one distinctive word of
+// the name ("Shankar" for "Shankar Residence") or a near spelling of it ("Shekar"), reported through `onGuess`.
+// Ties return nothing.
+function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix = true, onGuess } = {}) {
   const stop = /^(pvt|private|ltd|limited|llp|co|company|and|the|m\/s|ms)$/i;
   let best = null;
   let tie = false;
+  const consider = (item, start, size, score, guess = '') => {
+    if (!score || (best && score < best.score)) return;
+    if (best && score === best.score) {
+      if (best.item !== item) tie = true;
+      return;
+    }
+    best = { item, start, size, score, guess };
+    tie = false;
+  };
   for (const item of items) {
     const name = String(nameOf(item) || '');
     const keys = [...new Set([paymentPostKey(name), name.split(/\s+/).filter((word) => !stop.test(word)).map(paymentPostKey).join('')])]
@@ -5614,19 +6361,25 @@ function paymentPostMatch(words, items, nameOf = (item) => item.name, { prefix =
         const run = words.slice(start, start + size);
         if (run.some((word) => word.used) || run[0].filler || run.at(-1).filler) continue;
         const key = run.map((word) => word.key).join('');
-        const score = keys.includes(key) ? 1000 + key.length : prefix && key.length >= 4 && keys.some((value) => value.startsWith(key)) ? key.length : 0;
-        if (!score || (best && score < best.score)) continue;
-        if (best && score === best.score) {
-          if (best.item !== item) tie = true;
-          continue;
-        }
-        best = { item, start, size, score };
-        tie = false;
+        consider(item, start, size, keys.includes(key) ? 1000 + key.length : prefix && key.length >= 4 && keys.some((value) => value.startsWith(key)) ? key.length : 0);
       }
     }
+    if (!prefix) continue;
+    const nameWords = [...new Set(name.split(/\s+/).map(paymentPostKey))].filter((word) => word.length >= 3 && !/^\d+$/.test(word) && !PAYMENT_POST_GENERIC.test(word));
+    words.forEach((word, start) => {
+      if (word.used || word.filler || word.key.length < 3 || PAYMENT_POST_GENERIC.test(word.key)) return;
+      for (const part of nameWords) {
+        if (part === word.key) consider(item, start, 1, word.key.length);
+        else if (word.key.length >= 5 && part.length >= 5 && part[0] === word.key[0] && Math.abs(part.length - word.key.length) <= 2
+          && !/\d/.test(word.key) && paymentPostEditDistance(part, word.key) <= (Math.max(part.length, word.key.length) >= 7 ? 2 : 1)) {
+          consider(item, start, 1, 1, word.text);
+        }
+      }
+    });
   }
   if (!best || tie) return null;
   words.slice(best.start, best.start + best.size).forEach((word) => { word.used = true; });
+  if (best.guess) onGuess?.(best.guess, String(nameOf(best.item) || ''));
   return best.item;
 }
 
@@ -5642,25 +6395,42 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
   }
   const keyword = /^([a-z]+)[\s:.-]*/i.exec(text);
   draft.kind = PAYMENT_POST_KEYWORDS[keyword?.[1].toLowerCase()] || '';
+  let cueWord = draft.kind ? paymentPostKey(keyword[1]) : '';
   if (draft.kind) text = text.slice(keyword[0].length);
+  else {
+    const cue = paymentPostCue(text);
+    if (cue) {
+      draft.kind = cue.kind;
+      cueWord = cue.word;
+      text = cue.rest;
+    }
+  }
   if (PAYMENT_POST_LABELS[forcedKind]) draft.kind = forcedKind;
-  if (!draft.kind) {
-    draft.problems.push('Start the message with PAID, EXP, RECD or MOVE.');
-    return draft;
-  }
-  const amount = paymentPostAmount(text);
-  if (amount) {
-    draft.amountCents = amount.cents;
-    text = amount.rest;
-  } else {
-    draft.problems.push('Write the amount right after the first word, for example PAID 25000.');
-  }
   const reference = /\b(utr|ref|txn|trn|rrn|chq|cheque|upi\s*ref)(?=[\s:#.-]|\d)\.?\s*(?:no\.?|number|id)?\s*[:#-]?\s*([a-z0-9][a-z0-9/-]{3,39})/i.exec(text);
   if (reference) {
     draft.reference = reference[2];
     if (/^(chq|cheque)$/i.test(reference[1])) draft.mode = 'Cheque';
     if (/^upi/i.test(reference[1])) draft.mode = 'UPI';
-    text = `${text.slice(0, reference.index)} ${text.slice(reference.index + reference[0].length)}`;
+    text = `${text.slice(0, reference.index)} ${text.slice(reference.index + reference[0].length)}`.trim();
+  }
+  const amount = paymentPostFindAmount(text);
+  if (!draft.kind) {
+    draft.amountCents = amount?.cents || 0;
+    draft.problems.push('Say what happened: paid, spent, received or moved (or start with PAID, EXP, RECD or MOVE).');
+    return draft;
+  }
+  if (amount) {
+    draft.amountCents = amount.cents;
+    text = amount.rest;
+  } else {
+    draft.problems.push('Write the amount, for example 25000, 25k or 2.5L.');
+  }
+  const yesterday = /\byesterday\b/i.exec(text);
+  if (yesterday) {
+    const day = new Date(`${date}T12:00:00`);
+    day.setDate(day.getDate() - 1);
+    if (validAccountingDate(localDateString(day))) draft.date = localDateString(day);
+    text = `${text.slice(0, yesterday.index)} ${text.slice(yesterday.index + yesterday[0].length)}`;
   }
   const dated = /\b(?:on\s+)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/i.exec(text);
   if (dated) {
@@ -5675,11 +6445,19 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
   }
   const words = text.split(/\s+/).filter(Boolean).map((value) => ({ text: value, key: paymentPostKey(value), used: false, filler: PAYMENT_POST_FILLER.test(value) }));
   const accounts = book && draft.kind !== 'move' ? [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)] : book?.accounts || [];
-  const findAccount = (list) => paymentPostMatch(list, accounts) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
+  const guess = { onGuess: (word, name) => draft.notes.push(`Read “${word}” as ${name}. Check before approving.`) };
+  const findAccount = (list) => paymentPostMatch(list, accounts, undefined, guess) || paymentPostMatch(list, accounts, (account) => account.id, { prefix: false });
+  const cashAccount = (book?.accounts || []).find((account) => paymentPostKey(account.name) === 'cash' || account.id === 'cash');
   if (draft.kind === 'move') {
     const split = words.findIndex((word) => word.key === 'to');
-    const from = findAccount(split >= 0 ? words.slice(0, split) : words);
-    const to = split >= 0 ? findAccount(words.slice(split + 1)) : findAccount(words);
+    let from = findAccount(split >= 0 ? words.slice(0, split) : words);
+    let to = split >= 0 ? findAccount(words.slice(split + 1)) : findAccount(words);
+    // "Withdrew 5000 from HDFC" goes to cash; "Deposited 10000 in HDFC" comes from cash.
+    if (/^(withdrew|withdrawn|withdrawal|withdraw|atm)$/.test(cueWord) && from && !to && from !== cashAccount) to = cashAccount;
+    if (/^deposit/.test(cueWord) && (from || to) && !(from && to)) {
+      to = to || from;
+      from = to === cashAccount ? null : cashAccount;
+    }
     draft.accountId = from?.id || '';
     draft.toAccountId = to?.id || '';
     if (!from || !to || from.id === to.id) draft.problems.push('Write both accounts, for example MOVE 10000 Bank 1 TO Cash.');
@@ -5695,16 +6473,22 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     }
   }
   if (!draft.accountId && draft.kind !== 'move' && draft.mode === 'Cash') {
-    draft.accountId = accounts.find((account) => paymentPostKey(account.name) === 'cash' || account.id === 'cash')?.id || '';
+    draft.accountId = cashAccount?.id || '';
   }
   if (draft.kind !== 'move' && !draft.accountId) draft.problems.push('Name the bank or cash account, for example Bank 1 or Cash.');
   const voided = new Set((book?.entries || []).filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
   const projects = state.projects.filter((project) => project.name);
+  // "Paid 3500 for printer ink" names no vendor, so it is an expense rather than a vendor bill payment.
+  if (draft.kind === 'paid' && draft.amountCents && !PAYMENT_POST_LABELS[forcedKind]
+    && !paymentPostMatch(words.map((word) => ({ ...word })), state.ledgerVendors)) {
+    draft.kind = 'exp';
+    draft.notes.push('No vendor named, so this reads as an expense. Change “This is a” if it pays a vendor bill.');
+  }
   if (draft.kind === 'paid') {
     const openBills = (data?.billRows || []).filter((bill) => bill.dueCents > 0 && !voided.has(bill.id));
-    const vendor = paymentPostMatch(words, state.ledgerVendors.filter((item) => openBills.some((bill) => bill.vendorId === item.id)))
-      || paymentPostMatch(words, state.ledgerVendors);
-    const project = paymentPostMatch(words, [...projects, OLD_DUES_PROJECT]);
+    const vendor = paymentPostMatch(words, state.ledgerVendors.filter((item) => openBills.some((bill) => bill.vendorId === item.id)), undefined, guess)
+      || paymentPostMatch(words, state.ledgerVendors, undefined, guess);
+    const project = paymentPostMatch(words, [...projects, OLD_DUES_PROJECT], undefined, guess);
     if (!vendor) {
       draft.problems.push('Vendor not found. Use the vendor name saved in Settings.');
     } else {
@@ -5721,15 +6505,18 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     }
   } else if (draft.kind === 'exp') {
     const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
-    const ledger = paymentPostMatch(words, ledgers);
-    const project = paymentPostMatch(words, projects);
-    const vendor = paymentPostMatch(words, state.ledgerVendors);
+    const ledger = paymentPostMatch(words, ledgers, undefined, guess);
+    const project = paymentPostMatch(words, projects, undefined, guess);
+    const vendor = paymentPostMatch(words, state.ledgerVendors, undefined, guess);
     const fallback = project || vendor ? ledgers.find((item) => item.id === 'vendor-expense') : null;
     draft.ledgerAccountId = (ledger || fallback)?.id || '';
     draft.projectId = project?.id || '';
     draft.vendorId = vendor?.id || '';
     draft.party = vendor?.name || '';
     if (!draft.ledgerAccountId) draft.problems.push('Choose the expense ledger account (for example Office expense).');
+    else if (!draft.projectId && ledgerProjectRule('expense', ledger || fallback) === 'required') {
+      draft.problems.push('Project not found. Write the project name, or use a ledger whose sub-head is General.');
+    }
   } else if (draft.kind === 'recd') {
     const currency = book?.currency;
     const invoices = state.invoices.filter((invoice) => invoice.snapshot?.companyDetails?.currency === currency);
@@ -5744,13 +6531,22 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
       }
     }
     if (!invoice) {
+      // "Received for Shankar project" → that project's invoice.
+      const project = paymentPostMatch(words, projects, undefined, guess);
+      if (project) {
+        draft.projectId = project.id;
+        invoice = invoices.find((item) => item.id === project.sourceInvoiceId) || null;
+        if (!invoice) draft.problems.push(`${project.name} has no invoice yet. Create the invoice first, or choose one below.`);
+      }
+    }
+    if (!invoice && !draft.projectId) {
       const open = invoices.filter((item) => invoicePaymentTotals(item).due > 0)
         .sort((a, b) => String(a.snapshot.issueDate || '').localeCompare(String(b.snapshot.issueDate || '')));
-      const customer = paymentPostMatch(words, [...new Set(open.map((item) => item.clientName).filter(Boolean))].map((name) => ({ name })));
+      const customer = paymentPostMatch(words, [...new Set(open.map((item) => item.clientName).filter(Boolean))].map((name) => ({ name })), undefined, guess);
       invoice = customer ? open.find((item) => item.clientName === customer.name) : null;
     }
-    if (!invoice) draft.problems.push('Invoice not found. Write the invoice number (for example INV-045) or the customer name.');
-    else {
+    if (!invoice && !draft.projectId) draft.problems.push('Invoice not found. Write the project, customer name or invoice number (for example INV-045).');
+    else if (invoice) {
       draft.invoiceId = invoice.id;
       draft.party = invoice.clientName || '';
       const due = Math.round(invoicePaymentTotals(invoice).due * 100);
@@ -5759,7 +6555,7 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     const account = accounts.find((item) => item.id === draft.accountId);
     draft.mode = draft.mode || (account && paymentPostKey(account.name) === 'cash' ? 'Cash' : 'Bank Transfer');
   }
-  draft.description = words.filter((word) => !word.used).map((word) => word.text).join(' ')
+  draft.description = words.filter((word) => !word.used && !word.filler).map((word) => word.text).join(' ')
     .replace(/^(?:(?:from|to|in|for|by|via|-|:)\s+)+/i, '').trim().slice(0, 300);
   if (book && draft.date < book.openingDate) draft.problems.push(`The date is before the bookkeeping opening date (${book.openingDate}).`);
   if (draft.date > localDateString()) draft.problems.push('The date is in the future.');
@@ -5844,9 +6640,13 @@ function seedPaymentInboxSamples() {
     posts.push(['Ravi (Site)', `PAID ${pay} ${vendor.name} ${first.name} UTR 41${paymentPostHash(bill.id).slice(0, 8).replace(/\D/g, '7')}`, 5]);
     posts.push(['Accounts desk', `[image] PAID ${pay} ${vendor.name} ${first.name}`, 4]);
   }
-  if (ledger) posts.push(['Ravi (Site)', `EXP 1850 ${ledger.name} printer ink ${third.name}`, 3]);
+  if (ledger) posts.push(['Ravi (Site)', `Spent 1850 on printer ink, ${ledger.name.toLowerCase()} from ${third.name}`, 3]);
   if (invoice) posts.push(['Owner', `RECD ${plain(Math.min(Math.round(invoicePaymentTotals(invoice).due * 100), 2500000))} ${invoice.number} UPI REF 98${paymentPostHash(invoice.id).slice(0, 6).replace(/\D/g, '3')} ${second.name}`, 2]);
+  const project = state.projects.find((item) => item.sourceInvoiceId && item.sourceInvoiceId !== invoice?.id
+    && state.invoices.some((entry) => entry.id === item.sourceInvoiceId && invoicePaymentTotals(entry).due >= 50));
+  if (project) posts.push(['Ravi (Site)', `5000 received for ${project.name} to ${second.name}`, 1.5]);
   posts.push(['Owner', `MOVE 10000 ${first.name} TO ${third.name}`, 1]);
+  posts.push(['Ravi (Site)', 'Reached site, carpenter started work', 0.5]);
   posts.push(['Ravi (Site)', 'paid carpenter advance today', 0]);
   const now = Date.now();
   paymentInboxLocal.push(...posts.map(([from, body, hoursAgo], index) => ({ id: `demo-${index}`, sourceId: `demo:${paymentPostHash(`${index}:${body}`)}`,
@@ -5943,6 +6743,8 @@ function paymentPostPlan(kind, read, message) {
     const nextBook = bookWithInvoicePaymentAccount(invoice, payment, read('accountId'), message.sourceId);
     if (!nextBook) throw new Error(`Receipts dated before the bookkeeping opening date (${book.openingDate}) cannot be booked here.`);
     const summary = paymentPostSummary(kind, { amountCents, accountId: mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId'), invoiceNumber: invoice.number, party: invoice.clientName, reference }, book);
+    assertBooksOpen(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+      invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: [...item.payments, payment] } : item) });
     return { summary, entryRef: payment.id, commit: () => {
       const previousPayments = invoice.payments.slice();
       const previousUpdatedAt = invoice.updatedAt;
@@ -5965,6 +6767,7 @@ function paymentPostPlan(kind, read, message) {
   const type = kind === 'paid' ? 'vendor-payment' : kind === 'move' ? 'transfer' : 'entry';
   const entry = bookkeepingEntryFromValues(book, type, (key) => key === 'entryKind' ? 'expense' : key === 'description' ? description : read(key));
   entry.sourceId = message.sourceId;
+  assertBooksOpen(state, { ...state, bookkeeping: { ...book, entries: [...book.entries, entry] } });
   const summary = paymentPostSummary(kind, { ...entry, reference, ledgerName: entry.ledgerAccountName, projectName: entry.projectName }, book);
   return { summary, entryRef: entry.id, commit: () => {
     const previous = state.bookkeeping;
@@ -6058,7 +6861,7 @@ async function setPaymentInboxStatus(id, status) {
 // Reads text copied or exported from a WhatsApp chat. Lines that start with a WhatsApp timestamp begin a new message.
 function parsePastedPaymentPosts(text) {
   const stamp = /^\[?(\d{1,2})[/.](\d{1,2})[/.](\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?)\]?\s*-?\s*([^:]{1,80}):\s?(.*)$/i;
-  const startsPost = (value) => Object.hasOwn(PAYMENT_POST_KEYWORDS, (/^(?:\[[a-z_]+\]\s*)?([a-z]+)/i.exec(value)?.[1] || '').toLowerCase());
+  const startsPost = (value) => !paymentPostIsChatter(value);
   const posts = [];
   for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
     const clean = line.replace(/[\u200e\u200f\u202f]/g, ' ').trim();
@@ -6083,7 +6886,7 @@ function addPastedPaymentPosts(form) {
   const text = String(new FormData(form).get('text') || '');
   if (text.length > 20000) return showToast('Paste up to 20,000 characters at a time.', true);
   const posts = parsePastedPaymentPosts(text);
-  if (!posts.length) return showToast('No payment messages found. Each one must start with PAID, EXP, RECD or MOVE.', true);
+  if (!posts.length) return showToast('No payment messages found. Each one needs an amount or a word like paid, spent, received or moved.', true);
   const book = normalizeBookkeeping(state.bookkeeping);
   const known = new Set(paymentInboxMessages().map((item) => item.sourceId));
   let added = 0;
@@ -6114,7 +6917,7 @@ function paymentInboxRow(message, book, data) {
   const date = localDateString(new Date(message.at));
   const draft = parsePaymentPost(message.body, { date: validAccountingDate(date) ? date : localDateString(), book, data, kind: paymentInboxKinds[message.id] || '' });
   const warnings = status === 'new' ? paymentPostWarnings(draft, book) : [];
-  return { message, status, draft, warnings, entry: local };
+  return { message, status, draft, warnings, entry: local, chatter: !draft.kind && !draft.amountCents && !paymentInboxKinds[message.id] };
 }
 
 function renderPaymentInbox(book, data) {
@@ -6133,8 +6936,9 @@ function renderPaymentInbox(book, data) {
           && other.draft.accountId === row.draft.accountId && other.draft.toAccountId === row.draft.toAccountId)));
     if (twin) row.warnings.unshift(`Looks like the same payment as ${twin.message.from}'s message of ${new Date(twin.message.at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${twin.status === 'booked' ? ' (already booked)' : ''}.`);
   }
-  const pending = rows.filter((row) => ['new', 'booking', 'reversed'].includes(row.status));
-  const groups = { pending, booked: rows.filter((row) => row.status === 'booked'), ignored: rows.filter((row) => row.status === 'ignored') };
+  const pending = rows.filter((row) => ['booking', 'reversed'].includes(row.status) || (row.status === 'new' && !row.chatter));
+  const groups = { pending, booked: rows.filter((row) => row.status === 'booked'), ignored: rows.filter((row) => row.status === 'ignored'),
+    chat: rows.filter((row) => row.status === 'new' && row.chatter) };
   if (!groups[paymentInboxFilter]) paymentInboxFilter = 'pending';
   const shown = groups[paymentInboxFilter];
   if (paymentInboxOpen && !shown.some((row) => row.message.id === paymentInboxOpen && row.status === 'new')) paymentInboxOpen = '';
@@ -6188,7 +6992,7 @@ function renderPaymentInbox(book, data) {
     } else if (kind === 'exp') {
       const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
       specific = field('Expense ledger account', `<select class="form-control" name="ledgerAccountId" required>${options(ledgers.map((item) => [item.id, item.name]), draft.ledgerAccountId, 'account')}</select>`)
-        + field('Project (optional)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
+        + field('Project (not needed for General sub-heads)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
         + field('Vendor (optional)', `<select class="form-control" name="vendorId">${options(state.ledgerVendors.map((item) => [item.id, item.name]), draft.vendorId, '', 'None')}</select>`)
         + field('Paid to (optional)', `<input class="form-control" name="party" maxlength="160" value="${escapeHtml(draft.party)}">`);
     } else if (kind === 'recd') {
@@ -6229,7 +7033,8 @@ function renderPaymentInbox(book, data) {
       ${canEdit ? `<td>${actions(row)}</td>` : ''}</tr>${open && canEdit ? reviewForm(row) : ''}`;
   }).join('');
   const pendingTotal = pending.filter((row) => row.status === 'new').reduce((sum, row) => sum + row.draft.amountCents, 0);
-  const filterBar = `<nav class="accounting-tabs" aria-label="Inbox filter">${[['pending', 'To book'], ['booked', 'Booked'], ['ignored', 'Ignored']].map(([id, label]) =>
+  const filterBar = `<nav class="accounting-tabs" aria-label="Inbox filter">${[['pending', 'To book'], ['booked', 'Booked'], ['ignored', 'Ignored'], ['chat', 'Other chat']]
+    .filter(([id]) => id !== 'chat' || groups.chat.length).map(([id, label]) =>
     `<button class="button ${paymentInboxFilter === id ? 'button-primary' : 'button-secondary'} button-small" type="button" data-action="payment-inbox-filter" data-filter="${id}" aria-pressed="${paymentInboxFilter === id}">${label} (${groups[id].length})</button>`).join('')}
     ${source ? `<button class="button button-secondary button-small" type="button" data-action="payment-inbox-refresh" ${paymentInboxRemote.loading ? 'disabled' : ''}>${paymentInboxRemote.loading ? 'Loading…' : 'Refresh'}</button>` : ''}</nav>`;
   const connection = source
@@ -6242,13 +7047,13 @@ function renderPaymentInbox(book, data) {
       <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Received</th><th>From</th><th>Message</th><th>Reads as</th><th class="record-money">Amount</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
       <tbody>${body || `<tr><td colspan="${columns}">${paymentInboxFilter === 'pending' ? 'Nothing to book. New WhatsApp payment posts will appear here.' : 'No messages.'}</td></tr>`}</tbody></table></div>
     </div></section>
-    <section class="section-card"><div class="section-card-heading"><div><h2>How to post a payment in WhatsApp</h2><p>Start with the type and the amount. Add the account, and the UTR / reference when there is one.</p></div></div>
+    <section class="section-card"><div class="section-card-heading"><div><h2>How to post a payment in WhatsApp</h2><p>Write it the way you normally would: the amount, what happened, who or which project, and the account. The inbox fills in the rest for the accountant to check.</p></div></div>
       <div class="section-card-body"><ul class="payment-inbox-formats">
-        <li><code>PAID 25000 Shankar Timbers Bank 1 UTR 412345678</code> — pays that vendor's open bill</li>
-        <li><code>EXP 3500 Office expense printer ink Cash</code> — expense; add a project name for site costs</li>
-        <li><code>RECD 50000 INV-045 UPI Bank 1 REF 98765</code> — customer payment against an invoice</li>
-        <li><code>MOVE 10000 Bank 1 TO Cash</code> — money moved between your accounts</li></ul>
-        <p class="field-help">Amounts like 25,000, 25k or 2.5L work. Add a date like 27/12 if the payment was not today. A screenshot can be sent with the text as its caption. Post each payment once; the ✅ reply shows it is in the books.</p>
+        <li><code>5000 received for Shankar project to HDFC</code> — customer payment against that project's invoice</li>
+        <li><code>Paid 25000 to Shankar Timbers from HDFC UTR 412345678</code> — pays that vendor's open bill</li>
+        <li><code>Spent 3500 printer ink office expense, cash</code> — expense; add a project name for site costs</li>
+        <li><code>Withdrew 10000 from HDFC</code> or <code>Moved 10000 HDFC to Cash</code> — money moved between your accounts</li></ul>
+        <p class="field-help">Words that work: received / got / collected, paid / gave / sent, spent / bought, moved / withdrew / deposited. The short form (PAID, EXP, RECD, MOVE first) still works. Amounts like 25,000, ₹25000, 25k or 2.5L work. Add “yesterday” or a date like 27/12 if the payment was not today. A screenshot can be sent with the text as its caption. Messages without an amount or payment word stay under Other chat. Post each payment once; the ✅ reply shows it is in the books.</p>
         ${canEdit ? `<form data-payment-inbox-paste class="payment-inbox-paste"><label class="field-group"><span class="field-label">Paste messages copied from WhatsApp</span>
           <textarea class="form-control" name="text" rows="3" maxlength="20000" placeholder="[27/12/26, 10:15 am] Ravi: PAID 25000 Shankar Timbers Bank 1 UTR 412345678" required></textarea></label>
           <div class="accounting-form-actions"><button class="button button-secondary" type="submit">Add to inbox</button></div></form>` : ''}</div></section>`;
@@ -6333,7 +7138,7 @@ function renderBookkeeping() {
     return `${heading}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.')}</p>`;
   }
   if (paymentInboxSource()) void loadPaymentInbox();
-  const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !bookkeepingSourceEntry(book, message.sourceId)).length;
+  const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !paymentPostIsChatter(message.body) && !bookkeepingSourceEntry(book, message.sourceId)).length;
   const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners'],
     ['inbox', `WhatsApp payments${inboxCount ? ` <span class="tab-count">${inboxCount}</span>` : ''}`]];
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
@@ -6343,6 +7148,9 @@ function renderBookkeeping() {
   const unallocatedList = showInvoice ? `: ${data.unallocated.slice(0, 10).map((receipt) =>
     `${escapeHtml(receipt.number)} (${escapeHtml(receipt.date)}${receipt.invalidAccountId ? ', paid before its account opened' : ''})`).join(', ')}${data.unallocated.length > 10 ? ' …' : ''}` : '';
   const warning = data.unallocated.length ? `<p class="report-notice" role="status">${data.unallocated.length} invoice payment(s) have no received-in account${unallocatedList}. Account balances are incomplete until you open the invoice, click Edit on the payment and choose the account.</p>` : '';
+  const lastClose = bookkeepingDayCloses(book)[0];
+  const closeWarning = lastClose && lastClose.date < previousAccountingDate(localDateString()) && bookkeepingTab !== 'accounts'
+    ? `<p class="report-notice" role="status">Books are closed only through ${escapeHtml(lastClose.date)}. Match the bank and cash balances and close the day in Accounts → Daily close.</p>` : '';
   const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
   accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
   const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
@@ -6385,6 +7193,7 @@ function renderBookkeeping() {
       <div class="stat-grid">${[['Customer advances held (liability)', data.customerAdvances], ['Vendor bills due (liability)', data.billRows.reduce((total, bill) => total + bill.dueCents, 0)], ['Other liabilities', data.liabilitiesCents]].map(([label, cents]) =>
         `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${money(cents / 100, book.currency)}</div></div></article>`).join('')}</div>
       <p class="field-help">A customer advance is invoice money received before the work is done. It stays a liability and becomes income as the linked project's work % is recorded.${window.quoteStudioWebEnabled && !hasPermission('view.projects') ? ' Project progress is not available to your role, so advances may be overstated.' : ''}</p>
+      ${renderBookkeepingDailyClose(book, data, inboxCount)}
       ${renderBookkeepingBalanceAdjustment(book,data.balances)}
       ${data.entries.some((entry) => entry.sourceId?.startsWith('balance-adjustment-')) ? recordSection('Balance adjustments',data.entries.filter((entry) => entry.sourceId?.startsWith('balance-adjustment-'))) : ''}
       ${renderBookkeepingOpeningBalances()}
@@ -6413,7 +7222,7 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'inbox') {
     content = renderPaymentInbox(book, data);
   }
-  return `${heading}${tabBar}${warning}${content}`;
+  return `${heading}${tabBar}${warning}${closeWarning}${content}`;
 }
 
 function renderBookChartBars(rows, format, tone = '') {
@@ -6838,6 +7647,18 @@ function addSampleBookkeeping(sample) {
   addSampleBalanceAdjustments(sample, date);
 }
 
+// Closes the day before yesterday with counted balances equal to the books, so the sample shows a matched daily close
+// while yesterday and today (including the sample WhatsApp posts) stay open.
+function addSampleDayClose(data) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  const date = previousAccountingDate(previousAccountingDate(localDateString()));
+  if (!book || date < book.openingDate) return;
+  const balances = bookkeepingData(data, { preset: 'all', start: '', end: '' }, date).balances;
+  const entry = bookkeepingEntry('day-close', { date, party: 'Sample Admin', description: 'Fictional daily close: bank apps and cash count matched',
+    counts: bookkeepingDayCloseAccounts(book, date).map((account) => ({ accountId: account.id, cents: balances.get(account.id) })) });
+  data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, entry] });
+}
+
 function addSampleBalanceAdjustments(data, date) {
   for (const [accountId, differenceCents, reason] of [
     ['bank2', 2500, 'Fictional reconciliation excess'],
@@ -6938,9 +7759,9 @@ function makeSampleBooks(data, today = localDateString()) {
     ledger('expense', 'sample-book-utilities', at(12), { accountId: 'cash', party: 'Sample Utilities', description: 'Electricity and internet bill', amountCents: 600000 });
     ledger('expense', 'sample-book-labour', at(15), { accountId: 'cash', party: 'Sample Labour Team', ...projectLink(month),
       description: 'Carpentry labour', amountCents: 4500000 });
-    ledger('expense', 'sample-book-travel', at(22), { accountId: 'cash', party: 'Sample Cabs', description: 'Site visits', amountCents: 800000 });
+    ledger('expense', 'sample-book-travel', at(22), { accountId: 'cash', party: 'Sample Cabs', ...projectLink(month + 1), description: 'Site visits', amountCents: 800000 });
     ledger('expense', 'salary', at(28), { accountId: 'bank1', party: 'Sample Employees', description: 'Monthly salaries', amountCents: 12000000 });
-    ledger('income', 'sample-book-contract', at(25), { accountId: month % 2 ? 'bank2' : 'bank1', party: `Sample Contract Client ${month + 1}`,
+    ledger('income', 'sample-book-contract', at(25), { accountId: month % 2 ? 'bank2' : 'bank1', party: `Sample Contract Client ${month + 1}`, ...projectLink(month),
       description: 'Turnkey work billed and received', amountCents: [70000000, 82000000, 76000000, 90000000, 68000000][month] });
     if (month) ledger('liability-out', 'loans', at(8), { accountId: 'bank1', party: 'Sample Bank', description: 'Loan EMI', amountCents: 5000000 });
   }
@@ -6982,6 +7803,7 @@ function makeSampleBooks(data, today = localDateString()) {
   });
   const sample = {...data,bookkeeping};
   addSampleBalanceAdjustments(sample, today);
+  addSampleDayClose(sample);
   return { bookkeeping:sample.bookkeeping, ledgerVendors: normalizeLedgerVendors(vendors), expenseCategories: normalizeExpenseCategories(categories) };
 }
 
@@ -7032,7 +7854,7 @@ function makeSampleHistory(base) {
     const invoiceId = makeId('sample-invoice');
     const number = `DEMO-INV-${suffix}`;
     const snapshot = normalizeInvoiceSnapshot({
-      ...quote, id: invoiceId, issueDate: invoiceDate, escalation,
+      ...quote, id: invoiceId, issueDate: invoiceDate, escalation, siteLocation: customer.googleLocation,
       ...(process.milestones.length ? { invoiceProcess: normalizeInvoiceProcessContent(process) } : {}),
       packageDefinitions: packages, companyDetails: base.settings
     }, number, packages, base.settings.terms, base.settings);
@@ -7057,7 +7879,8 @@ function makeSampleHistory(base) {
     data.quotes.push(quote);
     data.invoices.push({ id: invoiceId, quoteId, quoteNumber: quote.number, number, issueDate: snapshot.issueDate,
       clientName: customer.name, projectName: quote.projectName, snapshot, versions, currentVersionId: versions[versions.length - 1].id,
-      payments, createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
+      payments, agreement: invoiceAgreementRecord(number, base.settings, snapshot.issueDate),
+      createdAt: invoiceTime, updatedAt: index <= 3 ? revisionTime : invoiceTime });
     data.leads.push({ id: leadId, name: customer.name, phone: customer.phone, email: customer.email, project: convertedLead ? quote.projectName : `Sample future work ${suffix}`,
       source: 'Sample', googleLocation: customer.googleLocation, salesperson: `sample.sales${index % 3 + 1}`, leadDate: leadRecordDate(customer), status: convertedLead ? 'converted' : ['new', 'contacted', 'qualified'][index - 8], followUpDate: convertedLead ? '' : dateDaysAgo(-index), notes: 'Fictional sample lead.',
       convertedAt: convertedLead ? invoiceTime : '', createdAt: quoteTime, updatedAt: convertedLead ? invoiceTime : quoteTime });
@@ -7083,21 +7906,648 @@ function makeSampleHistory(base) {
   ];
   data.inventory = normalizeInventory({ items: sampleItems, movements: [
     { id: 'sample-stock-opening', itemId: sampleItems[0].id, type: 'opening', quantity: 12000,
-      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: 'Existing factory stock', actor: 'Sample user' },
+      date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: 'Existing store stock', actor: 'Sample user' },
     { id: 'sample-stock-return', itemId: sampleItems[1].id, type: 'return', quantity: 2500,
       date: dateDaysAgo(3), createdAt: `${dateDaysAgo(3)}T12:00:00.000Z`, project: data.projects[0].name, notes: 'Returned from site', actor: 'Sample user' },
     { id: 'sample-stock-issue', itemId: sampleItems[0].id, type: 'issue', quantity: 3000,
       date: dateDaysAgo(1), createdAt: `${dateDaysAgo(1)}T12:00:00.000Z`, project: data.projects[1].name, notes: 'Issued to site', actor: 'Sample user' },
     { id: 'sample-stock-laminate-opening', itemId: sampleItems[2].id, type: 'opening', quantity: 4000,
       date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, project: '', notes: '', actor: 'Sample user' }
+  ], prices: [
+    { id: 'sample-stock-price-hinges', itemId: sampleItems[0].id, amount: 8500, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-plywood', itemId: sampleItems[1].id, amount: 245000, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-laminate', itemId: sampleItems[2].id, amount: 120000, date: dateDaysAgo(5), createdAt: `${dateDaysAgo(5)}T12:00:00.000Z`, actor: 'Sample user' },
+    { id: 'sample-stock-price-hinges-new', itemId: sampleItems[0].id, amount: 9200, date: dateDaysAgo(2), createdAt: `${dateDaysAgo(2)}T12:00:00.000Z`, actor: 'Sample user' }
   ] });
   addSampleBookkeeping(data);
   return hydrateState(data);
 }
 
+// Phone mode: role-aware quick actions for the phone Home and the floating + button. CSS shows them only on phones.
+const PHONE_ACCOUNT_KEY = 'quoteStudioPhoneAccount';
+let phoneSheetOpen = false;
+const PHONE_ICONS = {
+  lead: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M19 8v6M16 11h6"/>',
+  update: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 9-4.2M15 20l1-3 4.5-4.5a1.4 1.4 0 0 1 2 2L18 19z"/>',
+  bill: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h4"/><path d="M14.5 15.5h3"/>',
+  payment: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v.01M18 15v.01"/>',
+  expense: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/>',
+  stock: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8"/>',
+  progress: '<path d="M4 20h16M6 16l4-5 3 3 5-7"/><path d="M15 7h3v3"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  quote: '<path d="M14 3H6v18h12V7zM14 3v4h4"/><path d="M12 10v6M9 13h6"/>',
+  customer: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/>',
+  project: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10M10 20v-5h4v5"/>',
+  material: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5"/><path d="M17 17h5M19.5 14.5v5"/>',
+  call: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
+  chat: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.2z"/><path d="M9 10h6M9 13h4"/>',
+  income: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M12 15V9M9.5 11.5 12 9l2.5 2.5"/>',
+  invoice: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/><path d="M12 14.5v4M10 16.5h4"/>',
+  reports: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  files: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  site: '<path d="M4 20h16M6 20V9l6-5 6 5v11"/><path d="M10 20v-6h4v6"/>',
+  signout: '<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/>'
+};
+// Views that need a larger screen; phones show a notice and keep quick entry sheets instead.
+const PHONE_LAPTOP_VIEWS = ['settings', 'catalog', 'stock-library', 'bookkeeping'];
+const PHONE_HOME_ACTIONS = ['quote', 'invoice', 'payment', 'income', 'expense', 'lead', 'update'];
+
+function phoneLastAccount() {
+  try {
+    return localStorage.getItem(PHONE_ACCOUNT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function rememberPhoneAccount(form) {
+  const accountId = String(new FormData(form).get('accountId') || '');
+  try {
+    if (accountId) localStorage.setItem(PHONE_ACCOUNT_KEY, accountId);
+  } catch {
+    // The last-used account is only a convenience.
+  }
+}
+
+function phoneDueInvoices() {
+  return state.invoices.map((invoice) => ({ invoice, totals: invoicePaymentTotals(invoice) }))
+    .filter(({ totals }) => totals.due > 0)
+    .sort((first, second) => String(second.invoice.issueDate || '').localeCompare(String(first.invoice.issueDate || '')));
+}
+
+function phoneExpenseLedgers() {
+  return normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type === 'expense');
+}
+
+function phoneIncomeLedgers() {
+  return normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type === 'income');
+}
+
+function phoneInvoiceableQuotes() {
+  const invoiced = new Set(state.invoices.map((invoice) => invoice.quoteId));
+  return state.quotes.filter((quote) => !invoiced.has(quote.id))
+    .sort((first, second) => String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+}
+
+function phoneProgressProjects() {
+  return state.projects.filter((project) => project.status !== 'completed' && project.id !== editingProjectId);
+}
+
+// Open leads for the quick update, with the earliest follow-ups first.
+function phoneUpdatableLeads() {
+  return state.leads.filter((lead) => lead.status !== 'converted').sort((first, second) =>
+    (first.followUpDate ? 0 : 1) - (second.followUpDate ? 0 : 1)
+    || String(first.followUpDate || '').localeCompare(String(second.followUpDate || ''))
+    || String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+}
+
+function phoneFigures() {
+  const figures = [];
+  if (hasPermission('view.accounting') && state.bookkeeping) {
+    try {
+      const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+      const balances = [...data.balances.values()];
+      const total = balances.reduce((sum, cents) => sum + cents, 0);
+      if (Number.isSafeInteger(total)) figures.push({ label: 'Bank & cash', value: money(total / 100, data.book.currency),
+        nav: isPhoneScreen() && hasPermission(permissionForView('reports')) ? 'reports' : 'bookkeeping', tone: balances.some((cents) => cents < 0) ? 'is-negative' : '' });
+    } catch {
+      // The full dashboard card explains calculation problems.
+    }
+  }
+  if (hasPermission('view.projects')) {
+    try {
+      const labels = projectMilestoneLabels();
+      const { groups } = projectFinancialGroups(state.projects.filter((project) => projectProgressState(project, labels).index !== 0));
+      const [currency, group] = [...groups].find(([code]) => code === state.settings.currency) || [...groups][0] || [];
+      if (group && Number.isSafeInteger(group.due)) {
+        figures.push({ label: 'Receivables', value: money(group.due / 100, currency), nav: 'projects' });
+      }
+    } catch {
+      // The full dashboard card explains calculation problems.
+    }
+  }
+  if (hasPermission('view.leads') && !isSalesCapture()) {
+    figures.push({ label: 'Active leads', value: String(state.leads.filter((lead) => !['converted', 'lost'].includes(lead.status)).length), nav: 'leads' });
+  }
+  return figures;
+}
+
+function phoneQuickActions() {
+  if (!driveHistoryReady || !navigator.onLine) return [];
+  const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
+  const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
+  return [
+    hasPermission('quotes.edit') && { id: 'quote', label: 'New quotation', action: 'new-quote', sheet: 'quote' },
+    hasPermission('invoices.edit') && phoneInvoiceableQuotes().length && { id: 'invoice', label: 'New invoice', sheet: 'invoice' },
+    hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
+    hasPermission('leads.edit') && phoneUpdatableLeads().length && { id: 'update', label: 'Update lead', sheet: 'lead' },
+    hasPermission('invoices.edit') && !editingInvoiceId && state.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0)
+      && { id: 'payment', label: 'Record payment', sheet: 'payment' },
+    book && phoneIncomeLedgers().length && { id: 'income', label: 'Add income', sheet: 'income' },
+    book && phoneExpenseLedgers().length && { id: 'expense', label: 'Add expense', sheet: 'expense' },
+    book && state.ledgerVendors.length && { id: 'bill', label: 'Vendor bill', sheet: 'bill' },
+    hasPermission('inventory.edit') && normalizeInventory(state.inventory).items.length && { id: 'stock', label: 'Stock in / out', sheet: 'stock' },
+    hasPermission('projects.edit') && phoneProgressProjects().length && { id: 'progress', label: 'Site progress', sheet: 'progress' },
+    share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share },
+    hasPermission('customers.edit') && { id: 'customer', label: 'Add customer', action: 'new-customer', menuOnly: true },
+    hasPermission('projects.edit') && !editingProjectId && !isPhoneScreen() && { id: 'project', label: 'Add project', action: 'new-project', menuOnly: true },
+    hasPermission('inventory.edit') && { id: 'material', label: 'Add material', action: 'add-stock-item', menuOnly: true }
+  ].filter(Boolean);
+}
+
+function phoneActionButton(entry, className) {
+  const target = entry.sheet ? `data-action="phone-quick" data-quick="${entry.sheet}"`
+    : entry.nav ? `data-nav="${entry.nav}"` : `data-action="${entry.action}"`;
+  return `<button class="${className}" type="button" ${target}><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[entry.id]}</svg></span><span>${escapeHtml(entry.label)}</span></button>`;
+}
+
+function phoneHomeActions() {
+  const actions = phoneQuickActions().filter((entry) => !entry.menuOnly);
+  const primary = PHONE_HOME_ACTIONS.map((id) => actions.find((entry) => entry.id === id)).filter(Boolean);
+  return [...primary, ...actions.filter((entry) => !primary.includes(entry))].slice(0, 6);
+}
+
+function renderPhoneHome() {
+  const actions = phoneHomeActions();
+  const today = localDateString();
+  const followUps = hasPermission('view.leads') ? state.leads
+    .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
+    .sort((first, second) => first.followUpDate.localeCompare(second.followUpDate)) : [];
+  const dueInvoices = hasPermission('view.invoices') ? phoneDueInvoices().length : 0;
+  const quickLead = phoneQuickActions().some((entry) => entry.sheet === 'lead');
+  const leadTarget = quickLead ? 'data-action="phone-quick" data-quick="lead"' : `data-action="${isSalesCapture() ? 'sales-lead-open' : 'edit-lead'}"`;
+  const figures = phoneFigures();
+  const rows = [
+    ...followUps.slice(0, 5).map((lead) => `<li><button class="phone-today-row" type="button" ${leadTarget} data-lead-id="${escapeHtml(lead.id)}">
+      <span><strong>${escapeHtml(lead.name)}</strong><small class="${lead.followUpDate < today ? 'is-overdue' : ''}">${lead.followUpDate < today ? 'Overdue follow-up' : 'Follow-up today'} · ${escapeHtml(formatDate(lead.followUpDate))}</small></span><span aria-hidden="true">›</span></button></li>`),
+    followUps.length > 5 ? `<li><button class="phone-today-row" type="button" data-nav="leads"><span><strong>${followUps.length - 5} more follow-ups</strong><small>Open leads</small></span><span aria-hidden="true">›</span></button></li>` : '',
+    dueInvoices ? `<li><button class="phone-today-row" type="button" data-nav="invoices"><span><strong>${dueInvoices} ${dueInvoices === 1 ? 'invoice' : 'invoices'} awaiting payment</strong><small>Open invoices</small></span><span aria-hidden="true">›</span></button></li>` : ''
+  ].filter(Boolean);
+  if (!actions.length && !rows.length && !figures.length) return '';
+  return `<section class="phone-home" aria-label="Quick actions">
+    ${figures.length ? `<dl class="phone-figures">${figures.map((figure) => `<div class="phone-figure ${figure.tone || ''}"><dt>${escapeHtml(figure.label)}</dt><dd><button type="button" data-nav="${figure.nav}">${escapeHtml(figure.value)}</button></dd></div>`).join('')}</dl>` : ''}
+    ${actions.length ? `<div class="phone-action-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>` : ''}
+    <div class="phone-today"><h2>Today</h2>${rows.length ? `<ul>${rows.join('')}</ul>` : '<p>Nothing due today.</p>'}</div>
+  </section>`;
+}
+
+function phoneChips(name, options, selected = '', required = true) {
+  return `<div class="phone-chips" role="radiogroup">${options.map(([value, label, extra = ''], index) =>
+    `<label class="phone-chip"><input type="radio" name="${name}" value="${escapeHtml(value)}" ${value === selected ? 'checked' : ''} ${required && !index ? 'required' : ''} ${extra}><span>${escapeHtml(label)}</span></label>`).join('')}</div>`;
+}
+
+function phoneField(label, control) {
+  return `<div class="field-group phone-field"><span class="field-label">${label}</span>${control}</div>`;
+}
+
+function phoneAmountInput(label) {
+  return `<label class="field-group phone-field"><span class="field-label">${label}</span><input class="form-control phone-amount" name="amount" type="number" inputmode="decimal" min="0.01" max="1000000000" step="0.01" required placeholder="0.00" autofocus></label>`;
+}
+
+function phoneSheetForm(kind, title, saveLabel, attributes, body, more = '') {
+  return `<form class="phone-sheet-form" data-phone-quick="${kind}" ${attributes}>
+    <header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>${title}</h2></header>
+    <div class="phone-sheet-body">${body}${more ? `<details class="phone-more"><summary>More details</summary><div class="phone-more-body">${more}</div></details>` : ''}</div>
+    <div class="phone-sheet-save"><button class="button button-primary" type="submit">${saveLabel}</button></div>
+  </form>`;
+}
+
+function renderPhoneQuickForm(kind, selectedId = '') {
+  if (!phoneQuickActions().some((entry) => entry.sheet === kind)) return '';
+  const today = localDateString();
+  const lastAccount = phoneLastAccount();
+  const options = (items, label = (item) => item.name) => items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(label(item))}</option>`).join('');
+  if (kind === 'lead') {
+    const leads = phoneUpdatableLeads();
+    const lead = leads.find((entry) => entry.id === selectedId) || leads[0];
+    const sales = isSalesCapture();
+    return phoneSheetForm('lead', 'Update lead', 'Save update', 'data-phone-lead-form',
+      phoneField('Lead', `<select class="form-control" name="leadId" required data-phone-lead-select>${leads.map((entry) =>
+        `<option value="${escapeHtml(entry.id)}" data-status="${escapeHtml(entry.status)}" data-follow-up="${escapeHtml(dateInputValue(entry.followUpDate))}" ${entry.id === lead.id ? 'selected' : ''}>${escapeHtml(`${entry.name}${entry.phone ? ` · ${entry.phone}` : ''}`)}</option>`).join('')}</select>`)
+      + phoneField('Status', phoneChips('status', salesLeadStages(), lead.status))
+      + (!sales || salesFollowUpAvailable() ? `<label class="field-group phone-field"><span class="field-label">Next follow-up (DD/MM/YYYY)</span><input class="form-control" name="followUpDate" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" value="${escapeHtml(dateInputValue(lead.followUpDate))}"></label>` : '')
+      + (sales ? '' : '<label class="field-group phone-field"><span class="field-label">Add a note</span><input class="form-control" name="note" maxlength="500" placeholder="Optional: what was discussed"></label>'));
+  }
+  if (kind === 'bill') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    return phoneSheetForm('bill', 'Vendor bill', 'Save bill', 'data-bookkeeping-form="bill"',
+      phoneField('Vendor', `<select class="form-control" name="vendorId" required><option value="">Choose vendor</option>${options(state.ledgerVendors)}</select>`)
+      + phoneAmountInput(`Bill amount (${escapeHtml(book.currency)})`)
+      + phoneField('Project', `<select class="form-control" name="projectId" required><option value="">Choose project</option>${options(state.projects)}</select>`)
+      + `<label class="field-group phone-field"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${today}" required></label>`,
+      `<label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
+  if (kind === 'payment') {
+    const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
+    const accounts = book ? book.accounts.map((account) => [account.id, account.name]) : [];
+    return phoneSheetForm('payment', 'Record payment', 'Save payment', 'data-required-permission="invoices.edit"',
+      phoneField('Invoice', `<select class="form-control" name="invoiceId" required>${phoneDueInvoices().map(({ invoice, totals }) =>
+        `<option value="${escapeHtml(invoice.id)}">${escapeHtml(`${invoice.number} · ${invoice.snapshot.clientName || invoice.clientName || 'Customer'} · due ${money(totals.due, invoice.snapshot.companyDetails.currency)}`)}</option>`).join('')}</select>`)
+      + phoneAmountInput('Amount received')
+      + phoneField('Mode', phoneChips('mode', PAYMENT_INVOICE_MODES.map((mode) => [mode, mode]), 'UPI'))
+      + (accounts.length ? phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : '', false)) : '')
+      + `<label class="field-group phone-field"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" name="date" type="text" inputmode="numeric" data-date-input required placeholder="DD/MM/YYYY" value="${dateInputValue(today)}"></label>`,
+      '<label class="field-group"><span class="field-label">Receipt note</span><textarea class="form-control" name="note" rows="2" maxlength="2000"></textarea></label>');
+  }
+  if (kind === 'expense') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    const accounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)].map((account) => [account.id, account.name]);
+    const ledgers = phoneExpenseLedgers();
+    return phoneSheetForm('expense', 'Add expense', 'Save expense', 'data-bookkeeping-form="entry"',
+      `<input type="hidden" name="entryKind" value="expense">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
+      ${phoneField('Expense head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
+        : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose expense head</option>${options(ledgers)}</select>`)}
+      ${entryProjectField('expense', ledgers.length === 1 ? ledgers[0] : null, 'field-group phone-field')}
+      ${phoneField('Paid from', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
+      `<label class="field-group"><span class="field-label">Paid to</span><input class="form-control" name="party" maxlength="160"></label>
+      <label class="field-group"><span class="field-label">Vendor</span><select class="form-control" name="vendorId"><option value="">None</option>${options(state.ledgerVendors)}</select></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
+  if (kind === 'income') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    const accounts = book.accounts.map((account) => [account.id, account.name]);
+    const ledgers = phoneIncomeLedgers();
+    return phoneSheetForm('income', 'Add income', 'Save income', 'data-bookkeeping-form="entry"',
+      `<input type="hidden" name="entryKind" value="income">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
+      ${phoneField('Income head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
+        : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose income head</option>${options(ledgers)}</select>`)}
+      ${entryProjectField('income', null, 'field-group phone-field')}
+      ${phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
+      `<label class="field-group"><span class="field-label">Received from</span><input class="form-control" name="party" maxlength="160"></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
+  if (kind === 'invoice') {
+    return phoneSheetForm('invoice', 'New invoice', 'Continue', 'data-required-permission="invoices.edit"',
+      phoneField('From quotation', `<select class="form-control" name="quoteId" required>${phoneInvoiceableQuotes().map((quote) =>
+        `<option value="${escapeHtml(quote.id)}">${escapeHtml(`${quote.number} · ${quote.clientName || 'New client'}${quote.projectName ? ` · ${quote.projectName}` : ''}`)}</option>`).join('')}</select>`)
+      + '<p class="field-help">Next, choose the package and tax, then create the invoice.</p>');
+  }
+  if (kind === 'quote') {
+    const customers = [...state.customers].sort((first, second) => String(first.name || '').localeCompare(String(second.name || '')));
+    const items = state.settings.items.filter((item) => String(item.name || '').trim());
+    const itemRow = `<div class="phone-quote-item">
+        <select class="form-control" name="itemId" aria-label="Library item"><option value="">Choose item</option>${options(items)}</select>
+        <input class="form-control" name="itemSft" type="number" inputmode="decimal" min="0.01" step="any" placeholder="Sft" aria-label="Area in sft">
+      </div>`;
+    return phoneSheetForm('quote', 'New quotation', 'Create quotation', 'data-phone-quote-form',
+      phoneField('Customer', `<select class="form-control" name="customerId" data-phone-quote-customer><option value="">New customer</option>${options(customers, (customer) => `${customer.name}${customer.phone ? ` · ${customer.phone}` : ''}`)}</select>`)
+      + `<div class="phone-new-customer" data-phone-new-customer>
+          <label class="field-group phone-field"><span class="field-label">Customer name</span><input class="form-control" name="clientName" maxlength="120" autocomplete="name"></label>
+          <label class="field-group phone-field"><span class="field-label">Phone</span><input class="form-control" name="clientPhone" type="tel" inputmode="numeric" maxlength="10" autocomplete="tel"></label>
+        </div>
+        <label class="field-group phone-field"><span class="field-label">Project</span><input class="form-control" name="projectName" maxlength="180" placeholder="e.g. 3BHK interiors"></label>
+        ${items.length ? phoneField('Items <small>(area in sft)</small>', `<div class="phone-quote-items" data-phone-quote-items>${itemRow}${itemRow}</div>
+          <button class="button button-secondary button-small" type="button" data-action="phone-quote-add-item"><span class="plus-sign" aria-hidden="true">+</span> Add item</button>`) : ''}
+        <p class="field-help">Rates come from the line item library. Fine-tune the quotation after it opens.</p>`);
+  }
+  if (kind === 'stock') {
+    const items = normalizeInventory(state.inventory).items;
+    return phoneSheetForm('stock', 'Stock in / out', 'Save movement', 'data-inventory-form="movement"',
+      phoneField('Movement', phoneChips('type', [['issue', 'Stock out'], ['return', 'Stock in']], 'issue'))
+      + phoneField('Material', `<select class="form-control" name="itemId" required>${options(items, (item) => `${item.name} (${item.unit})`)}</select>`)
+      + `<label class="field-group phone-field"><span class="field-label">Quantity</span><input class="form-control phone-amount" type="number" name="quantity" inputmode="decimal" min="0.001" max="999999999.999" step="0.001" required></label>
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" max="${today}" required></label>
+      ${stockProjectField('field-group phone-field')}`,
+      `<label class="field-group"><span class="field-label">Notes</span><input class="form-control" name="notes" maxlength="300"></label>`);
+  }
+  if (kind === 'progress') {
+    const projects = phoneProgressProjects();
+    const labels = projectMilestoneLabels();
+    const current = projectProgressState(projects[0], labels);
+    return phoneSheetForm('progress', 'Site progress', 'Save progress', 'data-phone-progress-form',
+      phoneField('Project', `<select class="form-control" name="projectId" required data-phone-progress-project>${projects.map((project) => {
+        const latest = projectProgressState(project, labels);
+        return `<option value="${escapeHtml(project.id)}" data-milestone="${escapeHtml(latest.milestoneId)}" data-work-percent="${latest.workPercent}">${escapeHtml(project.name)}</option>`;
+      }).join('')}</select>`)
+      + phoneField('Milestone reached', phoneChips('progressMilestone', labels.map((entry) => [entry.id, entry.label, `data-work-percent="${entry.workPercent}"`]), current.milestoneId))
+      + `<label class="field-group phone-field"><span class="field-label">Work completed <output class="phone-percent" data-phone-percent>${current.workPercent}%</output></span><input class="phone-range" type="range" name="progressPercent" min="0" max="100" step="1" value="${Math.round(current.workPercent)}"></label>
+      <label class="field-group phone-field"><span class="field-label">What was done</span><input class="form-control" name="progressNote" maxlength="500" placeholder="Optional note"></label>
+      <label class="field-group phone-field"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="progressDate" placeholder="DD/MM/YYYY" value="${dateInputValue(today)}"></label>`);
+  }
+  return '';
+}
+
+function renderPhoneQuickMenu() {
+  const actions = phoneQuickActions();
+  if (!actions.length) return '';
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>Quick add</h2></header>
+    <div class="phone-menu-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>`;
+}
+
+function openPhoneSheet(kind, selectedId = '') {
+  const menu = kind === 'menu' || kind === 'more';
+  const body = kind === 'menu' ? renderPhoneQuickMenu() : kind === 'more' ? renderPhoneMoreMenu() : renderPhoneQuickForm(kind, selectedId);
+  if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
+  const sheet = showPhoneSheet(body, menu ? 'is-menu' : 'is-form', kind === 'more' ? 'More' : menu ? 'Quick add' : 'Quick entry');
+  if (sheet && !menu) sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
+}
+
+function showPhoneSheet(body, variant, label) {
+  const sheet = document.getElementById('phoneSheet');
+  if (!sheet) return null;
+  sheet.innerHTML = `<button class="phone-sheet-backdrop" type="button" data-action="phone-sheet-close" aria-label="Close" tabindex="-1"></button>
+    <div class="phone-sheet-panel ${variant}" role="dialog" aria-modal="true" aria-label="${escapeHtml(label)}">${body}</div>`;
+  sheet.hidden = false;
+  phoneSheetOpen = true;
+  document.body.classList.add('phone-sheet-open');
+  enhanceDateInputs(sheet);
+  return sheet;
+}
+
+function isPhoneScreen() {
+  return window.matchMedia?.('(max-width: 767.98px)').matches || false;
+}
+
+// Page add buttons and forms are hidden on phones when the floating + menu already offers the same action.
+function markPhoneFabDuplicates(root = pageContent) {
+  if (!root) return;
+  const actions = phoneQuickActions();
+  const offered = new Set(actions.map((entry) => entry.action).filter(Boolean));
+  const ids = new Set(actions.map((entry) => entry.id));
+  root.querySelectorAll('.page-heading [data-action], [data-phone-fab]').forEach((element) => {
+    element.classList.toggle('phone-fab-duplicate', element.dataset.phoneFab ? ids.has(element.dataset.phoneFab) : offered.has(element.dataset.action));
+  });
+}
+
+// Phones show list rows as one compact line (primary, secondary, aside); a tap opens the full record in a sheet.
+function updatePhoneRows(root = pageContent) {
+  root?.querySelectorAll('table.mobile-record-table:not(.lead-table)').forEach((table) => {
+    for (const section of table.tBodies) {
+      for (const row of section.rows) {
+        if (row.classList.contains('phone-row') || row.classList.contains('quote-group-row') || row.classList.contains('record-form-row')) continue;
+        const cells = [...row.cells];
+        if (cells.length < 2 || cells.some((cell) => cell.tagName !== 'TD')
+          || row.querySelector('form, select, textarea, input:not([data-bulk-select])')) continue;
+        const content = cells.filter((cell) => !cell.querySelector('[data-bulk-select], .table-actions') && cell.textContent.trim());
+        const hasActions = cells.some((cell) => cell.querySelector('.table-actions'));
+        if (!content.length || (content.length < 3 && !hasActions)) continue;
+        if (!cells.some((cell) => cell.dataset.phoneSlot)) {
+          content[0].dataset.phoneSlot = 'primary';
+          if (content[1]) content[1].dataset.phoneSlot = 'secondary';
+          const aside = content.find((cell) => !cell.dataset.phoneSlot && cell.querySelector('.status-pill'))
+            || content.filter((cell) => !cell.dataset.phoneSlot && cell.matches('.record-money, .text-right, .project-invoice-amount')).pop();
+          if (aside) aside.dataset.phoneSlot = 'aside';
+        }
+        cells.forEach((cell) => {
+          if (cell.querySelector('[data-bulk-select]')) cell.dataset.phoneSlot = 'select';
+        });
+        row.classList.add('phone-row');
+      }
+    }
+  });
+}
+
+// Phones show document lists open by default; tapping the summary line folds a list for the rest of the session.
+const phoneListOpen = {};
+
+function phoneListFold(key, countLabel, body) {
+  return `<details class="phone-list-fold" data-phone-fold="${key}" open><summary><span data-phone-fold-count>${escapeHtml(countLabel)}</span><small>Tap to show the list</small></summary>${body}</details>`;
+}
+
+function updatePhoneListFolds(root = pageContent) {
+  const phone = isPhoneScreen();
+  root?.querySelectorAll('details[data-phone-fold]').forEach((details) => {
+    const key = details.dataset.phoneFold;
+    details.open = !phone || phoneListOpen[key] !== false
+      || Boolean(key === 'quotes' && quoteSearch.trim()) || Boolean(key === 'invoices' && invoiceSearch.trim());
+    details.ontoggle = () => {
+      if (isPhoneScreen()) phoneListOpen[key] = details.open;
+    };
+  });
+}
+
+function phoneCellTitle(cell) {
+  const copy = cell.cloneNode(true);
+  copy.querySelectorAll('.field-help, .project-risk-badge').forEach((node) => node.remove());
+  return copy.textContent.trim();
+}
+
+function openPhoneRecord(row) {
+  const cells = [...row.cells];
+  const primary = cells.find((cell) => cell.dataset.phoneSlot === 'primary');
+  const actions = cells.find((cell) => cell.querySelector('.table-actions'))?.querySelector('.table-actions');
+  const title = primary ? phoneCellTitle(primary) : 'Details';
+  const subtitle = primary ? [...primary.querySelectorAll('.field-help')].map((node) => node.textContent.trim()).filter(Boolean).join(' · ') : '';
+  const tel = String(row.dataset.phoneTel || '').trim();
+  const telDigits = tel.replace(/[^\d+]/g, '');
+  const waNumber = tel ? whatsAppNumber(tel) : '';
+  const contact = telDigits.replace(/\D/g, '').length >= 6 ? `<div class="phone-record-contact">
+      <a class="phone-action" href="tel:${escapeHtml(telDigits)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.call}</svg></span><span>Call</span></a>
+      ${waNumber ? `<a class="phone-action" href="https://wa.me/${waNumber}" target="_blank" rel="noopener noreferrer"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.chat}</svg></span><span>WhatsApp</span></a>` : ''}
+    </div>` : '';
+  const sheet = showPhoneSheet(`<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button>
+      <div class="phone-record-title"><h2>${escapeHtml(title)}</h2>${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}</div></header>
+    <div class="phone-sheet-body">${contact}<dl class="phone-record-details"></dl><div class="phone-record-actions"></div></div>`, 'is-record', title);
+  if (!sheet) return;
+  const list = sheet.querySelector('.phone-record-details');
+  cells.forEach((cell) => {
+    if (cell === primary || cell.dataset.phoneSlot === 'select' || cell.querySelector('.table-actions') || !cell.textContent.trim()) return;
+    const item = document.createElement('div');
+    const label = document.createElement('dt');
+    const value = document.createElement('dd');
+    label.textContent = cell.dataset.mobileLabel || '';
+    value.append(...[...cell.childNodes].filter((node) => !node.classList?.contains('phone-row-only')).map((node) => node.cloneNode(true)));
+    item.append(label, value);
+    list.append(item);
+  });
+  if (!list.children.length) list.remove();
+  const actionBox = sheet.querySelector('.phone-record-actions');
+  if (actions) {
+    actions.querySelectorAll('button, a').forEach((control) => {
+      if (control.hidden) return;
+      const copy = control.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.className = `button ${control.classList.contains('table-action-danger') ? 'button-danger' : 'button-secondary'}`;
+      actionBox.append(copy);
+    });
+  }
+  if (!actionBox.children.length) actionBox.remove();
+  sheet.querySelector('.phone-sheet-close')?.focus({ preventScroll: true });
+}
+
+function closePhoneSheet() {
+  const sheet = document.getElementById('phoneSheet');
+  if (!sheet || !phoneSheetOpen) return;
+  phoneSheetOpen = false;
+  sheet.hidden = true;
+  sheet.innerHTML = '';
+  document.body.classList.remove('phone-sheet-open');
+}
+
+function updatePhoneProgressForm(form, changed) {
+  const range = form.querySelector('[name="progressPercent"]');
+  if (changed.dataset.phoneProgressProject !== undefined) {
+    const option = changed.selectedOptions[0];
+    const milestone = [...form.querySelectorAll('[name="progressMilestone"]')].find((input) => input.value === option?.dataset.milestone);
+    if (milestone) milestone.checked = true;
+    range.value = String(Math.round(Number(option?.dataset.workPercent) || 0));
+  } else if (changed.name === 'progressMilestone') {
+    range.value = String(Math.round(Number(changed.dataset.workPercent) || 0));
+  }
+  form.querySelector('[data-phone-percent]').textContent = `${range.value}%`;
+}
+
+function saveQuickProjectProgress(form) {
+  if (!hasPermission('projects.edit')) return showToast('Your assigned role cannot update projects.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return false;
+  const project = state.projects.find((entry) => entry.id === String(new FormData(form).get('projectId') || ''));
+  if (!project || project.id === editingProjectId) return showToast('This project is unavailable or open for editing. Save it in Projects first.', true);
+  let progress, entry;
+  try {
+    const saved = normalizeProjectProgress(project.progress);
+    entry = readProjectProgressUpdate(form, false, saved.history).entry;
+    progress = normalizeProjectProgress({ history: [...saved.history, entry], deletedIds: saved.deletedIds });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
+  }
+  const previous = { progress: project.progress, status: project.status, updatedAt: project.updatedAt };
+  Object.assign(project, { progress, status: project.status === 'on_hold' ? 'on_hold' : projectStatusFor({ progress }),
+    updatedAt: new Date(Math.max(Date.now(), (Date.parse(project.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(project, previous);
+    return false;
+  }
+  closePhoneSheet();
+  showView(currentView, { syncDrive: false });
+  showToast(`${project.name}: ${entry.milestoneLabel}, ${entry.workPercent}% done. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  return true;
+}
+
+function saveQuickLeadUpdate(form) {
+  if (!hasPermission('leads.edit')) return showToast('Your assigned role cannot edit leads.', true);
+  if (!validateDateFields(form) || !form.reportValidity()) return false;
+  const values = new FormData(form);
+  const lead = state.leads.find((entry) => entry.id === String(values.get('leadId') || ''));
+  if (!lead || lead.status === 'converted') return showToast('This lead cannot be changed.', true);
+  const sales = isSalesCapture();
+  if (!sales && editingLeadId === lead.id) return showToast('This lead is open for editing. Save it in Leads first.', true);
+  const status = String(values.get('status') || '');
+  if (!salesLeadStages().some(([id]) => id === status)) return showToast('Select a valid lead status.', true);
+  const followUpValue = values.get('followUpDate');
+  const followUpDate = followUpValue === null ? lead.followUpDate || '' : parseDisplayDate(followUpValue);
+  if (followUpDate === null) return showToast('Enter a valid follow-up date in DD/MM/YYYY format.', true);
+  const note = sales ? '' : String(values.get('note') || '').trim();
+  const notes = note ? [lead.notes, `${formatDate(localDateString())}: ${note}`].filter(Boolean).join('\n') : lead.notes;
+  if (notes && notes.length > 3000) return showToast('This lead’s notes are full. Shorten them in Leads first.', true);
+  if (status === lead.status && followUpDate === (lead.followUpDate || '') && !note) return showToast('Nothing changed for this lead.', true);
+  const previous = { status: lead.status, followUpDate: lead.followUpDate, notes: lead.notes, updatedAt: lead.updatedAt };
+  Object.assign(lead, { status, followUpDate, notes, updatedAt: new Date(Math.max(Date.now(), (Date.parse(lead.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(lead, previous);
+    return false;
+  }
+  closePhoneSheet();
+  showView(currentView, { syncDrive: false });
+  showToast(`${lead.name}’s lead was updated.`);
+  return true;
+}
+
+function updatePhoneLeadForm(form, select) {
+  const option = select.selectedOptions[0];
+  for (const input of form.querySelectorAll('[name="status"]')) input.checked = input.value === option?.dataset.status;
+  const followUp = form.querySelector('[name="followUpDate"]');
+  if (followUp) {
+    followUp.value = option?.dataset.followUp || '';
+    followUp.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+function savePhoneQuote(form) {
+  if (!hasPermission('quotes.edit')) return showToast('Your assigned role cannot create quotations.', true);
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  const customer = state.customers.find((entry) => entry.id === read('customerId')) || null;
+  const clientName = read('clientName');
+  const clientPhone = read('clientPhone').replace(/\D/g, '');
+  if (!customer && !clientName) return showToast('Choose a customer or enter the new customer’s name.', true);
+  if (!customer && clientPhone && clientPhone.length !== 10) return showToast('Enter a 10-digit phone number.', true);
+  const itemIds = values.getAll?.('itemId') || [];
+  const areas = values.getAll?.('itemSft') || [];
+  const items = [];
+  for (const [index, itemId] of itemIds.entries()) {
+    const item = state.settings.items.find((entry) => entry.id === String(itemId));
+    if (!item) continue;
+    const sft = Number(areas[index]) > 0 ? Number(areas[index]) : 1;
+    const rates = Object.fromEntries(state.settings.packages.map((entry) => [entry.id, Math.max(0, Number(item.rates?.[entry.id]) || 0)]));
+    items.push({ id: makeId('line'), type: 'item', catalogId: item.id, name: item.name, description: item.description || '',
+      quantity: 1, sft, pricingBasis: 'sft', rates, rate: rates[state.settings.packages[0]?.id] || 0 });
+  }
+  const overrides = { projectName: read('projectName'), items };
+  if (!customer) Object.assign(overrides, { clientName, clientPhone });
+  closePhoneSheet();
+  const quote = createQuote(null, customer, overrides);
+  if (quote) showToast(`Quotation ${quote.number} created${items.length ? ` with ${items.length} ${items.length === 1 ? 'item' : 'items'}` : ''}.`);
+  return Boolean(quote);
+}
+
+function addPhoneQuoteItemRow(button) {
+  const list = button.closest('form')?.querySelector('[data-phone-quote-items]');
+  const row = list?.lastElementChild;
+  if (!row) return;
+  const copy = row.cloneNode(true);
+  copy.querySelectorAll('select, input').forEach((control) => { control.value = ''; });
+  list.append(copy);
+  copy.querySelector('select')?.focus();
+}
+
+// Phones use this sheet instead of the sidebar: every allowed section that is not already a bottom tab.
+function renderPhoneMoreMenu() {
+  const tabs = new Set([...document.querySelectorAll('.mobile-bottom-nav [data-nav]:not(.mobile-nav-tablet-only)')].filter((button) => !button.hidden).map((button) => button.dataset.nav));
+  const icons = { dashboard: 'project', quotes: 'quote', invoices: 'invoice', leads: 'lead', customers: 'customer', projects: 'progress', reports: 'reports',
+    inventory: 'stock', 'site-work': 'site', 'project-files': 'files', whatsapp: 'chat', 'utility-tools': 'share', agreements: 'invoice' };
+  const links = [...document.querySelectorAll('#mainNavigation [data-nav]')]
+    .filter((button) => !button.hidden && !tabs.has(button.dataset.nav) && !PHONE_LAPTOP_VIEWS.includes(button.dataset.nav))
+    .map((button) => `<button class="phone-action${button.dataset.nav === currentView ? ' is-active' : ''}" type="button" data-nav="${escapeHtml(button.dataset.nav)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[icons[button.dataset.nav] || 'files']}</svg></span><span>${escapeHtml(button.title || button.textContent.trim())}</span></button>`);
+  const signOut = document.getElementById('webSignOutAction');
+  if (signOut && !signOut.hidden) links.push(`<button class="phone-action phone-sign-out" type="button" data-web-sign-out><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.signout}</svg></span><span>Sign out</span></button>`);
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>More</h2></header>
+    <div class="phone-menu-grid">${links.join('')}</div>
+    <p class="phone-more-note">Settings, libraries, ledgers and user management open on a laptop or tablet.</p>`;
+}
+
+function renderPhoneLaptopNotice() {
+  return `<section class="phone-laptop-notice">
+    <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg></span>
+    <h1>Use a laptop for this</h1>
+    <p>This section has detailed tables and setup forms, so it opens on a laptop or tablet. On your phone, use the + button for quick entries.</p>
+    <button class="button button-primary" type="button" data-nav="dashboard">Back to Home</button>
+  </section>`;
+}
+
+async function submitPhoneQuickForm(form) {
+  const kind = form.dataset.phoneQuick;
+  let saved = false;
+  if (kind === 'lead') return saveQuickLeadUpdate(form);
+  if (kind === 'quote') return savePhoneQuote(form);
+  if (kind === 'invoice') {
+    const quoteId = String(new FormData(form).get('quoteId') || '');
+    if (!state.quotes.some((quote) => quote.id === quoteId)) return showToast('Choose a quotation to invoice.', true);
+    closePhoneSheet();
+    startInvoiceConversion(quoteId);
+    return true;
+  }
+  if (kind === 'payment') {
+    if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
+    if (editingInvoiceId) return showToast('Save or leave the invoice edit before recording a payment.', true);
+    saved = addInvoicePayment(form, String(new FormData(form).get('invoiceId') || ''));
+  } else if (kind === 'expense' || kind === 'income') saved = submitBookkeeping(form);
+  else if (kind === 'bill') saved = saveVendorBill(form);
+  else if (kind === 'stock') saved = await saveInventoryForm(form);
+  else if (kind === 'progress') return saveQuickProjectProgress(form);
+  if (saved === true) {
+    rememberPhoneAccount(form);
+    closePhoneSheet();
+  }
+  return saved;
+}
+
 function renderDashboard() {
   if (currentRole() === 'accountant' && hasPermission('view.accounting')) {
     return `<div class="page-heading"><div><p class="eyebrow">Money overview</p><h1>Dashboard</h1><p>Cash, bank balances, collections and expenses through today.</p></div></div>
+      ${renderPhoneHome()}
       <section class="dashboard-financial-grid" aria-label="Financial overview">${renderDashboardBalances()}</section>
       <section class="dashboard-chart-grid" aria-label="Bookkeeping overview">${renderDashboardBookkeeping()}</section>
       <button class="button button-primary" type="button" data-nav="bookkeeping">Open Bookkeeping</button>`;
@@ -7159,12 +8609,9 @@ function renderDashboard() {
       </div>
       <button class="button button-primary" type="button" data-action="new-quote"><span class="plus-sign" aria-hidden="true">+</span> Create a quotation</button>
     </div>
+    ${renderPhoneHome()}
 
-    <section class="workflow-overview" aria-labelledby="workflow-overview-title">
-      <div class="workflow-overview-heading">
-        <h2 id="workflow-overview-title">From idea to interior</h2>
-        <p class="workflow-overview-note">Projects can also start from a lead or independently.</p>
-      </div>
+    <section class="workflow-overview" aria-label="Workflow">
       <ol class="workflow-overview-steps">
         <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg></span><span>Quotation</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
         <li><span class="workflow-overview-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3"/></svg></span><span>Invoice &amp; payments</span><span class="workflow-overview-arrow" aria-hidden="true">→</span></li>
@@ -7184,6 +8631,7 @@ function renderDashboard() {
     <section class="dashboard-financial-grid" aria-label="Financial overview">
       ${hasPermission('view.accounting') ? renderDashboardBalances() : ''}
       ${canProjects ? renderDashboardOrderBook() : ''}
+      ${hasPermission('view.inventory') ? renderDashboardStock() : ''}
     </section>
 
     <section class="dashboard-chart-grid" aria-label="Module charts">
@@ -7355,37 +8803,58 @@ function renderDashboardHelp(label, content) {
 }
 
 function renderDashboardBalances() {
-  const heading = (total = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total bank and cash</span></div>` : ''}${renderDashboardHelp('About bank and cash balances', '<p>As of today, from bookkeeping opening balances and recorded movements.</p><p>Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p>')}</div>`;
+  const heading = (total = '', warning = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">AVAILABLE MONEY</span><h2>Bank &amp; cash balances</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total bank and cash</span></div>` : ''}${renderDashboardHelp(warning ? 'About bank and cash balances (needs review)' : 'About bank and cash balances', `${warning ? `<p class="dashboard-help-warning">${warning}</p>` : ''}<p>As of today, from bookkeeping opening balances and recorded movements.</p><p>Recorded balances, not live bank balances. Independent project receipts and other currencies are excluded.</p>`)}</div>`;
   if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading()}<p>Set up bookkeeping opening balances to see bank and cash balances.</p><button class="button button-secondary" type="button" data-nav="bookkeeping">Open Bookkeeping</button></article>`;
   try {
     const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
     const total = [...data.balances.values()].reduce((sum, cents) => sum + cents, 0);
     if (!Number.isSafeInteger(total)) throw new Error('Cash and bank totals exceed supported precision.');
     const format = (cents) => money(cents / 100, data.book.currency);
-    return `<article class="dashboard-chart-card dashboard-balances-card">${heading(format(total))}
+    const negative = [...data.balances.values()].some((balance) => balance < 0);
+    return `<article class="dashboard-chart-card dashboard-balances-card">${heading(format(total), negative ? 'A recorded account balance is negative. Review opening balances and movements.' : '')}
       <dl class="financial-account-list">${data.book.accounts.map((account) => `<div><dt>${escapeHtml(account.name)}</dt><dd>${format(data.balances.get(account.id))}</dd></div>`).join('')}</dl>
-      ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}
-      ${[...data.balances.values()].some((balance) => balance < 0) ? '<p class="report-notice" role="status">A recorded account balance is negative. Review opening balances and movements.</p>' : ''}</article>`;
+      ${data.unallocated.length || data.missingPaymentDates ? `<p class="report-notice" role="status">Balances may be incomplete: ${data.unallocated.length} unallocated invoice payments; ${data.missingPaymentDates} payments without valid dates.</p>` : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Account balances could not be calculated.')}</p></article>`;
   }
 }
 
 function renderDashboardOrderBook() {
-  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">ACCEPTED ORDERS</span><h2>Order book</h2></div>${renderDashboardHelp('About the order book', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order balances.</p>' : ''}<p>Total order book is the contract value. Remaining work is the contract value less the value of work completed. Payment pending is each contract value less recorded payments, with overpayments not offsetting other orders. Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately.</p>`)}</div>`;
+  const heading = (empty = false) => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">PROJECT FINANCES</span><h2>Health of company</h2></div>${renderDashboardHelp('About the health of company', `<p>Accepted project contracts, including completed orders; projects still at the first milestone are excluded.</p>${empty ? '<p>No available accepted order balances.</p>' : ''}<p>Current Projects Order Book is the contract value. Amount Required To Complete Remaining Work is the contract value less the value of work completed. Current Project Payment Receivables is each contract value less recorded payments, with overpayments not offsetting other orders. Surplus / Deficit is the receivables minus the amount required to complete remaining work: green when positive, red when zero or negative. Invoice-linked contracts are counted once, not added to invoices again. Currencies are shown separately.</p>`)}</div>`;
   try {
     const labels = projectMilestoneLabels();
     const accepted = state.projects.filter((project) => projectProgressState(project, labels).index !== 0);
     const { groups, unavailable } = projectFinancialGroups(accepted);
-    return `<article class="dashboard-chart-card">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
+    const nets = [...groups.values()].map((group) => group.due - (group.budget - group.workValue));
+    const tone = nets.length && nets.every((net) => net > 0) ? ' company-health-positive' : nets.length ? ' company-health-negative' : '';
+    return `<article class="dashboard-chart-card${tone}">${heading(!groups.size)}${[...groups].map(([currency, group]) => {
       const remainingWork = group.budget - group.workValue;
-      if (![group.budget, group.workValue, group.due, remainingWork].every(Number.isSafeInteger)) throw new Error('Order book amounts exceed supported precision.');
+      const net = group.due - remainingWork;
+      if (![group.budget, group.workValue, group.due, remainingWork, net].every(Number.isSafeInteger)) throw new Error('Order book amounts exceed supported precision.');
       return `<div><span class="field-help">${group.count} accepted order${group.count === 1 ? '' : 's'} / ${escapeHtml(currency)}</span>
-        <dl class="order-book-values"><div><dt>Total order book</dt><dd>${money(group.budget / 100, currency)}</dd></div><div><dt>Remaining work</dt><dd>${money(remainingWork / 100, currency)}</dd></div><div><dt>Payment pending</dt><dd>${money(group.due / 100, currency)}</dd></div></dl></div>`;
+        <dl class="order-book-values"><div><dt>Current Projects Order Book</dt><dd>${money(group.budget / 100, currency)}</dd></div><div><dt>Amount Required To Complete Remaining Work</dt><dd>${money(remainingWork / 100, currency)}</dd></div><div><dt>Current Project Payment Receivables</dt><dd>${money(group.due / 100, currency)}</dd></div><div class="order-book-net ${net > 0 ? 'is-positive' : 'is-negative'}"><dt><span class="order-book-surplus">Surplus</span> / <span class="order-book-deficit">Deficit</span></dt><dd>${money(net / 100, currency)}</dd></div></dl></div>`;
     }).join('') || '<div class="financial-total" aria-label="No available accepted order balances">—</div>'}
       ${unavailable ? `<p class="report-notice" role="status">${unavailable} projects excluded: linked invoice values are unavailable, restricted or duplicated.</p>` : ''}</article>`;
   } catch (error) {
     return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Order book values could not be calculated.')}</p></article>`;
+  }
+}
+
+function renderDashboardStock() {
+  const heading = (total = '') => `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">STOCK REGISTER</span><h2>Stock in store</h2></div>${total ? `<div class="financial-heading-total"><strong>${total}</strong><span>Total stock net worth</span></div>` : ''}${renderDashboardHelp('About stock in store', '<p>Available quantity of each material multiplied by its latest price per unit in the Stock Register. Materials without a price are not counted.</p>')}</div>`;
+  try {
+    const { rows, total, unpriced } = inventoryStockValue(normalizeInventory(state.inventory));
+    const currency = state.settings.currency;
+    const format = (cents) => money(cents / 100, currency);
+    if (!rows.length) return `<article class="dashboard-chart-card dashboard-stock-card">${heading()}<p>Add materials in the Stock Register to see the stock value.</p><button class="button button-secondary" type="button" data-nav="inventory">Open Stock Register</button></article>`;
+    const top = rows.filter((row) => row.value > 0).sort((a, b) => b.value - a.value);
+    return `<article class="dashboard-chart-card dashboard-stock-card">${heading(format(total))}
+      <dl class="financial-account-list">${top.slice(0, 5).map(({ item, quantity, value }) => `<div><dt>${escapeHtml(item.name)} <span class="field-help">${formatInventoryQuantity(quantity)} ${escapeHtml(item.unit)}</span></dt><dd>${format(value)}</dd></div>`).join('')}
+      ${top.length > 5 ? `<div><dt>${top.length - 5} other material${top.length - 5 === 1 ? '' : 's'}</dt><dd>${format(top.slice(5).reduce((sum, row) => sum + row.value, 0))}</dd></div>` : ''}</dl>
+      <p class="field-help">${rows.length} material${rows.length === 1 ? '' : 's'} in the register</p>
+      ${unpriced ? `<p class="report-notice" role="status">${unpriced} material${unpriced === 1 ? ' has' : 's have'} stock but no price.</p>` : ''}</article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading()}<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Stock value could not be calculated.')}</p></article>`;
   }
 }
 
@@ -7464,6 +8933,19 @@ function quoteListPackageTotal(quote, entry) {
   return money(packageQuoteTotals(document, entry.id).grandTotal, snapshot?.companyDetails.currency);
 }
 
+// One amount for a compact phone row: the single package total, or the lowest package total.
+function quoteListPhoneAmount(quote) {
+  const snapshot = approvedQuoteSnapshot(quote);
+  if (quote.approvals?.length && !snapshot) return '';
+  const document = snapshot || quote;
+  const packages = snapshot?.packageDefinitions || state.settings.packages;
+  const ids = document.presentationPackageId ? [document.presentationPackageId] : packages.map((entry) => entry.id);
+  const totals = ids.map((id) => packageQuoteTotals(document, id).grandTotal).filter(Number.isFinite);
+  if (!totals.length) return '';
+  const amount = money(Math.min(...totals), snapshot?.companyDetails.currency);
+  return totals.length > 1 && new Set(totals).size > 1 ? `From ${amount}` : amount;
+}
+
 function renderQuotes() {
   const matches = state.quotes
     .filter((quote) => {
@@ -7487,7 +8969,7 @@ function renderQuotes() {
       <label class="search-field"><span class="field-label" hidden>Search quotations</span><input class="form-control" id="quoteSearch" type="search" placeholder="Search a client or quotation…" value="${escapeHtml(quoteSearch)}" aria-label="Search quotations" autocomplete="off"></label>
       <span class="field-help" id="quoteResultCount">${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}</span>
     </div>
-    ${renderBulkToolbar('quotes')}
+    ${phoneListFold('quotes', `${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}`, `${renderBulkToolbar('quotes')}
     <section class="panel"><div class="quote-table-wrap" id="quoteListTable">
       ${matches.length ? `<table class="list-table"><thead><tr><th data-required-permission="quotes.edit"><input type="checkbox" data-bulk-select-all="quotes" aria-label="Select all eligible visible quotations"></th><th>Client / Project</th><th>Quote</th><th>Date</th><th>Raised by</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${[...groups.values()].map((group) => {
         const first = group[0];
@@ -7497,14 +8979,15 @@ function renderQuotes() {
         const summary = approval.conflict ? 'Conflicting approvals — review required' : finalQuote ? `Final: ${finalQuote.number}` : 'No final quotation selected';
         return `<tr class="quote-group-row"><th colspan="${7 + state.settings.packages.length}">${escapeHtml(first.clientName || 'New client')} · ${escapeHtml(first.projectName || 'Project not specified')} · ${total} related quotation${total === 1 ? '' : 's'} · ${escapeHtml(summary)}</th></tr>${group.map((quote) => {
         const deletionReason = bulkDeletionBlockReason('quotes', quote);
+        const phoneAmount = quoteListPhoneAmount(quote);
         return `<tr>
           ${renderBulkCheckbox('quotes', quote)}
-            <td>${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}${deletionReason ? `<span class="field-help" data-required-permission="quotes.edit">${escapeHtml(deletionReason)}</span>` : ''}</td>
-          <td>${escapeHtml(quote.number)}</td>
+            <td data-phone-slot="primary">${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}${deletionReason ? `<span class="field-help" data-required-permission="quotes.edit">${escapeHtml(deletionReason)}</span>` : ''}</td>
+          <td data-phone-slot="secondary">${escapeHtml(quote.number)}</td>
           <td>${formatDate(quote.issueDate)}</td>
           <td>${escapeHtml(quote.createdBy || quote.updatedBy || 'Unknown')}${quote.createdByEmail ? `<span class="field-help">${escapeHtml(quote.createdByEmail)}</span>` : ''}</td>
           ${state.settings.packages.map((entry) => `<td class="text-right">${quoteListPackageTotal(quote, entry)}</td>`).join('')}
-          <td><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span></td>
+          <td data-phone-slot="aside"><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span>${phoneAmount ? `<span class="phone-row-only phone-row-amount">${escapeHtml(phoneAmount)}</span>` : ''}</td>
           <td><div class="table-actions">
             <button class="table-action" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(quote.id)}">Open</button>
             ${state.invoices.some((invoice) => invoice.quoteId === quote.id)
@@ -7517,35 +9000,43 @@ function renderQuotes() {
       }).join('')}`;
       }).join('')}</tbody></table>`
         : `<div class="search-empty">${state.quotes.length ? 'No quotations match that search.' : 'No quotations yet. When you create one, it will feel right at home here.'}</div>`}
-    </div></section>
+    </div></section>`)}
   `;
 }
 
 function renderInvoices() {
-  const invoices = [...state.invoices].sort((first, second) => second.issueDate.localeCompare(first.issueDate));
+  const query = invoiceSearch.trim().toLowerCase();
+  const invoices = [...state.invoices]
+    .filter((invoice) => !query || [invoice.number, invoice.clientName, invoice.projectName, invoice.quoteNumber,
+      invoice.snapshot?.clientPhone, invoice.agreement?.number].join(' ').toLowerCase().includes(query))
+    .sort((first, second) => second.issueDate.localeCompare(first.issueDate));
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales documents</p><h1>Invoices</h1><p>Invoices are saved snapshots of their source quotations.</p></div>
     </div>
-    ${renderBulkToolbar('invoices')}
-    <section class="panel">
+    <div class="toolbar">
+      <label class="search-field"><span class="field-label" hidden>Search invoices</span><input class="form-control" id="invoiceSearch" type="search" placeholder="Search a client, invoice or quotation…" value="${escapeHtml(invoiceSearch)}" aria-label="Search invoices" autocomplete="off"></label>
+      <span class="field-help" id="invoiceResultCount">${invoices.length} ${invoices.length === 1 ? 'invoice' : 'invoices'}</span>
+    </div>
+    ${phoneListFold('invoices', `${invoices.length} ${invoices.length === 1 ? 'invoice' : 'invoices'}`, `${renderBulkToolbar('invoices')}
+    <section class="panel" id="invoiceListTable">
       ${invoices.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th data-required-permission="invoices.edit"><input type="checkbox" data-bulk-select-all="invoices" aria-label="Select all eligible visible invoices"></th><th>Invoice</th><th>Client / Project</th><th>Source quote</th><th>Date</th><th>Package</th><th class="text-right">Total</th><th>Paid / Due</th><th></th></tr></thead><tbody>${invoices.map((invoice) => {
         const snapshot = invoice.snapshot;
         const packageEntry = state.settings.packages.find((entry) => entry.id === snapshot.presentationPackageId);
         const totals = invoicePaymentTotals(invoice);
         return `<tr>
           ${renderBulkCheckbox('invoices', invoice)}
-          <td>${escapeHtml(invoice.number)}</td>
-          <td>${escapeHtml(invoice.clientName || 'Client')}${invoice.projectName ? `<span class="field-help">${escapeHtml(invoice.projectName)}</span>` : ''}</td>
+          <td data-phone-slot="secondary">${escapeHtml(invoice.number)}</td>
+          <td data-phone-slot="primary">${escapeHtml(invoice.clientName || 'Client')}${invoice.projectName ? `<span class="field-help">${escapeHtml(invoice.projectName)}</span>` : ''}</td>
           <td>${escapeHtml(invoice.quoteNumber || '—')}</td>
           <td>${formatDate(invoice.issueDate)}</td>
           <td>${escapeHtml(packageEntry?.name || 'Package')}</td>
-          <td class="text-right">${money(totals.invoiceTotal, snapshot.companyDetails.currency)}</td>
+          <td class="text-right" data-phone-slot="aside">${money(totals.invoiceTotal, snapshot.companyDetails.currency)}<span class="phone-row-only phone-row-amount">${totals.due > 0 ? `${money(totals.due, snapshot.companyDetails.currency)} due` : 'Paid in full'}</span></td>
           <td>${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
           <td><div class="table-actions"><button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open</button></div></td>
         </tr>`;
-      }).join('')}</tbody></table></div>` : '<div class="search-empty">No invoices yet. Open a quotation and choose Create invoice to get started.</div>'}
-    </section>
+      }).join('')}</tbody></table></div>` : `<div class="search-empty">${state.invoices.length ? 'No invoices match that search.' : 'No invoices yet. Open a quotation and choose Create invoice to get started.'}</div>`}
+    </section>`)}
   `;
 }
 
@@ -7560,9 +9051,8 @@ function renderInvoiceConversion(quote) {
   const approvalStatus = quotePageStatus(quote);
   quote = approvedQuoteSnapshot(quote) || quote;
   const allPackages = quote.packageDefinitions || state.settings.packages;
-  const packages = quote.packageDefinitions && quote.presentationPackageId
-    ? allPackages.filter((entry) => entry.id === quote.presentationPackageId)
-    : allPackages;
+  const singlePackage = allPackages.filter((entry) => entry.id === quote.presentationPackageId);
+  const packages = singlePackage.length ? singlePackage : allPackages;
   const defaultPackageId = quote.presentationPackageId || quote.packageId;
   const selectedPackage = packages.find((entry) => entry.id === defaultPackageId)
     || packages[0];
@@ -7577,6 +9067,9 @@ function renderInvoiceConversion(quote) {
   };
   const total = packageEntry ? packageQuoteTotals(invoicePreview, packageEntry.id).grandTotal : 0;
   const projectEstimate = pageContent.querySelector('[data-project-cost-estimate]')?.value || '';
+  const siteDefaults = invoiceSiteDefaults(quote);
+  const siteAddress = pageContent.querySelector('[data-invoice-address]')?.value ?? siteDefaults.address;
+  const siteLocation = pageContent.querySelector('[data-invoice-location]')?.value ?? siteDefaults.location;
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales · Quotation ${escapeHtml(quote.number)}</p><h1>Create invoice</h1><p>Choose the package to bill. The invoice keeps a snapshot of the quotation details at conversion.</p></div>
@@ -7586,6 +9079,12 @@ function renderInvoiceConversion(quote) {
       <div class="section-card-body">
         ${approvalStatus !== 'Final / Approved' ? `<p class="report-notice">This quotation is ${escapeHtml(approvalStatus)}; it is not the selected final quotation. Confirm carefully before creating an invoice.</p>` : ''}
         <p class="field-help">The invoice uses the customer and contact details from this quotation.</p>
+        <div class="field-grid invoice-site-fields">
+          <label class="field-group"><span class="field-label">Site address *</span><textarea class="form-control" rows="2" maxlength="500" required data-invoice-address>${escapeHtml(siteAddress)}</textarea></label>
+          <label class="field-group"><span class="field-label">Site Google Maps location *</span><input class="form-control" type="url" required data-invoice-location value="${escapeHtml(siteLocation)}" placeholder="https://maps.app.goo.gl/…" inputmode="url" autocomplete="off">
+            ${googleMapsUrl(siteLocation) ? `<a class="field-help" href="${escapeHtml(googleMapsUrl(siteLocation))}" target="_blank" rel="noopener noreferrer">View on Google Maps</a>` : ''}</label>
+        </div>
+        <p class="field-help">Both are required and are printed on the client agreement generated with the invoice. In Google Maps, choose Share › Copy link and paste it here.</p>
         <div class="invoice-conversion-controls">
           <label class="field-group"><span class="field-label">Package to invoice</span><select class="form-control" data-invoice-package>${packages.map((entry) =>
             `<option value="${escapeHtml(entry.id)}" ${entry.id === packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
@@ -7632,6 +9131,7 @@ function renderInvoiceDetail(invoice) {
           : hasPermission('projects.edit') && hasPermission('view.invoiceDetails') ? `<button class="button button-secondary" type="button" data-action="create-project-from-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Create project</button>` : '') : ''}
         ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
+        <button class="button" type="button" data-action="open-agreement" data-agreement-source="invoice:${escapeHtml(invoice.id)}">${invoice.agreement ? `Agreement ${escapeHtml(invoice.agreement.number)}` : 'Agreement'}</button>
         <button class="button button-secondary" type="button" data-action="share-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Share on WhatsApp</button>
         ${whatsAppButton('invoice_pdf', `data-invoice-id="${escapeHtml(invoice.id)}"`)}
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
@@ -7919,7 +9419,7 @@ function renderCustomers() {
       </div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
       ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
-        `<tr><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
+        `<tr data-phone-tel="${escapeHtml(entry.phone || '')}"><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
           ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
       ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
 }
@@ -8246,19 +9746,28 @@ function renderSalesLeads() {
   const followUpAvailable = salesFollowUpAvailable();
   const history = salesLeadPage >= 0 || !canEdit;
   const leads = history ? [...state.leads].sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt))) : [];
-  const index = Math.min(Math.max(0, salesLeadPage), Math.max(0, leads.length - 1));
-  const lead = leads[index];
+  const lead = leads.find((entry) => entry.id === salesLeadOpenId);
   const image = leadBuildingImage(lead?.buildingImage);
   const map = googleMapsUrl(lead?.googleLocation);
+  const stageLabel = (status) => leadStages().find(([id]) => id === status)?.[1] || status || 'New';
   return `<section class="section-card sales-capture">
     <header><h1>${history ? 'My leads' : 'Add a lead'}</h1>
       ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="sales-lead-page" data-index="${history ? -1 : 0}">${history ? 'Add a lead' : 'My leads'}</button>` : ''}</header>
     ${followUpAvailable ? '' : '<p class="report-notice" role="status">Follow-up dates require the latest workspace update. Ask an Admin to apply it.</p>'}
-    ${history ? (lead ? `
+    ${history && !lead ? (leads.length ? `
+      <p class="field-help sales-lead-count">${leads.length} ${leads.length === 1 ? 'lead' : 'leads'} · tap a lead to ${canEdit ? 'update it' : 'view it'}</p>
+      <ul class="sales-lead-list" aria-label="My leads">${leads.map((entry) => `
+        <li><button class="sales-lead-row" type="button" data-action="sales-lead-open" data-lead-id="${escapeHtml(entry.id)}">
+          <span class="sales-lead-row-main"><strong>${escapeHtml(entry.name)}</strong><span>${escapeHtml(entry.phone || '—')}</span></span>
+          <span class="sales-lead-row-meta"><span class="status-pill lead-status-${escapeHtml(entry.status)}">${escapeHtml(stageLabel(entry.status))}</span>
+            <span>${entry.followUpDate ? `Follow-up ${escapeHtml(formatDate(entry.followUpDate))}` : 'No follow-up'}</span></span>
+        </button></li>`).join('')}
+      </ul>` : '<p>No leads submitted yet.</p>') : history ? `
+      <button class="button button-small sales-lead-back" type="button" data-action="sales-lead-page" data-index="0">← Back to my leads</button>
       <div class="sales-lead-record">
         <h2>${escapeHtml(lead.name)}</h2><p>${escapeHtml(lead.phone)}</p>
         ${lead.status === 'converted' || !canEdit
-          ? `<p>Status: ${escapeHtml(leadStages().find(([id]) => id === lead.status)?.[1] || lead.status)}</p>`
+          ? `<p>Status: ${escapeHtml(stageLabel(lead.status))}</p>`
           : `<label class="field-group"><span class="field-label">Status</span>${salesLeadStatusSelect(lead.status, lead.id)}</label>`}
         ${lead.status === 'converted' || !canEdit || !followUpAvailable
           ? `<p>Follow-up date: ${escapeHtml(formatDate(lead.followUpDate))}</p>`
@@ -8270,10 +9779,7 @@ function renderSalesLeads() {
         ${lead.notes ? `<p class="sales-lead-notes">${escapeHtml(lead.notes)}</p>` : ''}
         ${image ? `<img class="sales-lead-photo" src="${image}" alt="Building photo">` : ''}
       </div>
-      <nav aria-label="My leads pages"><button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index - 1}" ${index === 0 ? 'disabled' : ''}>Previous</button>
-        <span>${index + 1} of ${leads.length}</span>
-        <button class="button button-small" type="button" data-action="sales-lead-page" data-index="${index + 1}" ${index + 1 >= leads.length ? 'disabled' : ''}>Next</button></nav>
-    ` : '<p>No leads submitted yet.</p>') : `
+    ` : `
       <form id="leadForm">
         <label class="field-group"><span class="field-label">Name *</span><input class="form-control" name="name" maxlength="120" autocomplete="name" required></label>
         <label class="field-group"><span class="field-label">Phone number *</span><input class="form-control" type="tel" name="phone" data-phone-input inputmode="numeric" pattern="[0-9]{10}" title="Enter exactly 10 digits" required autocomplete="tel"></label>
@@ -8338,6 +9844,8 @@ function renderLeads() {
           ${leadBuildingImage(editingLead?.buildingImage) ? `<img class="sales-lead-photo" src="${editingLead.buildingImage}" alt="Building photo">` : ''}
           <div class="lead-form-actions">
             ${editingLead && editingLead.status !== 'converted' && editingLead.status !== 'lost' ? `<button class="button button-secondary" type="button" data-action="convert-lead" data-lead-id="${escapeHtml(editingLead.id)}">Convert to customer</button>` : ''}
+            ${editingLead ? whatsAppButton('lead_followup', `data-lead-id="${escapeHtml(editingLead.id)}"`, 'WhatsApp') : ''}
+            ${editingLead ? `<button class="button button-danger" type="button" data-action="delete-lead" data-lead-id="${escapeHtml(editingLead.id)}">Remove lead</button>` : ''}
             <span class="lead-action-spacer"></span>
             <button class="button" type="button" data-action="cancel-lead-edit">Cancel</button>
             <button class="button button-primary" type="submit">Save lead</button>
@@ -8539,7 +10047,7 @@ function updateLeadDuplicateWarning() {
 function renderLeadList(matches = filterLeads()) {
   return `<div class="quote-table-wrap" id="leadListTable">
       ${matches.length ? `<table class="list-table lead-table"><thead><tr><th>Lead / Project</th><th>Contact</th><th>Date</th><th>Google Maps</th><th>Generated by</th><th>Stage</th><th>Follow-up</th><th></th></tr></thead><tbody>${matches.map((lead) => `
-        <tr>
+        <tr data-lead-row data-lead-id="${escapeHtml(lead.id)}">
           <td>${escapeHtml(lead.name)}${lead.project ? `<span class="field-help">${escapeHtml(lead.project)}</span>` : ''}</td>
           <td>${[lead.phone, lead.email].filter(Boolean).map((value) => `<span class="lead-contact-line">${escapeHtml(value)}</span>`).join('') || '—'}</td>
           <td>${formatDate(leadRecordDate(lead))}</td>
@@ -8640,6 +10148,245 @@ function renderInvoicePaymentStatement(invoice) {
   </article>`;
 }
 
+function normalizeGstin(value) {
+  const gstin = String(value || '').replace(/\s+/g, '').toUpperCase();
+  return GSTIN_PATTERN.test(gstin) ? gstin : '';
+}
+
+function agreementClauseList(settings = state.settings) {
+  const clauses = String(settings.agreementClauses || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return clauses.length ? clauses : [...DEFAULT_AGREEMENT_CLAUSES];
+}
+
+function normalizeAgreementTemplate(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return Object.fromEntries(AGREEMENT_TEMPLATE_FIELDS.map(([key, , limit, standard]) => {
+    const text = typeof raw[key] === 'string' ? raw[key].trim().slice(0, limit) : '';
+    return [key, text || standard];
+  }));
+}
+
+// Converting a quotation to an invoice generates its agreement record, freezing the number, date, GSTIN and
+// clauses used at conversion; later Settings changes do not alter an agreement that was already generated.
+function invoiceAgreementRecord(invoiceNumber, settings = state.settings, date = localDateString()) {
+  return { number: `AGR-${invoiceNumber}`, date, generatedAt: new Date().toISOString(), ...currentActor(),
+    companyGstin: normalizeGstin(settings.companyGstin), clauses: agreementClauseList(settings),
+    template: normalizeAgreementTemplate(settings.agreementTemplate) };
+}
+
+function normalizeInvoiceAgreement(value, invoiceNumber) {
+  if (value === undefined) return undefined;
+  const fail = () => { throw new Error(`Invoice ${invoiceNumber} has an invalid client agreement.`); };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail();
+  const clauses = value.clauses;
+  if (typeof value.number !== 'string' || !value.number || value.number.length > 80
+    || typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.date)
+    || typeof value.generatedAt !== 'string' || !Number.isFinite(Date.parse(value.generatedAt))
+    || (value.companyGstin !== undefined && (typeof value.companyGstin !== 'string' || (value.companyGstin && normalizeGstin(value.companyGstin) !== value.companyGstin)))
+    || !Array.isArray(clauses) || !clauses.length || clauses.length > 200
+    || clauses.some((clause) => typeof clause !== 'string' || !clause.trim())
+    || clauses.join('\n').length > AGREEMENT_CLAUSES_LIMIT
+    || (value.template !== undefined && (!value.template || typeof value.template !== 'object' || Array.isArray(value.template)
+      || AGREEMENT_TEMPLATE_FIELDS.some(([key, , limit]) => value.template[key] !== undefined
+        && (typeof value.template[key] !== 'string' || value.template[key].length > limit))))) fail();
+  return { number: value.number, date: value.date, generatedAt: value.generatedAt,
+    actor: String(value.actor || ''), actorEmail: String(value.actorEmail || ''),
+    companyGstin: value.companyGstin || '', clauses: clauses.map((clause) => clause.trim()),
+    ...(value.template ? { template: normalizeAgreementTemplate(value.template) } : {}) };
+}
+
+function generateInvoiceAgreement(invoiceId) {
+  const invoice = state.invoices.find((entry) => entry.id === invoiceId);
+  if (!invoice) return showToast('This invoice is no longer available.', true);
+  if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot generate invoice agreements.', true);
+  if (invoice.agreement) return showToast(`Agreement ${invoice.agreement.number} was already generated.`);
+  const previousUpdatedAt = invoice.updatedAt;
+  invoice.agreement = invoiceAgreementRecord(invoice.number);
+  invoice.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    delete invoice.agreement;
+    invoice.updatedAt = previousUpdatedAt;
+    return showToast('The agreement could not be saved.', true);
+  }
+  selectedAgreementSource = `invoice:${invoice.id}`;
+  showView('agreements');
+  showToast(`Agreement ${invoice.agreement.number} was generated.`);
+}
+
+// Invoices carry the agreement generated at conversion; quotations (and invoices created before agreements existed)
+// are prepared from the current Settings until an agreement is generated for them.
+function agreementSource(key) {
+  const [kind, id] = String(key || '').split(':');
+  if (kind === 'invoice') {
+    const invoice = state.invoices.find((entry) => entry.id === id);
+    if (!invoice) return null;
+    const document = invoice.snapshot;
+    return { key, kind, label: 'Invoice', number: invoice.number, date: invoice.issueDate, document, invoiceId: invoice.id,
+      record: invoice.agreement || null, siteLocation: googleMapsUrl(document.siteLocation),
+      packageId: document.presentationPackageId, process: document.invoiceProcess?.milestones?.length ? document.invoiceProcess : null,
+      signatureImage: document.signatureImage || '1' };
+  }
+  if (kind === 'quote') {
+    const quote = state.quotes.find((entry) => entry.id === id);
+    if (!quote) return null;
+    const document = approvedQuoteSnapshot(quote) || quote;
+    const packages = document.packageDefinitions || state.settings.packages;
+    const packageId = [document.presentationPackageId, document.packageId].find((candidate) => packages.some((entry) => entry.id === candidate))
+      || packages[0]?.id;
+    return { key, kind, label: 'Quotation', number: quote.number, date: document.issueDate, document, packageId, process: null, signatureImage: '1',
+      siteLocation: invoiceSiteDefaults(document).location };
+  }
+  return null;
+}
+
+function agreementSchedule(source, companyDetails) {
+  try {
+    const process = normalizeInvoiceProcessContent(source.process || invoiceProcessForUse(state.settings.invoiceProcess));
+    if (!process.milestones.length) return { title: process.title, rows: [] };
+    const rows = invoiceProcessAmounts({ ...source.document, presentationPackageId: source.packageId, invoiceProcess: process, companyDetails });
+    return { title: process.title, rows };
+  } catch {
+    return { title: 'Payment schedule', rows: [] };
+  }
+}
+
+function renderAgreementDocument(source) {
+  const document = source.document;
+  const settings = state.settings;
+  const companyDetails = { ...(document.companyDetails || {}), currency: document.companyDetails?.currency || settings.currency };
+  const company = {
+    name: companyDetails.companyName || settings.companyName,
+    phone: companyDetails.companyPhone || settings.companyPhone,
+    email: companyDetails.companyEmail || settings.companyEmail,
+    address: companyDetails.companyAddress || settings.companyAddress,
+    gstin: source.record ? source.record.companyGstin : settings.companyGstin
+  };
+  const currency = companyDetails.currency;
+  const totals = packageQuoteTotals(document, source.packageId);
+  const packages = document.packageDefinitions || settings.packages;
+  const packageName = packages.find((entry) => entry.id === source.packageId)?.name || '';
+  const schedule = agreementSchedule(source, companyDetails);
+  const scheduleTotal = schedule.rows.reduce((sum, entry) => sum + entry.cents, 0) / 100;
+  const clientName = document.clientName || 'Client';
+  const property = document.clientAddress || 'the property address to be confirmed';
+  const agreementDate = formatDate(source.record?.date || localDateString());
+  const agreementNumber = source.record?.number || `AGR-${source.number}`;
+  const clauses = source.record?.clauses || agreementClauseList();
+  const template = source.record ? normalizeAgreementTemplate(source.record.template) : normalizeAgreementTemplate(settings.agreementTemplate);
+  const siteLink = source.siteLocation ? `<a class="agreement-site-link" href="${escapeHtml(source.siteLocation)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.siteLocation)}</a>` : '';
+  return `<article class="project-invoice-paper agreement-paper" aria-label="${escapeHtml(template.title)}">
+    ${renderDocumentWatermark('agreement')}
+    <header class="project-invoice-header">
+      <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
+      <div class="project-invoice-company"><strong>${escapeHtml(company.name)}</strong><span>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</span><span>${escapeHtml(company.address || '')}</span>${company.gstin ? `<span>GSTIN: ${escapeHtml(company.gstin)}</span>` : ''}</div>
+      <div class="project-invoice-title"><strong>${escapeHtml(template.title)}</strong><span>Agreement ${escapeHtml(agreementNumber)}</span><span>Dated ${agreementDate}</span></div>
+    </header>
+    <p class="agreement-intro">This agreement is made on <strong>${agreementDate}</strong> between <strong>${escapeHtml(company.name)}</strong>${company.gstin ? ` (GSTIN ${escapeHtml(company.gstin)})` : ''}${company.address ? `, ${escapeHtml(company.address)}` : ''} (“the Company”) and <strong>${escapeHtml(clientName)}</strong>${document.clientAddress ? `, ${escapeHtml(document.clientAddress)}` : ''} (“the Client”) for the interior works at ${escapeHtml(property)}${siteLink ? ` (site location: ${siteLink})` : ''}, as described in ${escapeHtml(source.label.toLowerCase())} <strong>${escapeHtml(source.number)}</strong>.</p>
+    <section class="agreement-parties" aria-label="Parties">
+      <div><span>THE COMPANY</span><strong>${escapeHtml(company.name)}</strong>${company.gstin ? `<em>GSTIN ${escapeHtml(company.gstin)}</em>` : ''}${company.address ? `<em>${escapeHtml(company.address)}</em>` : ''}${company.phone || company.email ? `<em>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</em>` : ''}</div>
+      <div><span>THE CLIENT</span><strong>${escapeHtml(clientName)}</strong>${document.clientPhone ? `<em>${escapeHtml(document.clientPhone)}</em>` : ''}${document.clientAddress ? `<em>${escapeHtml(document.clientAddress)}</em>` : ''}${siteLink ? `<em>Site location: ${siteLink}</em>` : ''}</div>
+    </section>
+    <section class="project-invoice-client">
+      <div><span>${escapeHtml(source.label.toUpperCase())}</span><strong>${escapeHtml(source.number)}</strong></div>
+      <div><span>${escapeHtml(source.label.toUpperCase())} DATE</span><strong>${source.date ? formatDate(source.date) : '—'}</strong></div>
+      ${document.projectName ? `<div><span>PROJECT</span><strong>${escapeHtml(document.projectName)}</strong></div>` : ''}
+      ${packageName ? `<div><span>PACKAGE</span><strong>${escapeHtml(packageName)}</strong></div>` : ''}
+    </section>
+    <section class="project-invoice-totals" aria-label="Agreement value">
+      <div class="project-invoice-due"><span>Agreement value${document.taxRate > 0 ? ` (incl. ${escapeHtml(document.taxRate)}% tax)` : ''}</span><strong>${money(totals.grandTotal, currency)}</strong></div>
+    </section>
+    <h2>${escapeHtml(template.scheduleHeading)}</h2>
+    <div class="agreement-schedule">
+      ${schedule.rows.length ? `<table class="invoice-process-table" aria-label="${escapeHtml(schedule.title)}">
+        <thead><tr><th>Milestone</th><th>Stage</th><th>Payment %</th><th>Amount</th></tr></thead>
+        <tbody>${schedule.rows.map((entry) => `<tr><td>${escapeHtml(entry.code)}</td><td>${escapeHtml(entry.description)}</td><td>${entry.basisPoints / 100}%</td><td>${money(entry.cents / 100, currency)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td colspan="3">Total</td><td>${money(scheduleTotal, currency)}</td></tr></tfoot>
+      </table>
+      <p class="invoice-process-note">${escapeHtml(template.paymentNote)}</p>`
+    : '<p class="invoice-process-note">Payments are due as agreed in writing. Set up the payment schedule in Settings › Invoice.</p>'}
+    </div>
+    <h2>${escapeHtml(template.termsHeading)}</h2>
+    <ol class="agreement-clauses">${clauses.map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
+    <p class="agreement-intro">${escapeHtml(template.closing)} The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
+    <section class="agreement-signatures" aria-label="Signatures">
+      <div class="agreement-signature">
+        <strong>For the Company</strong>
+        ${renderAuthorizedSignature(company.name, source.signatureImage)}
+        <span>Name &amp; designation: ______________________</span>
+        <span>Date: ____________ Place: ____________</span>
+      </div>
+      <div class="agreement-signature">
+        <strong>The Client</strong>
+        <div class="document-signature-space"></div>
+        <span>Signature · ${escapeHtml(clientName)}</span>
+        <span>Date: ____________ Place: ____________</span>
+      </div>
+    </section>
+    <footer class="project-invoice-footer">${escapeHtml(template.footer)}</footer>
+  </article>`;
+}
+
+function agreementSourceKeys() {
+  const invoices = hasPermission('view.invoiceDetails')
+    ? [...state.invoices].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((invoice) => ({
+      key: `invoice:${invoice.id}`, label: `${invoice.agreement?.number || invoice.number} · ${invoice.clientName || invoice.snapshot?.clientName || 'Customer'}${invoice.agreement ? '' : ' · not generated yet'}` }))
+    : [];
+  const quotes = hasPermission('view.quoteDetails')
+    ? [...state.quotes].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((quote) => ({
+      key: `quote:${quote.id}`, label: `${quote.number} · ${quote.clientName || 'Client'}${quote.presentationPackageId ? ' · single package' : ''}` }))
+    : [];
+  return { invoices, quotes };
+}
+
+function renderAgreements() {
+  const { invoices, quotes } = agreementSourceKeys();
+  const keys = [...invoices, ...quotes].map((entry) => entry.key);
+  if (!keys.includes(selectedAgreementSource)) selectedAgreementSource = keys[0] || '';
+  const source = agreementSource(selectedAgreementSource);
+  const option = (entry) => `<option value="${escapeHtml(entry.key)}" ${entry.key === selectedAgreementSource ? 'selected' : ''}>${escapeHtml(entry.label)}</option>`;
+  let preview = '<div class="search-empty">Create a quotation or convert one to an invoice to prepare its agreement.</div>';
+  if (source) {
+    try {
+      preview = `<div class="agreement-preview">${renderAgreementDocument(source)}</div>`;
+    } catch (error) {
+      preview = `<p class="report-notice">${escapeHtml(error instanceof Error ? error.message : 'The agreement could not be prepared.')}</p>`;
+    }
+  }
+  const legacyInvoice = source?.kind === 'invoice' && !source.record;
+  return `<div class="page-heading">
+      <div><p class="eyebrow">Utilities</p><h1>Agreements</h1><p>Client agreements with your GSTIN, the highlighted payment schedule, general clauses and signatures. Converting a quotation to an invoice generates its agreement automatically; you can also prepare one from a quotation.</p></div>
+      ${source ? `<div class="print-actions">${legacyInvoice ? `<button class="button" type="button" data-action="generate-invoice-agreement" data-invoice-id="${escapeHtml(source.invoiceId)}" data-required-permission="invoices.edit">Generate agreement</button>` : ''}<button class="button button-primary" type="button" data-action="export-agreement-pdf" data-agreement-source="${escapeHtml(source.key)}">Export agreement PDF</button></div>` : ''}
+    </div>
+    ${keys.length ? `<label class="field-group agreement-source-picker"><span class="field-label">Agreement for</span><select class="form-control" data-agreement-source-select>
+      ${invoices.length ? `<optgroup label="Invoices (generated on conversion)">${invoices.map(option).join('')}</optgroup>` : ''}
+      ${quotes.length ? `<optgroup label="Quotations">${quotes.map(option).join('')}</optgroup>` : ''}
+    </select></label>` : ''}
+    ${source?.record ? `<p class="field-help">Generated ${escapeHtml(formatDate(source.record.date))}${source.record.actor ? ` by ${escapeHtml(source.record.actor)}` : ''} when ${escapeHtml(source.number)} was created. Its date, GSTIN, template wording and clauses stay as generated; amounts, client details and the payment schedule follow the invoice and cannot be edited here.</p>` : ''}
+    ${source && (!source.document.clientAddress || !source.siteLocation) ? `<p class="report-notice">The site ${!source.document.clientAddress ? 'address' : ''}${!source.document.clientAddress && !source.siteLocation ? ' and ' : ''}${!source.siteLocation ? 'Google Maps location' : ''} ${!source.document.clientAddress && !source.siteLocation ? 'are' : 'is'} missing from this ${escapeHtml(source.label.toLowerCase())}${source.kind === 'quote' ? ' and its customer' : ''}. New invoices require both at conversion.</p>` : ''}
+    ${legacyInvoice ? '<p class="field-help">This invoice was created before agreements were generated on conversion. The preview uses the current Settings; use Generate agreement to save it to the invoice.</p>' : ''}
+    ${!source?.record && !state.settings.companyGstin ? '<p class="field-help">Add your GST number in Settings › Studio to print it on agreements.</p>' : ''}
+    ${source?.kind === 'quote' && !source.document.presentationPackageId ? '<p class="field-help">This quotation has several packages; the agreement uses its selected package. Convert it to a single-package quotation for a fixed scope.</p>' : ''}
+    ${preview}`;
+}
+
+function exportAgreementPdf(key) {
+  const source = agreementSource(key);
+  if (!source) return showToast('The quotation or invoice for this agreement could not be found.', true);
+  if (!hasPermission(source.kind === 'invoice' ? 'invoices.export' : 'quotes.edit')) {
+    return showToast('Your assigned role does not have permission to export this agreement.', true);
+  }
+  if (source.signatureImage === '2' && !state.settings.authorizedSignatureImage2) {
+    return showToast('Signature image 2 is missing. Upload it in Settings or edit the invoice to select image 1 before exporting.', true);
+  }
+  let markup;
+  try {
+    markup = renderAgreementDocument(source);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The agreement could not be prepared.', true);
+  }
+  return exportPaymentStatementPdf(markup, 'Agreement', source.record?.number || `AGR-${source.number}`, source.document.clientName);
+}
+
 function renderProjectInvoice(project) {
   const finance = projectFinancials(project);
   if (!finance) throw new Error('The linked invoice is unavailable or your role cannot view its payments.');
@@ -8712,11 +10459,38 @@ function renderInvoiceTeamRoleOptions(roles, selected = '') {
     `<option value="${escapeHtml(role.id)}" ${role.id === selected ? 'selected' : ''}>${escapeHtml(role.name || '(Enter role name)')}</option>`).join('')}`;
 }
 
+function invoiceTeamLogins(refresh = false) {
+  return typeof window.quoteStudioTeamLogins === 'function' ? window.quoteStudioTeamLogins(refresh) : null;
+}
+
+function renderInvoiceTeamLoginOptions(logins, selected = '') {
+  const people = logins?.list || [];
+  const missing = selected && !people.some((person) => person.userId === selected);
+  return `<option value="">Not linked</option>${missing
+    ? `<option value="${escapeHtml(selected)}" selected>${logins?.loaded ? 'Inactive or removed login' : 'Loading logins…'}</option>` : ''}${people.map((person) =>
+    `<option value="${escapeHtml(person.userId)}" ${person.userId === selected ? 'selected' : ''}>${escapeHtml(person.username)} · ${person.role === 'designer' ? 'Designer' : 'Site Engineer'}</option>`).join('')}`;
+}
+
+function renderInvoiceTeamLoginField(entry) {
+  const logins = invoiceTeamLogins();
+  if (!logins) return `<input type="hidden" name="userId" value="${escapeHtml(entry.userId || '')}">`;
+  return `<label class="field-group"><span class="field-label">Site work login</span><select class="form-control" name="userId" data-team-login>${renderInvoiceTeamLoginOptions(logins, entry.userId || '')}</select></label>`;
+}
+
+function refreshInvoiceTeamLoginOptions() {
+  const logins = invoiceTeamLogins();
+  if (!logins) return;
+  document.querySelectorAll('#invoiceTeamSettingsForm select[data-team-login]').forEach((select) => {
+    select.innerHTML = renderInvoiceTeamLoginOptions(logins, select.value);
+  });
+}
+
 function renderInvoiceTeamEmployee(entry = { id: '', name: '', phone: '' }, roles = state.settings.invoiceTeam.roles) {
   return `<div class="invoice-team-row" data-team-employee="${escapeHtml(entry.id)}">
     <label class="field-group"><span class="field-label">Employee name</span><input class="form-control" name="name" maxlength="120" required value="${escapeHtml(entry.name)}"></label>
     <label class="field-group"><span class="field-label">Phone number</span><input class="form-control" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" title="Enter exactly 10 digits" required value="${escapeHtml(entry.phone)}"></label>
     <label class="field-group"><span class="field-label">Default role</span><select class="form-control" name="roleId">${renderInvoiceTeamRoleOptions(roles, entry.roleId)}</select></label>
+    ${renderInvoiceTeamLoginField(entry)}
     <div class="field-group invoice-team-photo-field"><span class="field-label">Employee photo</span>
       <div data-team-photo-preview>${entry.photo ? `<img class="invoice-team-photo-preview" src="${escapeHtml(entry.photo)}" alt="Employee photo">` : '<span class="field-help">No photo uploaded.</span>'}</div>
       <input type="hidden" name="photo" value="${escapeHtml(entry.photo || '')}">
@@ -8741,7 +10515,7 @@ function renderInvoiceTeamSettings() {
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice employees and escalation</h2>
     <p>Configure employees and the ordered escalation roles used when creating invoices.</p></div></div>
     <form id="invoiceTeamSettingsForm" class="section-card-body">
-      <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required. Assign at most one default employee per role. Photos are optional PNG, JPEG or WebP files up to 512 KB.</p>
+      <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required. Assign at most one default employee per role. Photos are optional PNG, JPEG or WebP files up to 512 KB.${invoiceTeamLogins(true) ? ' Link an employee to their Designer or Site Engineer login: when an invoice is created or its escalation contacts change, linked people are assigned to that project in Site work automatically.' : ''}</p>
       <div id="invoiceTeamEmployees">${team.employees.map((entry) => renderInvoiceTeamEmployee(entry, team.roles)).join('')}</div>
       <button class="button button-secondary" type="button" data-action="add-team-employee">+ Add employee</button>
       <h3>Escalation roles, in order</h3><p class="field-help">For example: Site Engineer, 3D Designer, Project Manager. Select an employee for each included role when creating an invoice; you can remove roles for that invoice. Leave this list empty to create invoices without a matrix.</p>
@@ -8816,6 +10590,7 @@ function saveInvoiceTeamSettings(form) {
         name: row.querySelector('[name="name"]').value.trim(),
         phone: row.querySelector('[name="phone"]').value.trim(),
         roleId: row.querySelector('[name="roleId"]').value,
+        userId: row.querySelector('[name="userId"]')?.value || '',
         photo: row.querySelector('[name="photo"]').value
       })),
       roles: [...form.querySelectorAll('[data-team-role]')].map((row) => ({
@@ -8997,16 +10772,16 @@ function renderProjectProgressEditor(finance) {
 }
 
 // With onlyIfChanged, returns null when the milestone and work % still match the latest update (used when saving the project).
-function readProjectProgressUpdate(form, onlyIfChanged = false) {
+function readProjectProgressUpdate(form, onlyIfChanged = false, history = projectDraftProgress) {
   const labels = projectMilestoneLabels();
-  const current = projectProgressState({ progress: { history: projectDraftProgress } }, labels);
+  const current = projectProgressState({ progress: { history } }, labels);
   const field = (name) => form.elements.namedItem(name);
   const milestoneId = String(field('progressMilestone')?.value || '');
   const milestone = labels.find((entry) => entry.id === milestoneId);
   const workPercent = projectPercent(String(field('progressPercent')?.value ?? '').trim() === '' ? NaN : Number(field('progressPercent').value));
   const date = parseDisplayDate(field('progressDate')?.value) || '';
   const note = String(field('progressNote')?.value || '').trim();
-  const latest = projectDraftProgress[projectDraftProgress.length - 1];
+  const latest = history[history.length - 1];
   if (!milestone && milestoneId !== current.milestoneId) throw new Error('Choose the milestone this project has reached.');
   if (workPercent === null) throw new Error('Enter the work completed as a percentage from 0 to 100.');
   const changed = milestoneId !== current.milestoneId || workPercent !== current.workPercent;
@@ -9097,7 +10872,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
     ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
       .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
     : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
-  return `<tr>
+  return `<tr data-phone-tel="${escapeHtml(project.phone || '')}">
     <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
@@ -9448,20 +11223,9 @@ function renderBuilder(quote) {
         ${invoice
           ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
           : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
+        ${renderSinglePackageMenu(quote)}
+        <button class="button" type="button" data-action="open-agreement" data-agreement-source="quote:${escapeHtml(quote.id)}">Create agreement</button>
         <button class="button button-secondary" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>
-        <details class="package-quote-menu" data-required-permission="quotes.edit">
-          <summary class="button">Create package quotation</summary>
-          <div class="package-quote-popover">
-            <p>Choose the package and tax treatment for a separate quotation.</p>
-            <div class="package-share-controls">
-              <label class="field-group"><span class="field-label">Package</span><select class="form-control" data-share-package>${state.settings.packages.map((entry) =>
-                `<option value="${escapeHtml(entry.id)}" ${entry.id === quote.packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
-              ).join('')}</select></label>
-              <label class="package-share-tax"><input type="checkbox" data-share-with-tax ${quote.taxRate > 0 ? 'checked' : ''}><span>Include tax (${escapeHtml(quote.taxRate || state.settings.defaultTax)}%)</span></label>
-              <button class="button button-primary" type="button" data-action="create-package-quote">Create quotation</button>
-            </div>
-          </div>
-        </details>
         <button class="button" type="button" data-action="print-quote">Print</button>
         ${whatsAppButton('quote_pdf', '')}
         <button class="button button-primary" type="button" data-action="export-quote-pdf">Export PDF</button>
@@ -9564,6 +11328,8 @@ function renderApprovedQuote(quote) {
     <div class="print-actions">
       ${invoice ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
     : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
+      ${renderSinglePackageMenu(snapshot)}
+      <button class="button" type="button" data-action="open-agreement" data-agreement-source="quote:${escapeHtml(quote.id)}">Create agreement</button>
       ${quotePageStatus(quote) !== 'Final / Approved' ? `<button class="button" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>` : ''}
       <button class="button button-secondary" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Create revised draft</button>
       <button class="button" type="button" data-action="print-quote">Print</button>
@@ -9575,8 +11341,27 @@ function renderApprovedQuote(quote) {
     <div class="preview-column">${renderQuotationPaper(snapshot)}</div>`;
 }
 
+// Converts a quotation offering every package into a separate single-package quotation in the same group.
+function renderSinglePackageMenu(quote) {
+  if (quote.presentationPackageId) return '';
+  const taxRate = Number(quote.taxRate) || Number(state.settings.defaultTax) || 0;
+  return `<details class="package-quote-menu" data-required-permission="quotes.edit">
+    <summary class="button">Convert to single package</summary>
+    <div class="package-quote-popover">
+      <p>Creates a new quotation with only the chosen package, plain headings and the payment schedule. This quotation stays unchanged.</p>
+      <div class="package-share-controls">
+        <label class="field-group"><span class="field-label">Package</span><select class="form-control" data-share-package>${state.settings.packages.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}" ${entry.id === quote.packageId ? 'selected' : ''}>${escapeHtml(entry.name)} · ${money(packageQuoteTotals(quote, entry.id).grandTotal)}</option>`
+        ).join('')}</select></label>
+        <label class="package-share-tax"><input type="checkbox" data-share-with-tax ${quote.taxRate > 0 ? 'checked' : ''}><span>Include tax (${escapeHtml(taxRate)}%)</span></label>
+        <button class="button button-primary" type="button" data-action="create-package-quote">Create single-package quotation</button>
+      </div>
+    </div>
+  </details>`;
+}
+
 function renderBuilderPackageTotals(quote) {
-  return state.settings.packages.map((entry) => {
+  return state.settings.packages.filter((entry) => !quote.presentationPackageId || entry.id === quote.presentationPackageId).map((entry) => {
     const totals = packageQuoteTotals(quote, entry.id);
     return `
       <div class="builder-package-total">
@@ -9712,7 +11497,7 @@ function invoiceProcessAmounts(snapshot) {
   return rows;
 }
 
-function renderInvoiceProcess(snapshot) {
+function renderInvoiceProcess(snapshot, documentLabel = 'invoice') {
   if (!snapshot.invoiceProcess?.milestones.length) return '';
   const rows = invoiceProcessAmounts(snapshot);
   const currency = snapshot.companyDetails.currency;
@@ -9721,7 +11506,28 @@ function renderInvoiceProcess(snapshot) {
       <thead><tr><th>Milestone</th><th>Process description</th><th>Payment %</th><th>Amount</th></tr></thead>
       <tbody>${rows.map((entry) => `<tr><td>${escapeHtml(entry.code)}</td><td>${escapeHtml(entry.description)}</td>
         <td>${entry.basisPoints / 100}%</td><td>${money(entry.cents / 100, currency)}</td></tr>`).join('')}</tbody>
-    </table><p class="invoice-process-note">Percentages apply to the invoice total including tax. Rounded amounts are adjusted to match the total.</p>`;
+    </table><p class="invoice-process-note">Percentages apply to the ${documentLabel} total including tax. Rounded amounts are adjusted to match the total.</p>`;
+}
+
+// Single-package quotations show the current Settings payment schedule, like the invoice they become.
+function renderQuotationPaymentSchedule(quote, companyDetails) {
+  try {
+    const process = invoiceProcessForUse(state.settings.invoiceProcess);
+    if (!process.milestones.length) return '';
+    return renderInvoiceProcess({ ...quote, invoiceProcess: normalizeInvoiceProcessContent(process), companyDetails }, 'quotation');
+  } catch {
+    return '';
+  }
+}
+
+function renderSinglePackageFinish(quote, entry) {
+  const options = packageFinishOptions(entry);
+  const selected = options.find((option) => option.id === quote.packageFinishes?.[entry.id]) || options[0];
+  return `<div class="quote-package quote-single-finish">
+    <span class="quote-package-name">Selected finish</span>
+    <p class="quote-package-combination">${selected ? escapeHtml(selected.name) : 'Material details will be confirmed with your designer.'}</p>
+    ${selected?.description ? `<p class="quote-package-description">${escapeHtml(selected.description)}</p>` : ''}
+  </div>`;
 }
 
 function invoiceEmployeePhoto(employeeId) {
@@ -9778,9 +11584,20 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
   }));
   const validityDate = quoteValidityDate(quote);
   const issueDateLabel = formatDate(quote.issueDate);
+  const single = Boolean(selectedPackage);
+  const documentLabel = isInvoice ? 'invoice' : 'quotation';
+  const renderTotals = ({ entry, totals: finishTotals }) => `
+          <div class="quote-totals">
+            <strong class="quote-totals-package">${single ? `${isInvoice ? 'Invoice' : 'Quotation'} summary` : escapeHtml(entry.name)}</strong>
+            <div class="quote-total-line"><span>Subtotal</span><strong>${formatPaperMoney(finishTotals.subtotal)}</strong></div>
+            ${finishTotals.discount > 0 ? `<div class="quote-total-line"><span>${quote.discountType === 'amount' ? 'Discount' : `Discount (${escapeHtml(quote.discountPercent)}%)`}</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
+            ${quote.taxRate > 0 ? `<div class="quote-total-line"><span>Tax (${escapeHtml(quote.taxRate)}%)</span><strong>${formatPaperMoney(finishTotals.tax)}</strong></div>` : ''}
+            <div class="quote-total-line quote-total-grand"><span>${single ? 'Total amount' : `${escapeHtml(entry.name)} total`}</span><strong>${formatPaperMoney(finishTotals.grandTotal)}</strong></div>
+          </div>
+        `;
 
   return `
-    <article class="quotation-paper document-template-${template.style} ${isInvoice ? 'sales-invoice-paper' : ''}" id="${isInvoice ? 'salesInvoicePaper' : 'quotationPaper'}" aria-label="Printable ${isInvoice ? 'invoice' : 'quotation'} ${escapeHtml(quote.number)}">
+    <article class="quotation-paper document-template-${template.style} ${isInvoice ? 'sales-invoice-paper' : ''} ${single ? 'single-package-paper' : ''}" id="${isInvoice ? 'salesInvoicePaper' : 'quotationPaper'}" aria-label="Printable ${documentLabel} ${escapeHtml(quote.number)}">
       ${renderDocumentWatermark(isInvoice ? 'invoice' : 'quotation')}
       <header class="quote-paper-head">
         <img class="quote-paper-logo" src="assets/la-casa-logo.png" alt="La Casa Interiors">
@@ -9797,27 +11614,23 @@ function renderQuotationPaper(quote, isInvoice = false, useCurrentTerms = true, 
         ${template.customFields.map((field) => `<div class="quote-client-field"><span>${escapeHtml(field.label)}</span><strong>${escapeHtml(field.value)}</strong></div>`).join('')}
       </section>
 
-      <div class="quote-section-label">Material finish options</div>
-      <section class="quote-package-grid" aria-label="Selected finish options">${renderPackagePreviews(quote, packages)}</section>
+      ${single ? `<div class="quote-section-label">Material &amp; finish</div>
+      <section class="quote-single-finish-section" aria-label="Selected material and finish">${renderSinglePackageFinish(quote, selectedPackage)}</section>` : `<div class="quote-section-label">Material finish options</div>
+      <section class="quote-package-grid" aria-label="Selected finish options">${renderPackagePreviews(quote, packages)}</section>`}
 
-      <table class="quote-items-table" style="--package-count: ${packages.length}" aria-label="Quotation items, quantities, square feet where applicable, rates and totals for each finish">
-        <thead><tr><th>Item</th><th>Quantity</th><th>Sft</th>${packages.map((entry) => `<th>${escapeHtml(entry.name)} Rate</th><th>${escapeHtml(entry.name)} Total</th>`).join('')}</tr></thead>
+      <table class="quote-items-table" style="--package-count: ${packages.length}" aria-label="${single ? 'Items, quantities, square feet where applicable, rates and amounts' : 'Quotation items, quantities, square feet where applicable, rates and totals for each finish'}">
+        <thead><tr><th>Item</th><th>Quantity</th><th>Sft</th>${single ? '<th>Rate</th><th>Amount</th>' : packages.map((entry) => `<th>${escapeHtml(entry.name)} Rate</th><th>${escapeHtml(entry.name)} Total</th>`).join('')}</tr></thead>
         <tbody>${renderPaperRows(quote, packages, formatPaperMoney)}</tbody>
       </table>
 
-      <section class="quote-totals-grid" aria-label="Totals by material finish">
-        ${packageTotals.map(({ entry, totals: finishTotals }) => `
-          <div class="quote-totals">
-            <strong class="quote-totals-package">${escapeHtml(entry.name)}</strong>
-            <div class="quote-total-line"><span>Subtotal</span><strong>${formatPaperMoney(finishTotals.subtotal)}</strong></div>
-            ${finishTotals.discount > 0 ? `<div class="quote-total-line"><span>${quote.discountType === 'amount' ? 'Discount' : `Discount (${escapeHtml(quote.discountPercent)}%)`}</span><strong>− ${formatPaperMoney(finishTotals.discount)}</strong></div>` : ''}
-            ${quote.taxRate > 0 ? `<div class="quote-total-line"><span>Tax (${escapeHtml(quote.taxRate)}%)</span><strong>${formatPaperMoney(finishTotals.tax)}</strong></div>` : ''}
-            <div class="quote-total-line quote-total-grand"><span>${escapeHtml(entry.name)} total</span><strong>${formatPaperMoney(finishTotals.grandTotal)}</strong></div>
-          </div>
-        `).join('')}
-      </section>
+      ${single ? `<section class="quote-single-summary" aria-label="${isInvoice ? 'Invoice' : 'Quotation'} total">
+        ${renderTotals(packageTotals[0])}
+      </section>` : `<section class="quote-totals-grid" aria-label="Totals by material finish">
+        ${packageTotals.map(renderTotals).join('')}
+      </section>`}
 
       ${invoice ? renderInvoicePaperPayments(invoice) : ''}
+      ${!isInvoice && single ? renderQuotationPaymentSchedule(quote, documentSettings) : ''}
       <div class="quote-section-label">${isInvoice ? 'Payment terms and conditions' : 'Terms and conditions'}</div>
       ${terms ? `<div class="quote-terms">${terms}</div>` : '<p class="quote-terms-empty">Payment and project terms will be agreed together.</p>'}
       ${useCurrentTerms && state.settings.termsImage ? `<img class="quote-terms-image" src="${escapeHtml(state.settings.termsImage)}" alt="Terms and conditions illustration">` : ''}
@@ -10262,7 +12075,7 @@ function renderPackageFinishOptionSettings(entry) {
 
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
-  ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
+  ['terms', 'Terms & conditions'], ['agreement', 'Agreement'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
   ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['invoice-team', 'Invoice'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
@@ -10309,6 +12122,7 @@ function renderSettings() {
               <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" data-setting-field="companyEmail" value="${escapeHtml(settings.companyEmail)}" maxlength="180"></label>
               <label class="field-group"><span class="field-label">Phone numbers</span><input class="form-control" type="text" pattern="[0-9]{10}(, *[0-9]{10})*" title="Enter 10 digits per number, separated by commas" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}"><span class="field-help">Optional; enter 10 digits per number, separated by commas (e.g. 9876543210, 9876543211).</span></label>
               <label class="field-group form-span-2"><span class="field-label">Studio address</span><input class="form-control" data-setting-field="companyAddress" value="${escapeHtml(settings.companyAddress)}" maxlength="220"></label>
+              <label class="field-group"><span class="field-label">GST number (GSTIN)</span><input class="form-control" data-setting-field="companyGstin" value="${escapeHtml(settings.companyGstin)}" maxlength="15" pattern="[0-9]{2}[A-Za-z]{5}[0-9]{4}[A-Za-z][1-9A-Za-z][Zz][0-9A-Za-z]" title="Enter the 15-character GSTIN, e.g. 29ABCDE1234F1Z5" autocapitalize="characters" placeholder="e.g. 29ABCDE1234F1Z5"><span class="field-help">Optional; printed on client agreements.</span></label>
             </div>
             <div class="signature-settings">
               <h3>Authorized signature and stamp</h3>
@@ -10349,6 +12163,37 @@ function renderSettings() {
               </div>
             `).join('')}
             <p class="field-help">Each quote can select one complete combination per package. New quote lines copy all package rates from the library and remain editable.</p>
+          </div>
+        </section>
+
+        <section class="section-card" data-settings-panel ${settingsPage === 'agreement' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Client agreement template</h2><p>The wording and terms printed on every agreement in Utilities › Agreements, in document order. Locked sections are filled from the invoice or quotation, the customer and Settings › Studio and cannot be changed here.</p></div></div>
+          <div class="section-card-body agreement-template">
+            ${(() => {
+              const template = normalizeAgreementTemplate(settings.agreementTemplate);
+              const field = (key) => {
+                const [, label, limit] = AGREEMENT_TEMPLATE_FIELDS.find(([entry]) => entry === key);
+                const input = limit > 100
+                  ? `<textarea class="form-control" rows="3" maxlength="${limit}" data-agreement-template-field="${key}">${escapeHtml(template[key])}</textarea>`
+                  : `<input class="form-control" maxlength="${limit}" data-agreement-template-field="${key}" value="${escapeHtml(template[key])}">`;
+                return `<label class="field-group agreement-template-block"><span class="field-label">${escapeHtml(label)}</span>${input}</label>`;
+              };
+              const locked = (title, fields) => `<div class="agreement-template-block agreement-template-locked"><strong>${escapeHtml(title)}</strong><div class="agreement-template-chips">${fields.map((entry) => `<span>${escapeHtml(entry)}</span>`).join('')}</div></div>`;
+              return `${locked('Header', ['Company logo, name, phone, email, address', 'Company GSTIN (Settings › Studio)', 'Agreement number', 'Agreement date'])}
+                ${field('title')}
+                ${locked('Parties and project — filled automatically', ['Client name', 'Client phone', 'Site address', 'Site Google Maps location', 'Invoice / quotation number and date', 'Project name', 'Package', 'Agreement value and tax'])}
+                ${field('scheduleHeading')}
+                ${locked('Payment schedule table', ['Milestones and stages', 'Payment % and amounts from the invoice'])}
+                ${field('paymentNote')}
+                ${field('termsHeading')}
+                <label class="field-group agreement-template-block"><span class="field-label">Terms and conditions (one clause per line)</span><textarea class="form-control agreement-clauses-input" data-setting-field="agreementClauses" rows="16" maxlength="${AGREEMENT_CLAUSES_LIMIT}">${escapeHtml(settings.agreementClauses)}</textarea><span class="field-help">Each line becomes a numbered clause. Leave it empty to use the standard interior design clauses.</span></label>
+                ${field('closing')}
+                ${locked('Reference sentence', ['“The detailed scope, specifications and terms in invoice … form part of this agreement.”'])}
+                ${locked('Signatures', ['Company authorized signature', 'Client name and signature line'])}
+                ${field('footer')}`;
+            })()}
+            <p class="field-help">Empty wording fields use the standard text. Invoices keep the template and clauses in force when they were converted; quotation agreements always use the current template.</p>
+            <button class="button button-secondary button-small" type="button" data-action="reset-agreement-clauses" data-required-permission="settings.edit">Restore standard template and clauses</button>
           </div>
         </section>
 
@@ -10513,7 +12358,7 @@ function renderSettings() {
         <section class="section-card" data-settings-panel ${settingsPage === 'sample' && !window.quoteStudioDemoEnabled ? '' : 'hidden'}>
           <div class="section-card-heading"><div><h2>Start with empty business history</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
           <div class="section-card-body">
-            <p>Remove all customers, quotations, invoices and payments, leads, projects, factory inventory, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
+            <p>Remove all customers, quotations, invoices and payments, leads, projects, stock register, cashbook and ledger records, vendors, legacy HR records and activity. Settings, templates, the line item library and numbering sequences are kept. The financial ledger will be inactive.</p>
             <p>${storageCopy('Back up your workspace first. Close all other installations and update them before reconnecting. Older versions can restore deleted history; Drive writes are not transactional. Existing exported files and old Drive file versions are not deleted.', 'Back up your workspace first. Close other sessions before continuing. Existing exported files are not deleted.', '')}</p>
             ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="clear-workspace-history">Clear business history</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to clear history.', 'Connect as an Admin to clear history.', '')}</p>`}
           </div>
@@ -10534,7 +12379,7 @@ function renderSettings() {
   `;
 }
 
-function createQuote(copyQuote = null, customer = null) {
+function createQuote(copyQuote = null, customer = null, overrides = null) {
   if (copyQuote?.approvals?.length && !approvedQuoteSnapshot(copyQuote)) {
     showToast('Open the quotation and select the approval snapshot to review before copying.', true);
     return null;
@@ -10605,6 +12450,7 @@ function createQuote(copyQuote = null, customer = null) {
   quote.quoteGroupId ||= quote.id;
   quote.approvals = [];
   if (customer) Object.assign(quote, customerDocumentFields(customer));
+  if (overrides) Object.assign(quote, overrides);
 
   state.nextSequence += 1;
   state.quotes.unshift(quote);
@@ -10618,27 +12464,31 @@ function createQuote(copyQuote = null, customer = null) {
 }
 
 function createPackageQuoteFromProposal(sourceQuote) {
+  if (sourceQuote.approvals?.length && !approvedQuoteSnapshot(sourceQuote)) {
+    return showToast('Open the quotation and select the approval snapshot to review first.', true);
+  }
+  const source = approvedQuoteSnapshot(sourceQuote) || sourceQuote;
+  if (source.presentationPackageId) return showToast('This quotation already has a single package.', true);
   const packageId = pageContent.querySelector('[data-share-package]')?.value || '';
   const selectedPackage = state.settings.packages.find((entry) => entry.id === packageId);
   if (!selectedPackage) {
     showToast('Choose a valid material package before creating the quotation.', true);
     return;
   }
-  if (!validateForPrint(sourceQuote)) return;
+  if (!validateForPrint(source)) return;
   const includeTax = pageContent.querySelector('[data-share-with-tax]')?.checked === true;
-  const taxRate = includeTax ? Number(sourceQuote.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
+  const taxRate = includeTax ? Number(source.taxRate) || Number(state.settings.defaultTax) || 0 : 0;
   if (includeTax && taxRate <= 0) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
     return;
   }
-  const quotation = createQuote(sourceQuote);
-  quotation.packageId = selectedPackage.id;
-  quotation.presentationPackageId = selectedPackage.id;
-  quotation.taxRate = taxRate;
-  quotation.updatedAt = new Date().toISOString();
-  saveState();
-  showView('builder');
-  showToast(`${selectedPackage.name} quotation ${quotation.number} created${includeTax ? ' with tax' : ' without tax'}.`);
+  const quotation = createQuote(sourceQuote, null, {
+    packageId: selectedPackage.id,
+    presentationPackageId: selectedPackage.id,
+    taxRate
+  });
+  if (!quotation) return;
+  showToast(`Single-package quotation ${quotation.number} created from ${selectedPackage.name}${includeTax ? ' with tax' : ' without tax'}.`);
 }
 
 function approveQuote(quoteId) {
@@ -11023,11 +12873,44 @@ function readInvoiceProjectCostEstimate() {
   return estimate;
 }
 
+function invoiceSiteDefaults(source) {
+  const customer = state.customers.find((entry) => entry.id === source?.customerId);
+  return {
+    address: String(source?.clientAddress || customer?.address || ''),
+    location: googleMapsUrl(source?.siteLocation) || googleMapsUrl(customer?.googleLocation) || ''
+  };
+}
+
+// The site address and Google Maps location are required on every new invoice so its client agreement is complete.
+function readInvoiceSiteDetails(source) {
+  const defaults = invoiceSiteDefaults(source);
+  const addressInput = pageContent.querySelector('[data-invoice-address]');
+  const locationInput = pageContent.querySelector('[data-invoice-location]');
+  const address = String(addressInput ? addressInput.value : defaults.address).trim();
+  const rawLocation = String(locationInput ? locationInput.value : defaults.location).trim();
+  if (!address) {
+    showToast('Enter the site address before creating the invoice. It is printed on the client agreement.', true);
+    addressInput?.focus();
+    return null;
+  }
+  const location = googleMapsUrl(rawLocation);
+  if (!location) {
+    showToast(rawLocation
+      ? 'Enter a valid Google Maps link (https://maps.app.goo.gl/… or https://www.google.com/maps/…) for the site location.'
+      : 'Add the site Google Maps location before creating the invoice. It is printed on the client agreement.', true);
+    locationInput?.focus();
+    return null;
+  }
+  return { address, location };
+}
+
 function openInvoiceAssignmentDialog(quoteId) {
   if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
     return showToast('Reconnect and wait for the workspace to finish saving before creating an invoice.', true);
   }
   if (window.quoteStudioInvoiceProjectEnabled?.() && readInvoiceProjectCostEstimate() === null) return;
+  const sourceQuote = state.quotes.find((entry) => entry.id === quoteId);
+  if (sourceQuote && !readInvoiceSiteDetails(approvedQuoteSnapshot(sourceQuote) || sourceQuote)) return;
   const team = state.settings.invoiceTeam;
   if (!team.roles.length) return createInvoiceFromQuote(quoteId, []);
   const workspace = state;
@@ -11101,9 +12984,8 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
   }
   const source = approvedSnapshot || quote;
   const allPackages = source.packageDefinitions || state.settings.packages;
-  const packages = approvedSnapshot && source.presentationPackageId
-    ? allPackages.filter((entry) => entry.id === source.presentationPackageId)
-    : allPackages;
+  const singlePackage = allPackages.filter((entry) => entry.id === source.presentationPackageId);
+  const packages = singlePackage.length ? singlePackage : allPackages;
   const packageId = pageContent.querySelector('[data-invoice-package]')?.value || '';
   const selectedPackage = packages.find((entry) => entry.id === packageId);
   if (!selectedPackage) {
@@ -11116,8 +12998,12 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
     return;
   }
+  const site = readInvoiceSiteDetails(source);
+  if (!site) return;
 
   const snapshot = JSON.parse(JSON.stringify(source));
+  snapshot.clientAddress = site.address;
+  snapshot.siteLocation = site.location;
   delete snapshot.escalation;
   delete snapshot.invoiceProcess;
   const team = state.settings.invoiceTeam;
@@ -11199,6 +13085,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
       snapshot: JSON.parse(JSON.stringify(normalizedSnapshot))
     }],
     payments: [],
+    agreement: invoiceAgreementRecord(invoiceNumber, state.settings, normalizedSnapshot.issueDate),
     createdAt: now,
     updatedAt: now
   };
@@ -11214,7 +13101,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
       name: automaticInvoiceProjectName(normalizedSnapshot, invoiceNumber),
       clientName: normalizedSnapshot.clientName.trim(), phone: normalizedSnapshot.clientPhone,
       email: normalizedSnapshot.clientEmail, address: normalizedSnapshot.clientAddress,
-      googleLocation: '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
+      googleLocation: normalizedSnapshot.siteLocation || '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
       budget: 0, internalCostEstimate: estimatedCost, progress: { history: [], deletedIds: [] }, amountPaid: 0, payments: [], notes: '', tasks: [],
       createdAt: now, updatedAt: now
     }];
@@ -11237,9 +13124,9 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     return;
   }
   showView('invoice');
-  showToast(portalProjectId
+  showToast(`${portalProjectId
     ? `${invoice.number} was created from quotation ${quote.number}. The project and customer link will be created when the cloud save completes.`
-    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`);
+    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`} Client agreement ${invoice.agreement.number} was generated — open it with Agreement on the invoice or in Utilities › Agreements.`);
 }
 
 function readInvoiceDraftItems() {
@@ -11542,6 +13429,10 @@ function saveInvoiceEdits() {
     showToast('Enter a name, valid quantity and rate for each invoice item.', true);
     return;
   }
+  if (invoice.snapshot.siteLocation && !draft.clientAddress.trim()) {
+    showToast('Enter the site address. It is required for the client agreement.', true);
+    return;
+  }
 
   const updatedSnapshot = normalizeInvoiceSnapshot({
     ...draft,
@@ -11619,9 +13510,8 @@ function saveInvoiceEdits() {
   showToast(`${invoice.number} was updated. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
 }
 
-function addInvoicePayment() {
-  const form = document.getElementById('invoicePaymentForm');
-  const invoice = state.invoices.find((entry) => entry.id === state.currentInvoiceId);
+function addInvoicePayment(form = document.getElementById('invoicePaymentForm'), invoiceId = state.currentInvoiceId) {
+  const invoice = state.invoices.find((entry) => entry.id === invoiceId);
   if (!(form instanceof HTMLFormElement) || !invoice || !validateDateFields(form) || !form.reportValidity()) return;
   const values = new FormData(form);
   const amountValue = Number(values.get('amount'));
@@ -11645,6 +13535,9 @@ function addInvoicePayment() {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Choose a valid account.', true);
   }
+  const closedAdd = closedBooksError(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: [...item.payments, payment] } : item) });
+  if (closedAdd) return showToast(closedAdd, true);
   invoice.payments.push(payment);
   invoice.updatedAt = new Date().toISOString();
   if (nextBook) state.bookkeeping = nextBook;
@@ -11656,8 +13549,10 @@ function addInvoicePayment() {
     state.bookkeeping = previousBook;
     return;
   }
+  state.currentInvoiceId = invoice.id;
   showView('invoice', { syncDrive: false });
   showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  return true;
 }
 
 function updateInvoicePayment(form) {
@@ -11694,6 +13589,9 @@ function updateInvoicePayment(form) {
   }
   if ((payment.amount !== amount || payment.date !== date)
     && !window.confirm('Changing the amount or date changes the invoice balance and restates financial reports. Save this correction?')) return;
+  const closedEdit = closedBooksError(state, { ...state, bookkeeping: nextBook || state.bookkeeping,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: item.payments.map((entry) => entry === payment ? updatedPayment : entry) } : item) });
+  if (closedEdit) return showToast(closedEdit, true);
   const previousPayment = { ...payment };
   const oldUpdatedAt = invoice.updatedAt;
   const oldActivity = state.activityLog;
@@ -11723,6 +13621,9 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
   const payments = invoice?.payments.filter((entry) => entry.id === paymentId) || [];
   if (payments.length !== 1) return showToast('The payment could not be uniquely identified. Reconnect and review the invoice.', true);
   const payment = payments[0];
+  const closedDelete = closedBooksError(state, { ...state,
+    invoices: state.invoices.map((item) => item === invoice ? { ...item, payments: item.payments.filter((entry) => entry !== payment) } : item) });
+  if (closedDelete) return showToast(closedDelete, true);
   if (!window.confirm(`Delete the ${money(payment.amount, invoice.snapshot.companyDetails.currency)} ${payment.mode} payment from ${invoice.number}?\n\nThis changes the balance and restates financial reports. Previously exported PDFs will not change. This cannot be undone in the app. Update all installations before reconnecting.`)) return;
 
   replacingHistory = true;
@@ -12090,7 +13991,7 @@ function openWhatsAppCompose(button) {
 }
 
 async function exportPaymentStatementPdf(markup, documentType, number, clientName) {
-  const exportLabel = documentType === 'Payslip' ? 'Payslip' : 'Payment statement';
+  const exportLabel = documentType === 'Payslip' ? 'Payslip' : documentType === 'Agreement' ? 'Agreement' : 'Payment statement';
   if (document.getElementById('projectInvoiceExport')) {
     showToast('A document export is already in progress.', true);
     return;
@@ -12105,7 +14006,8 @@ async function exportPaymentStatementPdf(markup, documentType, number, clientNam
     const paper = exportRoot.querySelector('.project-invoice-paper');
     await preparePdfImages(paper);
     const watermarkKey = documentType === 'Invoice payment statement' ? 'invoiceStatement'
-      : documentType === 'Project payment statement' ? 'projectStatement' : '';
+      : documentType === 'Project payment statement' ? 'projectStatement'
+        : documentType === 'Agreement' ? 'agreement' : '';
     const watermark = watermarkKey ? state.settings.watermarks[watermarkKey] : defaultWatermark();
     if (window.quoteStudio?.exportPdf) {
       const result = await exportDesktopPdf(paper, {
@@ -13016,7 +14918,7 @@ async function replaceWithSampleData() {
   }
   if (!window.confirm(window.quoteStudioCloudDemo
     ? 'Replace the entire demo workspace, including its settings and library, with fictional samples? The real workspace is not affected. Close other demo sessions first.'
-    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects, factory inventory and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
+    : `Replace ALL shared customers, quotations, invoices, payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects, stock register and activity with fictional sample data for 10 customers? Settings and the library will be kept. ${storageCopy('Close and update all other app installations first. Existing Drive file versions and exported PDFs are not deleted.', 'Close other sessions first. Existing exported PDFs are not deleted.', 'Only this demo tab is affected.')}`)) return;
   if (!window.confirm('Final confirmation: replace the shared business history now? This removes the current records from the active workspace.')) return;
 
   replacingHistory = true;
@@ -13086,7 +14988,7 @@ async function clearWorkspaceHistory() {
     showToast(storageCopy('Connect to Drive as an Admin and wait for sync before clearing history.', 'Sign in as an Admin and wait for saving before clearing history.', 'Wait for demo storage to be available before clearing history.'), true);
     return;
   }
-  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, factory inventory, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
+  if (!window.confirm(`Clear all customers, quotations, invoices and payments, leads, projects, stock register, accounting and ledger data, vendors, legacy HR records, and activity from this shared workspace? Settings, templates, the line item library and numbering sequences will be kept. The financial ledger will become inactive. ${storageCopy('Back up Drive and close all other installations first. Exported files and old Drive versions are not deleted.', 'Back up the cloud workspace and close other sessions first. Exported files are not deleted.', 'Only this demo tab is affected. Exported files are not deleted.')}`)) return;
   if (!window.confirm('Final confirmation: permanently clear the active workspace history? This cannot be undone in the app.')) return;
 
   replacingHistory = true;
@@ -13561,7 +15463,10 @@ function saveLeadFromForm(buildingImage = '') {
     return;
   }
   editingLeadId = '';
-  if (sales) salesLeadPage = 0;
+  if (sales) {
+    salesLeadPage = 0;
+    salesLeadOpenId = '';
+  }
   showView('leads');
   showToast(sales ? `${lead.name} was added to your leads.`
     : existing ? `${lead.name}'s lead details were updated.` : `${lead.name} was added to leads.`);
@@ -13851,11 +15756,31 @@ function handleAction(button) {
     return setUtilityNavigationOpen(!utilityNavigationOpen);
   }
   if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
+  if (action === 'phone-sheet-close') return closePhoneSheet();
+  if (action === 'phone-quick-menu') return openPhoneSheet('menu');
+  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick, button.dataset.leadId || '');
+  if (action === 'phone-more') return isPhoneScreen() ? openPhoneSheet('more') : setSidebarCollapsed(!sidebarCollapsed);
+  if (action === 'phone-quote-add-item') return addPhoneQuoteItemRow(button);
+  if (button.closest?.('#phoneSheet')) closePhoneSheet();
 
   const requiredPermission = ACTION_PERMISSIONS[action];
   if (requiredPermission && !hasPermission(requiredPermission)) {
     showToast('Your assigned role does not have permission to perform that action.', true);
     return;
+  }
+  if (action === 'open-agreement') {
+    selectedAgreementSource = button.dataset.agreementSource || '';
+    return showView('agreements');
+  }
+  if (action === 'export-agreement-pdf') return exportAgreementPdf(button.dataset.agreementSource);
+  if (action === 'generate-invoice-agreement') return generateInvoiceAgreement(button.dataset.invoiceId);
+  if (action === 'reset-agreement-clauses') {
+    if (!window.confirm('Replace the agreement wording and clauses with the standard interior design template?')) return;
+    state.settings.agreementClauses = DEFAULT_AGREEMENT_CLAUSES.join('\n');
+    state.settings.agreementTemplate = normalizeAgreementTemplate({});
+    state.settings.updatedAt = new Date().toISOString();
+    saveState();
+    return showView('settings', { syncDrive: false });
   }
   if (action === 'remove-authorized-signature') {
     const signature = SIGNATURE_IMAGES.find((entry) => entry.id === button.dataset.signatureId);
@@ -13974,7 +15899,7 @@ function handleAction(button) {
   }
   if (action === 'payment-inbox-status') return setPaymentInboxStatus(String(button.dataset.messageId || ''), button.dataset.status);
   if (action === 'payment-inbox-filter') {
-    if (!['pending', 'booked', 'ignored'].includes(button.dataset.filter)) return;
+    if (!['pending', 'booked', 'ignored', 'chat'].includes(button.dataset.filter)) return;
     paymentInboxFilter = button.dataset.filter;
     paymentInboxOpen = '';
     return showView('bookkeeping', { syncDrive: false });
@@ -13985,6 +15910,7 @@ function handleAction(button) {
     return request;
   }
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'bookkeeping-reopen-day') return reopenBookkeepingDay(button.dataset.entryId);
   if (action === 'settings-edit-record') {
     settingsEditRecord = settingsEditRecord === button.dataset.recordKey ? '' : String(button.dataset.recordKey || '');
     showView('settings', { syncDrive: false });
@@ -13994,6 +15920,14 @@ function handleAction(button) {
   if (action === 'export-vendors-csv') return downloadVendorsCsv();
   if (action === 'download-vendors-template') return downloadVendorsCsv(true);
   if (action === 'choose-vendors-csv') return document.getElementById('vendorsCsvInput')?.click();
+  if (action === 'export-inventory-csv') return downloadInventoryCsv();
+  if (action === 'download-inventory-template') return downloadInventoryCsv(true);
+  if (action === 'choose-inventory-csv') return document.getElementById('inventoryCsvInput')?.click();
+  if (action === 'add-stock-item' || action === 'edit-stock-item' || action === 'cancel-stock-item') {
+    addingStockItem = action === 'add-stock-item';
+    editingStockItemId = action === 'edit-stock-item' ? String(button.dataset.stockId || '') : '';
+    return showView('stock-library', { syncDrive: false });
+  }
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });
@@ -14374,7 +16308,15 @@ function handleAction(button) {
     if (!isSalesCapture()) return;
     const index = Number(button.dataset.index);
     salesLeadPage = Number.isSafeInteger(index) && index >= -1 ? index : -1;
+    salesLeadOpenId = '';
     return showView('leads', { syncDrive: false });
+  }
+  if (action === 'sales-lead-open') {
+    if (!isSalesCapture() || !state.leads.some((lead) => lead.id === leadId)) return;
+    salesLeadPage = Math.max(0, salesLeadPage);
+    salesLeadOpenId = leadId;
+    showView('leads', { syncDrive: false });
+    return pageContent.querySelector('.sales-capture')?.scrollIntoView?.({ block: 'start' });
   }
   if (action === 'clear-lead-filters') {
     leadSearch = '';
@@ -14392,7 +16334,9 @@ function handleAction(button) {
   if (action === 'edit-lead') {
     if (!state.leads.some((lead) => lead.id === leadId)) return;
     editingLeadId = leadId;
-    return showView('leads');
+    showView('leads');
+    if (window.matchMedia?.('(max-width: 820px)').matches) pageContent.querySelector('.lead-editor')?.scrollIntoView?.({ block: 'start' });
+    return;
   }
   if (action === 'cancel-lead-edit') {
     editingLeadId = '';
@@ -14510,6 +16454,7 @@ document.addEventListener('click', (event) => {
   }
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
+    closePhoneSheet();
     if (window.matchMedia('(max-width: 820px)').matches) {
       setSidebarCollapsed(true, false);
     }
@@ -14531,6 +16476,16 @@ document.addEventListener('click', (event) => {
     });
     refreshLeadList();
     return;
+  }
+
+  const leadRow = event.target.closest('tr[data-lead-row]');
+  if (leadRow && !event.target.closest('a, button, input, select, textarea, label')
+    && window.matchMedia?.('(max-width: 767.98px)').matches) {
+    return handleAction({ id: '', dataset: { action: 'edit-lead', leadId: leadRow.dataset.leadId } });
+  }
+  const phoneRow = event.target.closest('#pageContent tr.phone-row');
+  if (phoneRow && !event.target.closest('a, button, input, select, textarea, label') && isPhoneScreen()) {
+    return openPhoneRecord(phoneRow);
   }
 
   const actionButton = event.target.closest('[data-action]');
@@ -14601,8 +16556,34 @@ function refreshProjectList() {
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'project' : 'projects'}`;
 }
 
+document.addEventListener('quote-studio-team-logins', refreshInvoiceTeamLoginOptions);
+
 document.addEventListener('change', (event) => {
   const target = event.target;
+  if (target?.dataset?.ledgerSubhead !== undefined) return assignLedgerSubhead(target.dataset.ledgerSubhead, target.value);
+  if (target?.dataset?.agreementSourceSelect !== undefined) {
+    selectedAgreementSource = target.value;
+    return showView('agreements', { syncDrive: false });
+  }
+  if (target?.dataset?.ledgerTypeSelect !== undefined && target.form) {
+    target.form.querySelectorAll('[data-ledger-type-only]').forEach((field) => {
+      field.disabled = field.dataset.ledgerTypeOnly !== target.value;
+    });
+    return;
+  }
+  const phoneProgress = typeof target?.closest === 'function' ? target.closest('[data-phone-progress-form]') : null;
+  if (phoneProgress?.dataset?.phoneProgressForm !== undefined
+    && (target.dataset?.phoneProgressProject !== undefined || target.name === 'progressMilestone')) {
+    return updatePhoneProgressForm(phoneProgress, target);
+  }
+  if (target?.dataset?.phoneLeadSelect !== undefined && typeof target.closest === 'function') {
+    return updatePhoneLeadForm(target.closest('form'), target);
+  }
+  if (target?.dataset?.phoneQuoteCustomer !== undefined && typeof target.closest === 'function') {
+    const fields = target.closest('form')?.querySelector('[data-phone-new-customer]');
+    if (fields) fields.hidden = Boolean(target.value);
+    return;
+  }
   if (target instanceof HTMLSelectElement && ['mode', 'accountId'].includes(target.name)
     && target.closest('#invoicePaymentForm, [data-invoice-payment-edit], [data-payment-inbox-form]')) {
     updateOwnerPaymentSelection(target.closest('form'), target);
@@ -14618,6 +16599,7 @@ document.addEventListener('change', (event) => {
   }
   if (target instanceof HTMLSelectElement && target.dataset?.paymentInboxKind !== undefined) {
     paymentInboxKinds[String(target.dataset.messageId || '')] = target.value;
+    if (paymentInboxFilter === 'chat') paymentInboxFilter = 'pending';
     showView('bookkeeping', { syncDrive: false });
     return;
   }
@@ -14637,6 +16619,11 @@ document.addEventListener('change', (event) => {
       fields.hidden = fields.dataset.entryFields !== type;
       for (const input of fields.querySelectorAll('input, select')) input.disabled = fields.hidden;
     }
+    syncEntryProject(target.closest('form'));
+    return;
+  }
+  if (target?.name === 'ledgerAccountId' && typeof target.closest === 'function' && target.closest('[data-bookkeeping-form="entry"]')) {
+    syncEntryProject(target.closest('form'));
     return;
   }
   if (target instanceof HTMLSelectElement && target.name === 'progressMilestone') {
@@ -14677,6 +16664,11 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
+  if (event.target instanceof HTMLFormElement && event.target.dataset?.phoneQuick) {
+    event.preventDefault();
+    if (replacingHistory) return;
+    return void submitPhoneQuickForm(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-inventory-form')) {
     event.preventDefault();
     return void saveInventoryForm(event.target);
@@ -14941,6 +16933,11 @@ document.addEventListener('input', (event) => {
   if (replacingHistory) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (target.matches?.('.phone-range')) {
+    const output = target.closest('form')?.querySelector('[data-phone-percent]');
+    if (output) output.textContent = `${target.value}%`;
+    return;
+  }
   const requiredPermission = permissionForInput(target);
   if (requiredPermission && !hasPermission(requiredPermission)) {
     showToast('Your assigned role does not have permission to change this information.', true);
@@ -14948,6 +16945,10 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.balanceAdjustmentInput !== undefined) {
     updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
+    return;
+  }
+  if (target.dataset.dayCloseInput !== undefined) {
+    updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
     return;
   }
 
@@ -14990,25 +16991,35 @@ document.addEventListener('input', (event) => {
     return;
   }
 
-  if (target.id === 'quoteSearch') {
-    quoteSearch = target.value;
-    const list = document.getElementById('quoteListTable');
+  if (target.id === 'quoteSearch' || target.id === 'invoiceSearch') {
+    const isQuote = target.id === 'quoteSearch';
+    if (isQuote) quoteSearch = target.value;
+    else invoiceSearch = target.value;
+    const key = isQuote ? 'quotes' : 'invoices';
+    const prefix = isQuote ? 'quote' : 'invoice';
+    const searchText = isQuote ? quoteSearch : invoiceSearch;
+    const list = document.getElementById(`${prefix}ListTable`);
     if (list) {
-      const markup = renderQuotes();
+      const markup = isQuote ? renderQuotes() : renderInvoices();
       const template = document.createElement('div');
       template.innerHTML = markup;
-      const replacement = template.querySelector('#quoteListTable');
+      const replacement = template.querySelector(`#${prefix}ListTable`);
       if (replacement) list.replaceWith(replacement);
       applyRoleUi();
-      refreshBulkSelection('quotes');
-      const count = document.getElementById('quoteResultCount');
-      const updatedCount = template.querySelector('#quoteResultCount');
+      refreshBulkSelection(key);
+      const count = document.getElementById(`${prefix}ResultCount`);
+      const updatedCount = template.querySelector(`#${prefix}ResultCount`);
       if (count && updatedCount) count.textContent = updatedCount.textContent;
+      const fold = document.querySelector(`[data-phone-fold="${key}"]`);
+      if (fold && searchText.trim()) fold.open = true;
+      const foldCount = fold?.querySelector('[data-phone-fold-count]');
+      const updatedFoldCount = template.querySelector('[data-phone-fold-count]');
+      if (foldCount && updatedFoldCount) foldCount.textContent = updatedFoldCount.textContent;
     }
-    const refreshedSearch = document.getElementById('quoteSearch');
+    const refreshedSearch = document.getElementById(target.id);
     if (refreshedSearch) {
       refreshedSearch.focus();
-      refreshedSearch.setSelectionRange(quoteSearch.length, quoteSearch.length);
+      refreshedSearch.setSelectionRange(searchText.length, searchText.length);
     }
     return;
   }
@@ -15134,14 +17145,27 @@ document.addEventListener('input', (event) => {
     return;
   }
 
+  const agreementTemplateField = target.dataset.agreementTemplateField;
+  if (agreementTemplateField) {
+    const definition = AGREEMENT_TEMPLATE_FIELDS.find(([key]) => key === agreementTemplateField);
+    if (!definition) return;
+    state.settings.agreementTemplate = { ...normalizeAgreementTemplate(state.settings.agreementTemplate),
+      [agreementTemplateField]: target.value.trim().slice(0, definition[2]) || definition[3] };
+    state.settings.updatedAt = new Date().toISOString();
+    saveState();
+    return;
+  }
+
   const settingField = target.dataset.settingField;
   if (settingField) {
-    if ((settingField === 'companyPhone' || settingField === 'companyEmail') && !target.validity.valid) return;
+    if (['companyPhone', 'companyEmail', 'companyGstin'].includes(settingField) && !target.validity.valid) return;
     const value = settingField === 'defaultValidity'
       ? Math.min(365, Math.max(1, Number(target.value) || 1))
       : settingField === 'defaultTax'
         ? Math.min(100, Math.max(0, Number(target.value) || 0))
-        : target.value;
+        : settingField === 'companyGstin' ? normalizeGstin(target.value)
+          : settingField === 'agreementClauses' ? target.value.slice(0, AGREEMENT_CLAUSES_LIMIT)
+            : target.value;
     state.settings[settingField] = value;
     state.settings.updatedAt = new Date().toISOString();
     if (settingField === 'googleDriveClientId') {
@@ -15210,10 +17234,20 @@ document.addEventListener('change', (event) => {
     updateBookkeepingBalanceAdjustment(target.closest('[data-bookkeeping-form="balance-adjustment"]'));
     return;
   }
+  if (target.dataset.dayCloseInput !== undefined) {
+    updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
+    return;
+  }
   if (target instanceof HTMLInputElement && target.dataset.vendorImport !== undefined) {
     const file = target.files?.[0];
     target.value = '';
     if (file) void importVendorsCsv(file);
+    return;
+  }
+  if (target instanceof HTMLInputElement && target.dataset.inventoryImport !== undefined) {
+    const file = target.files?.[0];
+    target.value = '';
+    if (file) void importInventoryCsv(file);
     return;
   }
 
@@ -15293,7 +17327,7 @@ document.addEventListener('change', (event) => {
     return;
   }
 
-  if (target.dataset.settingField === 'companyPhone' || target.dataset.settingField === 'companyEmail') {
+  if (['companyPhone', 'companyEmail', 'companyGstin'].includes(target.dataset.settingField)) {
     if (!target.reportValidity()) showToast('Correct this setting; the last valid value remains saved.', true);
     return;
   }
@@ -15361,7 +17395,7 @@ document.addEventListener('change', (event) => {
   }
 
   if ((target instanceof HTMLSelectElement && target.dataset.invoicePackage !== undefined)
-    || (target instanceof HTMLInputElement && target.dataset.invoiceTax !== undefined)) {
+    || (target instanceof HTMLInputElement && (target.dataset.invoiceTax !== undefined || target.dataset.invoiceLocation !== undefined))) {
     return showView('invoice-conversion');
   }
 
@@ -15473,6 +17507,7 @@ document.addEventListener('dragend', () => {
 
 document.addEventListener('keydown', (event) => {
   const target = event.target;
+  if (event.key === 'Escape' && phoneSheetOpen) return closePhoneSheet();
   const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
   if (!(target instanceof HTMLElement) || !['builder', 'invoice'].includes(currentView) || !hasPermission(permission)) return;
   const picker = target.closest('.catalog-picker');

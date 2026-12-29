@@ -8,7 +8,7 @@ const QuoteStudioAccess = (() => {
     ['customers', 'Customers', ['view.customers'], ['customers.edit']],
     ['leads', 'Lead management', ['view.leads'], ['leads.edit', 'leads.export']],
     ['projects', 'Projects', ['view.projects'], ['projects.edit']],
-    ['inventory', 'Factory inventory', ['view.inventory'], ['inventory.edit']],
+    ['inventory', 'Stock Register', ['view.inventory'], ['inventory.edit']],
     ['bookkeeping', 'Bookkeeping', ['view.accounting'], ['accounting.edit']],
     ['reports', 'Reports', ['view.reports'], []],
     ['catalog', 'Line item library', ['view.catalog'], ['catalog.edit']],
@@ -26,7 +26,7 @@ const QuoteStudioAccess = (() => {
     settings: ['ledgerVendors', 'deletedCatalogItemIds'],
     catalog: ['deletedCatalogItemIds']
   };
-  const settingFields = ['companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency', 'defaultValidity',
+  const settingFields = ['companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'companyGstin', 'agreementClauses', 'agreementTemplate', 'currency', 'defaultValidity',
     'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2', 'instagramQrImage', 'instagramQrUpdatedAt',
     'googleMapsQrImage', 'googleMapsQrUpdatedAt', 'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt',
     'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',

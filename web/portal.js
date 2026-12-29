@@ -33,6 +33,13 @@
         || typeof entry.createdAt !== 'string' || !Number.isFinite(Date.parse(entry.createdAt)))) {
       throw new Error('The project information is unavailable. Please contact the studio.');
     }
+    const progress = data.progress ?? [];
+    if (!Array.isArray(progress) || progress.some((entry) => !entry || typeof entry.date !== 'string'
+      || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || typeof entry.milestone !== 'string'
+      || typeof entry.workPercent !== 'number' || !Number.isFinite(entry.workPercent)
+      || entry.workPercent < 0 || entry.workPercent > 100)) {
+      throw new Error('The project information is unavailable. Please contact the studio.');
+    }
     const amount = data.reminderAmount;
     let formattedAmount = '';
     if (amount > 0) {
@@ -45,7 +52,7 @@
     document.getElementById('greeting').textContent = `Hello${data.clientName ? ` ${data.clientName}` : ''}, welcome to your project updates${data.companyName ? ` from ${data.companyName}` : ''}.`;
     document.getElementById('update').textContent = data.update || 'No project update has been posted yet.';
     const updates = document.getElementById('updates');
-    if (!data.updates.length) updates.textContent = 'No progress updates have been posted yet.';
+    if (!data.updates.length) updates.textContent = 'No site updates have been posted yet.';
     for (const entry of data.updates) {
       const article = document.createElement('article');
       const date = document.createElement('strong');
@@ -58,6 +65,27 @@
     document.getElementById('reminderMessage').textContent = data.reminderMessage;
     document.getElementById('reminderAmount').textContent = formattedAmount;
     document.getElementById('reminder').hidden = !data.reminderMessage && amount === 0;
+    if (progress.length) {
+      const formatDate = (date) => { const [y, m, d] = date.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(); };
+      const percent = (value) => `${Math.round(value * 100) / 100}%`;
+      const latest = progress[progress.length - 1];
+      document.getElementById('progressCurrent').textContent = latest.milestone
+        ? `${latest.milestone} · ${percent(latest.workPercent)} complete` : `${percent(latest.workPercent)} complete`;
+      const bar = document.getElementById('progressBar');
+      bar.value = latest.workPercent;
+      bar.textContent = percent(latest.workPercent);
+      bar.hidden = false;
+      const history = document.getElementById('progressHistory');
+      for (const entry of [...progress].reverse()) {
+        const item = document.createElement('li'), stage = document.createElement('span'), date = document.createElement('time');
+        stage.textContent = `${entry.milestone || 'Progress update'} · ${percent(entry.workPercent)}`;
+        date.dateTime = entry.date;
+        date.textContent = formatDate(entry.date);
+        item.append(stage, date);
+        history.append(item);
+      }
+      document.getElementById('progressSection').hidden = false;
+    }
     document.getElementById('content').hidden = false;
     status.hidden = true;
     const photoStatus = document.getElementById('photoStatus'), documentStatus = document.getElementById('documentStatus');

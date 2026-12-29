@@ -59,10 +59,11 @@ function makeDemoData() {
     base.settings.companyEmail = 'studio@example.com';
     base.settings.companyPhone = '2025550199';
     base.settings.companyAddress = 'Sample business address';
+    base.settings.companyGstin = '29ABCDE1234F1Z5';
     base.settings.defaultTax = 18;
     base.settings.expenseSubheads = [
       { id: 'sample-project-expenses', name: 'Project expenses', active: true, updatedAt: '' },
-      { id: 'sample-administration-expenses', name: 'Administration expenses', active: true, updatedAt: '' }
+      { id: 'sample-administration-expenses', name: 'Administration expenses', active: true, general: true, updatedAt: '' }
     ];
     base.settings.expenseCategories.push(...[
       ['sample-contractor', 'Sample contractor', 'expense'],

@@ -137,7 +137,8 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   assert.match(writes.get('index.html'), /data-nav="utility-tools"/);
   assert.match(writes.get('index.html'), /web\/utility-tools\.js/);
   assert.match(writes.get('index.html'), /data-nav="whatsapp"[^>]*hidden/);
-  assert.match(writes.get('index.html'), /data-nav="catalog"[\s\S]*?<\/button>\s*<div class="nav-group" id="utilityNavigation" hidden>[\s\S]*?id="utilityNavItems" hidden>\s*<button[^>]*data-nav="whatsapp"[\s\S]*?data-nav="site-work"[\s\S]*?data-nav="project-files"[\s\S]*?data-nav="utility-tools"[\s\S]*?<\/div>\s*<\/div>\s*<button[^>]*data-nav="settings"/);
+  assert.match(writes.get('index.html'), /data-nav="reports"[\s\S]*?<\/button>\s*<div class="nav-group" id="utilityNavigation" hidden>[\s\S]*?<span>Utilities<\/span>[\s\S]*?id="utilityNavItems" hidden>\s*<button[^>]*data-nav="inventory"[\s\S]*?<span>Stock Register<\/span>[\s\S]*?data-nav="stock-library"[\s\S]*?<span>Stock item library<\/span>[\s\S]*?data-nav="catalog"[\s\S]*?data-nav="whatsapp"[\s\S]*?data-nav="site-work"[\s\S]*?data-nav="project-files"[\s\S]*?data-nav="utility-tools"[\s\S]*?<\/div>\s*<\/div>\s*<button[^>]*data-nav="settings"/);
+  assert.equal(writes.get('index.html').match(/id="utilityNavigation"/g).length, 1);
   assert.match(writes.get('index.html'), /web\/whatsapp\.js[\s\S]*web\/bridge\.js/);
   assert.ok(copied.includes('whatsapp.js'));
   assert.ok(copied.includes('qrcode.js'));

@@ -774,7 +774,7 @@ test('quotation selection keeps protected reasons beside client details', () => 
     storedQuoteEdits[state.quotes[0].id] = {};
   `, context);
   const markup = vm.runInContext('renderQuotes()', context);
-  assert.match(markup, /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td>[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Resolve local quotation edits before deleting\.<\/span>/);
+  assert.match(markup, /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td data-phone-slot="primary">[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Resolve local quotation edits before deleting\.<\/span>/);
 });
 
 test('a later edit from an older installation conflicts with the approved snapshot', () => {
@@ -900,6 +900,100 @@ test('non-final invoice creation requires confirmation and leaves the quotation 
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
 });
 
+test('converting a quotation to an invoice generates and keeps its client agreement', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    state.settings.companyGstin = '29ABCDE1234F1Z5';
+    state.settings.agreementClauses = 'Clause at conversion';
+    state.settings.agreementTemplate = { ...state.settings.agreementTemplate, title: 'CUSTOM AGREEMENT', footer: 'Footer at conversion' };
+    const source = state.quotes[0];
+    currentView = 'invoice-conversion';
+    validateForPrint = () => true;
+    window.confirm = () => true;
+    let toast = '';
+    showToast = (message) => { toast = message; };
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id);
+    const invoice = state.invoices[0];
+    const generated = JSON.parse(JSON.stringify(invoice.agreement));
+    state.settings.companyGstin = '';
+    state.settings.agreementClauses = 'Changed later';
+    state.settings.agreementTemplate = normalizeAgreementTemplate({ title: 'LATER TITLE', footer: 'Later footer' });
+    const html = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
+    const restored = hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].agreement;
+    let invalid = '';
+    try { hydrateState({ ...JSON.parse(JSON.stringify(state)), invoices: [{ ...JSON.parse(JSON.stringify(invoice)), agreement: { number: 'x' } }] }); }
+    catch (error) { invalid = error.message; }
+    return JSON.stringify({ generated, number: invoice.number, issueDate: invoice.issueDate, toast, html, restored, invalid });
+  })()`, context));
+  assert.equal(result.generated.number, `AGR-${result.number}`);
+  assert.equal(result.generated.date, result.issueDate);
+  assert.equal(result.generated.companyGstin, '29ABCDE1234F1Z5');
+  assert.deepEqual(result.generated.clauses, ['Clause at conversion']);
+  assert.match(result.toast, new RegExp(`Client agreement AGR-${result.number} was generated`));
+  assert.match(result.html, /GSTIN 29ABCDE1234F1Z5/);
+  assert.match(result.html, /<li>Clause at conversion<\/li>/);
+  assert.doesNotMatch(result.html, /Changed later/);
+  assert.match(result.html, /<strong>CUSTOM AGREEMENT<\/strong>/);
+  assert.match(result.html, /Footer at conversion/);
+  assert.doesNotMatch(result.html, /LATER TITLE|Later footer/);
+  assert.deepEqual(result.restored, result.generated);
+  assert.match(result.invalid, /invalid client agreement/);
+});
+
+test('the agreement template edits only its wording and shows invoice and customer fields as locked', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState({ ...makeSampleHistory(makeDefaultState()), settings: { ...makeDefaultState().settings,
+      agreementTemplate: { title: '   ', footer: ' Custom footer ', clientName: 'Injected', paymentNote: 42 } } });
+    const hydrated = JSON.parse(JSON.stringify(state.settings.agreementTemplate));
+    saveState = () => true;
+    settingsPage = 'agreement';
+    const markup = renderSettings();
+    const input = new HTMLInputElement();
+    Object.assign(input, { dataset: { agreementTemplateField: 'title' }, value: ' Works contract ', closest: () => null });
+    handlers.input({ target: input });
+    const titled = state.settings.agreementTemplate.title;
+    input.value = '';
+    handlers.input({ target: input });
+    const quote = state.quotes[0];
+    state.settings.agreementTemplate.closing = 'Agreed by both <parties>.';
+    const quoteAgreement = renderAgreementDocument(agreementSource('quote:' + quote.id));
+    return JSON.stringify({ hydrated, markup, titled, reset: state.settings.agreementTemplate.title, quoteAgreement });
+  })()`, context));
+  assert.deepEqual(Object.keys(result.hydrated).sort(), ['closing', 'footer', 'paymentNote', 'scheduleHeading', 'termsHeading', 'title']);
+  assert.equal(result.hydrated.title, 'INTERIOR DESIGN AGREEMENT');
+  assert.equal(result.hydrated.footer, 'Custom footer');
+  assert.match(result.hydrated.paymentNote, /^The Client agrees to pay/);
+  assert.match(result.markup, /data-agreement-template-field="title"/);
+  assert.match(result.markup, /<strong>Parties and project — filled automatically<\/strong>/);
+  assert.match(result.markup, /<span>Site Google Maps location<\/span>/);
+  assert.doesNotMatch(result.markup, /data-agreement-template-field="(clientName|clientAddress|siteLocation)"/);
+  assert.equal(result.titled, 'Works contract');
+  assert.equal(result.reset, 'INTERIOR DESIGN AGREEMENT');
+  assert.match(result.quoteAgreement, /Agreed by both &lt;parties&gt;\. The detailed scope/);
+  assert.match(result.quoteAgreement, /Custom footer/);
+});
+
+test('invoices can be searched on every screen size', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    const target = state.invoices[1];
+    invoiceSearch = target.clientName.toUpperCase();
+    const filtered = renderInvoices();
+    invoiceSearch = 'no such invoice';
+    const empty = renderInvoices();
+    return JSON.stringify({ filtered, empty, number: target.number, other: state.invoices.find((entry) => entry.clientName !== target.clientName).number });
+  })()`, context));
+  assert.match(result.filtered, /id="invoiceSearch" type="search"/);
+  assert.ok(result.filtered.includes(`data-phone-slot="secondary">${result.number}</td>`));
+  assert.ok(!result.filtered.includes(`data-phone-slot="secondary">${result.other}</td>`));
+  assert.match(result.empty, /No invoices match that search/);
+});
+
 test('invoice conversion uses quotation customer and contact details without prompting for another customer', () => {
   const context = appContext();
   vm.runInContext(`
@@ -911,7 +1005,7 @@ test('invoice conversion uses quotation customer and contact details without pro
     source.clientPhone = '1234567890';
     source.clientEmail = 'quote@example.test';
     source.clientAddress = 'Quotation address';
-    state.customers = [{ id: 'customer-original', name: 'Updated customer record', phone: '0987654321', email: 'new@example.test', address: 'New address' }];
+    state.customers = [{ id: 'customer-original', name: 'Updated customer record', phone: '0987654321', email: 'new@example.test', address: 'New address', googleLocation: 'https://maps.app.goo.gl/site1' }];
     validateForPrint = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
     startInvoiceConversion(source.id);
@@ -925,6 +1019,7 @@ test('invoice conversion uses quotation customer and contact details without pro
     customerId: 'customer-original', clientName: 'Quotation customer', clientPhone: '1234567890',
     clientEmail: 'quote@example.test', clientAddress: 'Quotation address'
   });
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.siteLocation', context), 'https://maps.app.goo.gl/site1');
 });
 
 test('cloud invoice conversion preserves its project link and rolls back a failed local save', () => {
@@ -985,20 +1080,41 @@ test('automatic project creation requires a valid internal estimate and preserve
 
 test('automatic projects from legacy invoices without an area retain the previous naming fallback', () => {
   const context = appContext();
+  assert.equal(vm.runInContext(`automaticInvoiceProjectName({ clientName: 'Client', clientPhone: '1234567890', clientAddress: '', projectName: 'Legacy project' }, 'INV-0001')`, context), 'Legacy project');
+});
+
+test('invoice conversion requires the site address and a Google Maps location and stores them for the agreement', () => {
+  const context = appContext();
   vm.runInContext(`
     state = hydrateState(makeSampleHistory(makeDefaultState()));
     state.invoices = [];
     state.projects = [];
     const source = state.quotes[0];
-    source.clientAddress = '';
-    source.projectName = 'Legacy project';
     validateForPrint = () => true;
+    window.confirm = () => true;
+    const fields = { address: { value: '  ', focus() {} }, location: { value: 'https://maps.app.goo.gl/site9', focus() {} } };
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
-      : selector === '[data-project-cost-estimate]' ? {value:'2000'} : null;
+      : selector === '[data-invoice-address]' ? fields.address : selector === '[data-invoice-location]' ? fields.location
+      : selector === '[data-project-cost-estimate]' ? { value: '1000' } : null;
     window.quoteStudioInvoiceProjectEnabled = () => true;
     createInvoiceFromQuote(source.id);
   `, context);
-  assert.equal(vm.runInContext('state.projects[0].name', context), 'Legacy project');
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /site address/);
+  vm.runInContext("fields.address.value = ' 12 Lake Road '; fields.location.value = 'https://example.com/map'; createInvoiceFromQuote(source.id);", context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /valid Google Maps link/);
+  vm.runInContext("driveHistoryReady = true; fields.location.value = ''; openInvoiceAssignmentDialog(source.id);", context);
+  assert.match(vm.runInContext('lastMessage', context), /Add the site Google Maps location/);
+  const html = vm.runInContext('renderInvoiceConversion(source)', context);
+  assert.match(html, /Site address \*/);
+  assert.match(html, /data-invoice-location value=""/);
+  vm.runInContext("fields.location.value = 'https://maps.app.goo.gl/site9'; createInvoiceFromQuote(source.id);", context);
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.clientAddress', context), '12 Lake Road');
+  assert.equal(vm.runInContext('state.invoices[0].snapshot.siteLocation', context), 'https://maps.app.goo.gl/site9');
+  assert.equal(vm.runInContext('hydrateState(JSON.parse(JSON.stringify(state))).invoices[0].snapshot.siteLocation', context), 'https://maps.app.goo.gl/site9');
+  assert.equal(vm.runInContext('state.projects[0].googleLocation', context), 'https://maps.app.goo.gl/site9');
+  assert.match(vm.runInContext("renderAgreementDocument(agreementSource('invoice:' + state.invoices[0].id))", context), /Site location: <a class="agreement-site-link" href="https:\/\/maps\.app\.goo\.gl\/site9"/);
 });
 
 test('invoice team settings validate contacts and reject concurrent divergent updates', () => {
@@ -1227,6 +1343,27 @@ test('invoice conversion validates included roles and snapshots them in configur
   assert.match(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot, true)', context), /Escalation matrix[\s\S]*Site Engineer[\s\S]*Alex[\s\S]*Project Manager[\s\S]*Blair/);
 });
 
+test('invoice employees can be linked to a Site work login', () => {
+  const context = appContext();
+  const login = '66666666-6666-4666-8666-666666666666';
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = (userId) => normalizeInvoiceTeam({revision:'t',ancestors:[],roles:[],employees:[{id:'e1',name:'Alex',phone:'1234567890',userId}]});
+    let invalid = '';
+    try { team('not-a-login'); } catch (error) { invalid = error.message; }
+    const offline = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'${login}'}, []);
+    window.quoteStudioTeamLogins = () => ({loaded:true,list:[{userId:'${login}',username:'ravi',role:'site_engineer'}]});
+    const linked = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'${login.toUpperCase()}'.toLowerCase()}, []);
+    const removed = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'77777777-7777-4777-8777-777777777777'}, []);
+    return JSON.stringify({saved:team('${login.toUpperCase()}').employees[0].userId, none:'userId' in team('').employees[0], invalid, offline, linked, removed});
+  })()`, context));
+  assert.equal(result.saved, login);
+  assert.equal(result.none, false);
+  assert.match(result.invalid, /login/);
+  assert.match(result.offline, new RegExp(`type="hidden" name="userId" value="${login}"`));
+  assert.match(result.linked, new RegExp(`<option value="${login}" selected>ravi · Site Engineer`));
+  assert.match(result.removed, /selected>Inactive or removed login/);
+});
+
 test('invoice conversion can omit all roles without changing shared settings', () => {
   const context = appContext();
   vm.runInContext(`
@@ -1368,7 +1505,8 @@ test('invoice conversion retains an unlinked quotation customer without guessing
     source.clientPhone = '1234567890';
     state.customers = [{ id: 'other', name: 'Other customer', phone: '1234567890' }];
     validateForPrint = () => true;
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId }
+      : selector === '[data-invoice-location]' ? { value: 'https://maps.app.goo.gl/direct' } : null;
     startInvoiceConversion(source.id);
     createInvoiceFromQuote(source.id);
   `, context);
@@ -1492,7 +1630,8 @@ test('invoice conversion uses the selected approved snapshot customer, not later
     approveQuote(source.id);
     source.customerId = 'later-customer';
     source.clientName = 'Later customer';
-    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' } : null;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'silver' }
+      : selector === '[data-invoice-location]' ? { value: 'https://maps.app.goo.gl/approved' } : null;
     startInvoiceConversion(source.id);
     const html = renderInvoiceConversion(source);
     createInvoiceFromQuote(source.id);
@@ -1526,6 +1665,38 @@ test('an approved single-package quotation cannot invoice a different package wi
   `, context);
   assert.equal(vm.runInContext('state.invoices.length', context), 1);
   assert.equal(vm.runInContext('state.invoices[0].snapshot.presentationPackageId', context), 'silver');
+});
+
+test('a single-package quotation uses plain headings, the payment schedule and only its package for invoicing', () => {
+  const context = appContext();
+  vm.runInContext(`
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    source = { ...state.quotes[0], presentationPackageId: '' };
+    multiHtml = renderQuotationPaper(source);
+    single = { ...source, presentationPackageId: 'silver', packageId: 'silver' };
+    singleHtml = renderQuotationPaper(single);
+  `, context);
+  const multi = vm.runInContext('multiHtml', context);
+  const single = vm.runInContext('singleHtml', context);
+  assert.match(multi, /Silver Rate[\s\S]*Gold Rate/);
+  assert.doesNotMatch(multi, /invoice-process-table/);
+  assert.match(vm.runInContext('renderSinglePackageMenu(source)', context), /Convert to single package[\s\S]*data-share-package/);
+  assert.equal(vm.runInContext('renderSinglePackageMenu(single)', context), '');
+  assert.match(single, /single-package-paper[\s\S]*Material &amp; finish[\s\S]*Selected finish[\s\S]*<th>Rate<\/th><th>Amount<\/th>[\s\S]*quote-single-summary[\s\S]*Total amount/);
+  assert.doesNotMatch(single, /Silver|Gold|quote-package-grid|Escalation matrix/);
+  assert.match(single, /class="invoice-process-table"[\s\S]*Percentages apply to the quotation total/);
+  vm.runInContext(`
+    state.quotes[0] = single;
+    driveAccountEmail = 'admin@example.com';
+    validateForPrint = () => true;
+    currentView = 'invoice-conversion';
+    state.currentQuoteId = single.id;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: 'gold' } : null;
+    createInvoiceFromQuote(single.id);
+  `, context);
+  assert.equal(vm.runInContext('state.invoices.length', context), 0);
+  assert.match(vm.runInContext('lastMessage', context), /valid package/);
 });
 
 test('room and floor headings persist through quotation and invoice hydration', () => {
@@ -1612,10 +1783,13 @@ test('mobile presentation labels record cards and preserves expanded optional fi
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     const details = {dataset:{},open:true};
-    const cells = [{dataset:{},colSpan:1},{dataset:{},colSpan:1}];
-    const table = {tHead:{rows:[{cells:[{textContent:'Client'},{textContent:'Amount'}]}]},
-      tBodies:[{rows:[{cells}]}],classList:{add() {}}};
-    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : [details];
+    const cell = (text, money = false) => ({dataset:{},colSpan:1,tagName:'TD',textContent:text,querySelector:() => null,matches:() => money});
+    const cells = [cell('Asha'),cell('Q-1'),cell('Rs 10'),cell('Rs 20',true)];
+    const classes = new Set();
+    const row = {cells,querySelector:() => null,classList:{contains:(name) => classes.has(name),add:(name) => classes.add(name)}};
+    const table = {tHead:{rows:[{cells:['Client','Quote','Paid','Amount'].map((textContent) => ({textContent}))}]},
+      tBodies:[{rows:[row]}],classList:{add() {}}};
+    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : selector.startsWith('.page-heading') || selector.startsWith('details[data-phone-fold]') ? [] : [details];
     window.matchMedia = () => ({matches:true});
     updateMobileLayout();
     const collapsed = !details.open;
@@ -1624,12 +1798,15 @@ test('mobile presentation labels record cards and preserves expanded optional fi
     const retained = details.open;
     window.matchMedia = () => ({matches:false});
     updateMobileLayout();
-    return JSON.stringify({collapsed,retained,desktop:details.open,labels:cells.map((cell) => cell.dataset.mobileLabel)});
+    return JSON.stringify({collapsed,retained,desktop:details.open,labels:cells.map((cell) => cell.dataset.mobileLabel),
+      slots:cells.map((cell) => cell.dataset.phoneSlot || ''),phoneRow:classes.has('phone-row')});
   })()`, context));
   assert.equal(result.collapsed, true);
   assert.equal(result.retained, true);
   assert.equal(result.desktop, true);
-  assert.deepEqual(result.labels, ['Client', 'Amount']);
+  assert.deepEqual(result.labels, ['Client', 'Quote', 'Paid', 'Amount']);
+  assert.deepEqual(result.slots, ['primary', 'secondary', '', 'aside']);
+  assert.equal(result.phoneRow, true);
 });
 
 test('mobile lead disclosure retains editable fields without a generated-by selector', () => {

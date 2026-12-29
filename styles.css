@@ -730,40 +730,41 @@ select:focus-visible {
 }
 
 .workflow-overview {
-  display: grid;
-  grid-template-columns: minmax(180px, 250px) minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-bottom: 10px;
-  padding: 10px 14px;
+  padding: 5px 12px;
   border: 1px solid #eee4d6;
-  border-radius: 12px;
+  border-radius: 999px;
   background: #fdfaf5;
 }
 
-.workflow-overview-heading h2 { margin: 0; color: var(--ink); font-size: 13px; }
-.workflow-overview-heading p { margin: 3px 0 0; color: var(--ink-soft); font-size: 11px; line-height: 1.35; }
 .workflow-overview-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  width: 100%;
-  max-width: 860px;
-  justify-self: center;
+  order: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.workflow-overview-steps li { position: relative; display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--ink); font-size: 12px; font-weight: 600; }
-.workflow-overview-arrow { position: absolute; right: -15px; color: #a57948; }
-.workflow-overview-icon { display: grid; flex: 0 0 32px; width: 32px; height: 32px; place-items: center; border-radius: 9px; background: #fff3df; color: #80500f; }
-.workflow-overview-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
+.workflow-overview-steps li { display: inline-flex; min-width: 0; align-items: center; gap: 5px; color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.workflow-overview-arrow { color: #a57948; font-weight: 400; }
+.workflow-overview-icon { display: grid; flex: 0 0 20px; width: 20px; height: 20px; place-items: center; border-radius: 6px; background: #fff3df; color: #80500f; }
+.workflow-overview-icon svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 
 @media screen and (max-width: 767.98px) {
-  .workflow-overview { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .workflow-overview-steps { gap: 12px; }
-  .workflow-overview-steps li { flex-direction: column; gap: 4px; text-align: center; font-size: 11px; }
-  .workflow-overview-arrow { top: 8px; right: -10px; }
+  .workflow-overview { width: 100%; gap: 3px 8px; padding: 6px 10px; border-radius: 12px; }
+  .workflow-overview-steps { order: 1; flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 3px; }
+  .workflow-overview-steps li { gap: 3px; font-size: 10.5px; letter-spacing: -0.1px; }
+  .workflow-overview-icon { flex-basis: 16px; width: 16px; height: 16px; border-radius: 5px; }
+  .workflow-overview-icon svg { width: 11px; height: 11px; }
 }
 
 .workflow-panel {
@@ -2968,6 +2969,50 @@ td > span.field-help,
   align-self: end;
 }
 
+.stock-item-row .catalog-row-actions,
+.stock-headings span:last-child {
+  flex: 0 0 128px;
+}
+
+.stock-item-row .catalog-row-actions {
+  justify-content: flex-end;
+}
+
+.stock-item-new {
+  background: #fdfbf6;
+}
+
+.stock-item-row.is-editing {
+  flex-wrap: wrap;
+  background: #fdfbf6;
+}
+
+.stock-price-date {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: end;
+  gap: 12px;
+}
+
+.stock-price-date .field-group {
+  flex: 0 0 180px;
+}
+
+.stock-price-note {
+  margin: 0 0 8px;
+  color: var(--muted, #6f6a62);
+  font-size: 11px;
+}
+
+.stock-library-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 10px;
+  border-top: 2px solid #eee9e1;
+  font-weight: 700;
+}
+
 .package-setting-card {
   display: grid;
   grid-template-columns: minmax(100px, .7fr) minmax(120px, 1.3fr) 35px;
@@ -3731,6 +3776,75 @@ td > span.field-help,
   object-fit: contain;
 }
 
+.sales-lead-count {
+  margin: 8px 0 4px;
+}
+
+.sales-lead-list {
+  display: grid;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.sales-lead-list > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.sales-lead-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sales-lead-row:hover,
+.sales-lead-row:focus-visible {
+  background: #faf5ec;
+}
+
+.sales-lead-row-main,
+.sales-lead-row-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sales-lead-row-main strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sales-lead-row-main > span,
+.sales-lead-row-meta > span:last-child {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.sales-lead-row-meta {
+  flex: 0 0 auto;
+  justify-items: end;
+  text-align: right;
+}
+
+.sales-lead-back {
+  justify-self: start;
+  margin-top: 8px;
+}
+
 .lead-form-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -3778,22 +3892,27 @@ td > span.field-help,
   min-width: 44px;
   min-height: 44px;
   padding: 0;
+  overflow: hidden;
   border: 0;
   border-left: 1px solid var(--line);
   border-radius: 0 7px 7px 0;
-  background: transparent;
+  /* App-drawn icon so the calendar button is visible in Safari/iOS and Firefox, not only Chromium. */
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%235f5446' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='2'/%3E%3Cpath d='M16 3v4M8 3v4M3 10h18'/%3E%3C/svg%3E") center / 20px 20px no-repeat;
   color: transparent;
   font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
   cursor: pointer;
 }
 .date-input-calendar::-webkit-datetime-edit { display: none; }
+.date-input-calendar::-webkit-date-and-time-value { opacity: 0; }
 .date-input-calendar::-webkit-calendar-picker-indicator {
   box-sizing: border-box;
   width: 44px;
   height: 44px;
   margin: 0;
   padding: 12px;
-  opacity: 1;
+  opacity: 0;
   cursor: pointer;
 }
 .date-input-calendar:disabled { opacity: .45; cursor: not-allowed; }
@@ -6731,6 +6850,13 @@ td > span.field-help,
 .order-book-values > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: baseline; }
 .order-book-values dt { color: var(--ink-soft); font-size: 11px; }
 .order-book-values dd { margin: 0; text-align: right; font-weight: 700; overflow-wrap: anywhere; }
+.order-book-values > .order-book-net { grid-column: 1 / -1; margin-top: 6px; padding: 8px 10px; border: 1px solid currentColor; border-radius: 8px; }
+.order-book-values > .order-book-net.is-positive { color: var(--green); background: color-mix(in srgb, var(--green) 10%, var(--paper)); }
+.order-book-values > .order-book-net.is-negative { color: var(--red); background: color-mix(in srgb, var(--red) 10%, var(--paper)); }
+.order-book-values > .order-book-net dt { color: inherit; font-weight: 700; }
+.order-book-values > .order-book-net dt .order-book-surplus { color: var(--green); font-weight: 800; }
+.order-book-values > .order-book-net dt .order-book-deficit { color: var(--red); font-weight: 800; }
+.order-book-values > .order-book-net dd { font-size: 1.15em; font-weight: 800; }
 @media (min-width: 900px) {
   .dashboard-financial-grid:has(> .dashboard-balances-card + .dashboard-chart-card) {
     grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
@@ -6743,7 +6869,19 @@ td > span.field-help,
   .order-book-values { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .order-book-values > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 4px; }
 }
-.dashboard-balances-card .dashboard-chart-heading { align-items: center; margin-bottom: 10px; }
+.dashboard-financial-grid > .dashboard-chart-card > .dashboard-chart-heading { align-items: center; margin-bottom: 10px; }
+.dashboard-financial-grid > .dashboard-chart-card .report-notice { margin: 8px 0 0; padding: 6px 10px; font-size: 12px; line-height: 1.35; }
+.dashboard-financial-grid > .dashboard-chart-card > .field-help { margin: 6px 0 0; }
+@media (min-width: 900px) and (max-width: 1199.98px) {
+  .application .dashboard-financial-grid:has(> :nth-child(3)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) > :nth-child(2) { grid-column: 1 / -1; order: -1; }
+}
+@media (min-width: 1200px) {
+  .application .dashboard-financial-grid:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .order-book-values { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .order-book-values > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .application .dashboard-financial-grid:has(> :nth-child(3)) .financial-account-list { grid-template-columns: minmax(0, 1fr); }
+}
 .financial-heading-total {
   display: grid;
   margin-left: auto;
@@ -6786,6 +6924,8 @@ td > span.field-help,
   list-style: none;
 }
 .dashboard-help > summary::-webkit-details-marker { display: none; }
+.dashboard-help:has(.dashboard-help-warning) > summary { border-color: var(--red, #b42318); background: #fdecea; color: var(--red, #b42318); }
+.dashboard-help-warning { color: var(--red, #b42318); font-weight: 600; }
 .dashboard-help-content {
   position: absolute;
   top: calc(100% + 6px);
@@ -7136,7 +7276,9 @@ td > span.field-help,
     padding: 16px 0;
   }
   .application .catalog-item-row .field-group:nth-of-type(-n+2),
-  .application .catalog-row-actions { grid-column: 1 / -1; }
+  .application .catalog-row-actions,
+  .application .stock-price-date { grid-column: 1 / -1; }
+  .application .stock-price-date { flex-wrap: wrap; }
   .application .catalog-item-row .field-label { display: block !important; }
   .application .catalog-toolbar-actions { flex-wrap: wrap; }
   .application .project-task-row { grid-template-columns: minmax(0, 1fr); }
@@ -8137,10 +8279,11 @@ td > span.field-help,
     line-height: 1.5;
   }
 
-  .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-package-grid, .quote-totals-grid, .quote-payments) {
+  .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-package-grid, .quote-totals-grid, .quote-payments, .quote-single-summary) {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
+  .application .page-content .quotation-paper:not(.pdf-render) .quote-single-summary .quote-totals { grid-column: auto; }
 
   .application .page-content .quotation-paper:not(.pdf-render) :is(.quote-items-table, .quote-payments-table) {
     display: block;
@@ -8412,6 +8555,81 @@ td > span.field-help,
 .invoice-process-table th:nth-child(4) { width: 24%; }
 .invoice-process-table tr { break-inside: avoid; }
 .invoice-process-note { font-size: .85em; margin: 8px 0 20px; }
+
+/* Client agreement (Utilities › Agreements). */
+.agreement-source-picker { max-width: 520px; margin-bottom: 12px; }
+.agreement-paper .project-invoice-totals { grid-template-columns: minmax(0, 1fr); }
+.agreement-intro { margin: 16px 0 0; line-height: 1.6; font-size: 11px; }
+.agreement-parties {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.agreement-parties > div {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid #e9e3d8;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.agreement-parties span { color: #897d69; font-size: 9px; font-weight: 700; letter-spacing: .06em; }
+.agreement-parties strong { font-size: 12px; }
+.agreement-parties em { color: #5f584c; font-size: 10px; font-style: normal; }
+.agreement-schedule {
+  padding: 4px 12px 2px;
+  border: 1.5px solid #b3986b;
+  border-left-width: 5px;
+  border-radius: 6px;
+  background: #fbf8f1;
+  break-inside: avoid;
+}
+.agreement-schedule .invoice-process-table th { background: #f1e8d6; }
+.agreement-schedule .invoice-process-table td:last-child { font-weight: 700; white-space: nowrap; }
+.agreement-schedule .invoice-process-table tfoot td { background: #f8f5ef; font-weight: 700; }
+.agreement-schedule .invoice-process-note { margin-bottom: 8px; }
+.agreement-paper h2 { margin-top: 18px !important; }
+.agreement-clauses { margin: 0; padding-left: 18px; display: grid; gap: 6px; line-height: 1.5; }
+.agreement-clauses li { break-inside: avoid; }
+.agreement-signatures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14mm;
+  margin-top: auto;
+  padding-top: 18px;
+  break-inside: avoid;
+}
+.agreement-signature { display: grid; gap: 6px; align-content: end; }
+.agreement-signature > span { color: #5f584c; font-size: 10px; }
+.agreement-signature .document-signature-space { border-bottom: 1px solid #292720; }
+.agreement-clauses-input { font-family: inherit; line-height: 1.5; }
+.agreement-site-link { color: inherit; overflow-wrap: anywhere; }
+.invoice-site-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+.agreement-template { display: grid; gap: 10px; }
+.agreement-template-block { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #e9e3d8; border-radius: 8px; }
+.agreement-template-locked { background: #f6f3ee; border-style: dashed; color: #5f584c; }
+.agreement-template-locked strong { display: flex; align-items: center; gap: 6px; font-size: .9em; }
+.agreement-template-locked strong::before { content: "\1F512"; font-size: .85em; }
+.agreement-template-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.agreement-template-chips span { padding: 2px 8px; border-radius: 999px; background: #ebe4d6; font-size: .8em; }
+
+/* Single-package quotations and invoices: wide item column, finish and totals side by side. */
+.single-package-paper .quote-items-table th:first-child { width: 46%; }
+.single-package-paper .quote-items-table th:nth-child(2),
+.single-package-paper .quote-items-table th:nth-child(3) { width: 9%; }
+.single-package-paper .quote-items-table th:nth-child(n + 4) { width: 18%; }
+.quote-single-finish-section { margin-bottom: 10px; break-inside: avoid; page-break-inside: avoid; }
+.quote-single-finish-section .quote-single-finish { padding: 8px 10px; }
+.quote-single-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.quote-single-summary .quote-totals { grid-column: 2; align-content: start; }
 
 /* Lightweight page controls at every width: hairline ghost buttons, a low-contrast primary tint and quiet tab pills. */
 @media screen {
@@ -9006,6 +9224,654 @@ td > span.field-help,
     min-height: 36px;
     margin-block: -10px;
   }
+
+  /* Leads list: one compact tappable row per lead; the row opens the editor. */
+  html body .application .page-content .mobile-record-table.lead-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 10px;
+    padding: 10px 14px;
+    cursor: pointer;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table tbody tr:active {
+    background: #faf5ec;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td::before,
+  html body .application .page-content .mobile-record-table.lead-table td:is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(8)),
+  html body .application .page-content .mobile-record-table.lead-table .lead-contact-line ~ .lead-contact-line {
+    display: none;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(1) .field-help {
+    display: inline;
+    margin-left: 6px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+    color: var(--ink-soft);
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(6) {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(7) {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    color: var(--ink-soft);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table.lead-table td:nth-child(7)::before {
+    display: inline;
+    margin: 0;
+    content: "Follow-up ";
+  }
+}
+
+/* Phone mode: quick actions, floating + button and quick-entry sheets (phones only) */
+.phone-home,
+.phone-quick-fab,
+.phone-sheet {
+  display: none;
+}
+
+@media screen and (max-width: 767.98px) {
+  html body .application .page-content .phone-home {
+    display: grid;
+    gap: 12px;
+    margin: 0 0 14px;
+  }
+
+  html body .application .phone-action-grid,
+  html body .application .phone-menu-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  html body .application .phone-action {
+    display: flex;
+    min-height: 82px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 6px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 2px 8px rgb(31 42 55 / 5%);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: center;
+  }
+
+  html body .application .phone-action:active {
+    background: var(--gold-pale);
+  }
+
+  html body .application .phone-action-icon {
+    display: grid;
+    width: 38px;
+    height: 38px;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--gold-pale);
+    color: var(--gold-dark);
+  }
+
+  html body .application .phone-action-icon svg {
+    width: 21px;
+    height: 21px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+  }
+
+  html body .application .phone-today {
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fff;
+  }
+
+  html body .application .phone-today h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+  }
+
+  html body .application .phone-today p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  html body .application .phone-today ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  html body .application .phone-today li + li {
+    border-top: 1px solid var(--line);
+  }
+
+  html body .application .phone-today-row {
+    display: flex;
+    width: 100%;
+    min-height: 48px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    text-align: left;
+  }
+
+  html body .application .phone-today-row strong,
+  html body .application .phone-today-row small {
+    display: block;
+  }
+
+  html body .application .phone-today-row small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  html body .application .phone-today-row small.is-overdue {
+    color: var(--red);
+    font-weight: 700;
+  }
+  html body .application .phone-figures {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+  }
+
+  html body .application .phone-figure {
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #fff;
+  }
+
+  html body .application .phone-figure:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  html body .application .phone-figure dt {
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+
+  html body .application .phone-figure dd {
+    margin: 2px 0 0;
+  }
+
+  html body .application .phone-figure dd button {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: 16px;
+    font-weight: 800;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .phone-figure.is-positive {
+    border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+    background: color-mix(in srgb, var(--green) 10%, var(--paper));
+  }
+
+  html body .application .phone-figure.is-negative {
+    border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+    background: color-mix(in srgb, var(--red) 10%, var(--paper));
+  }
+
+  html body .application .phone-figure.is-positive dt,
+  html body .application .phone-figure.is-positive dd button {
+    color: var(--green);
+  }
+
+  html body .application .phone-figure.is-negative dt,
+  html body .application .phone-figure.is-negative dd button {
+    color: var(--red);
+  }
+
+  html body .application .phone-quick-fab:not([hidden]) {
+    position: fixed;
+    z-index: 26;
+    right: 16px;
+    bottom: calc(70px + env(safe-area-inset-bottom));
+    display: grid;
+    width: 56px;
+    height: 56px;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: #bd772e;
+    box-shadow: 0 8px 22px rgb(31 42 55 / 28%);
+    color: #fff;
+  }
+
+  html body .application .phone-quick-fab svg {
+    width: 28px;
+    height: 28px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-width: 2.4;
+  }
+
+  html body.phone-sheet-open .application .phone-quick-fab,
+  html body.mobile-sidebar-open .application .phone-quick-fab {
+    display: none;
+  }
+
+  html body .application .phone-sheet:not([hidden]) {
+    position: fixed;
+    z-index: 50;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+
+  html body.phone-sheet-open {
+    overflow: hidden;
+  }
+
+  html body .application .phone-sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    border: 0;
+    background: rgb(20 29 38 / 45%);
+  }
+
+  html body .application .phone-sheet-panel {
+    position: relative;
+    display: flex;
+    max-height: 100%;
+    flex-direction: column;
+    background: #fff;
+  }
+
+  html body .application .phone-sheet-panel.is-menu {
+    padding: 0 12px calc(16px + env(safe-area-inset-bottom));
+    border-radius: 18px 18px 0 0;
+  }
+
+  html body .application .phone-sheet-panel.is-form {
+    height: 100%;
+  }
+
+  html body .application .phone-sheet-form {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  html body .application .phone-sheet-header {
+    display: flex;
+    min-height: 56px;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  html body .application .phone-sheet-panel.is-menu .phone-sheet-header {
+    margin: 0 -12px 12px;
+  }
+
+  html body .application .phone-sheet-header h2 {
+    margin: 0;
+    font-size: 17px;
+  }
+
+  html body .application .phone-sheet-close {
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--canvas-strong);
+    color: var(--ink);
+    font-size: 24px;
+    line-height: 1;
+  }
+
+  html body .application .phone-sheet-body {
+    display: grid;
+    min-height: 0;
+    flex: 1;
+    align-content: start;
+    gap: 14px;
+    padding: 14px 14px 20px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html body .application .phone-sheet-body .form-control {
+    min-height: 46px;
+    font-size: 16px;
+  }
+
+  html body .application .phone-sheet-body .phone-amount {
+    min-height: 56px;
+    font-size: 24px;
+    font-weight: 700;
+  }
+
+  html body .application .phone-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  html body .application .phone-chip {
+    position: relative;
+  }
+
+  html body .application .phone-chip input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  html body .application .phone-chip span {
+    display: inline-flex;
+    min-height: 40px;
+    align-items: center;
+    padding: 6px 14px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  html body .application .phone-chip input:checked + span {
+    border-color: #bd772e;
+    background: #bd772e;
+    color: #fff;
+  }
+
+  html body .application .phone-chip input:focus-visible + span {
+    outline: 2px solid var(--gold-dark);
+    outline-offset: 2px;
+  }
+
+  html body .application .phone-field .field-label {
+    display: flex;
+    justify-content: space-between;
+  }
+
+  html body .application .phone-percent {
+    color: var(--gold-dark);
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  html body .application .phone-range {
+    width: 100%;
+    height: 36px;
+    accent-color: #bd772e;
+  }
+
+  html body .application .phone-more summary {
+    min-height: 40px;
+    padding: 8px 0;
+    color: var(--gold-dark);
+    font-weight: 700;
+  }
+
+  html body .application .phone-more-body {
+    display: grid;
+    gap: 12px;
+  }
+
+  html body .application .phone-sheet-save {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: #fff;
+  }
+
+  html body .application .phone-sheet-save .button {
+    width: 100%;
+    min-height: 50px;
+    font-size: 16px;
+  }
+
+  /* Duplicate page add buttons: the floating + menu offers the same action on phones. */
+  html body .application .page-content .phone-fab-duplicate {
+    display: none !important;
+  }
+
+  /* List rows: one compact line per record; a tap opens the full record in a sheet. */
+  html body .application .page-content .mobile-record-table tbody tr.phone-row {
+    grid-template-areas: "primary aside chevron" "secondary aside chevron";
+    grid-template-columns: minmax(0, 1fr) auto 12px;
+    align-items: center;
+    gap: 2px 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:has(> td[data-phone-slot="select"]:not([hidden])) {
+    grid-template-areas: "select primary aside chevron" "select secondary aside chevron";
+    grid-template-columns: 32px minmax(0, 1fr) auto 12px;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:active {
+    background: #faf5ec;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row::after {
+    grid-area: chevron;
+    color: var(--ink-soft);
+    content: "\203A";
+    font-size: 20px;
+    line-height: 1;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td:not([data-phone-slot]) {
+    display: none;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot] {
+    position: static;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot]::before,
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="select"]::after {
+    content: none;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="select"]:not([hidden]) {
+    display: grid;
+    grid-area: select;
+    place-items: center;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="primary"] {
+    grid-area: primary;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="primary"] :is(.field-help, div) {
+    display: inline;
+    margin-left: 6px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="secondary"] {
+    grid-area: secondary;
+    overflow: hidden;
+    color: var(--ink-soft);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] {
+    grid-area: aside;
+    justify-self: end;
+    max-width: 44vw;
+    font-weight: 700;
+    text-align: right;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] .phone-row-only {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] .field-help {
+    display: block;
+    font-size: 11px;
+    font-weight: 400;
+  }
+
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"]:not(:has(.status-pill))::before {
+    display: block;
+    margin: 0;
+    color: var(--ink-soft);
+    content: attr(data-mobile-label);
+    font-size: 10px;
+    font-weight: 400;
+  }
+
+  html body .application .phone-record-actions > :only-child {
+    grid-column: 1 / -1;
+  }
+  html body .application .phone-sheet-panel.is-record {
+    max-height: 88%;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 18px 18px 0 0;
+  }
+
+  html body .application .phone-record-title {
+    min-width: 0;
+  }
+
+  html body .application .phone-record-title p {
+    margin: 2px 0 0;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  html body .application .phone-record-contact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  html body .application .phone-record-contact .phone-action {
+    min-height: 64px;
+    text-decoration: none;
+  }
+
+  html body .application .phone-record-details {
+    margin: 0;
+  }
+
+  html body .application .phone-record-details > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  html body .application .phone-record-details dt {
+    flex: 0 0 auto;
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  html body .application .phone-record-details dd {
+    min-width: 0;
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+
+  html body .application .phone-record-details dd :is(.field-help, div) {
+    display: block;
+    font-weight: 400;
+  }
+
+  html body .application .phone-record-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  html body .application .phone-record-actions .button {
+    width: 100%;
+    min-height: 46px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  html body.phone-sheet-open .toast {
+    z-index: 60;
+  }
 }
 
 /* WhatsApp Business inbox and compose dialog */
@@ -9506,3 +10372,295 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   padding: 10px 12px 10px 16px; border-radius: 10px; background: #1f2a24; color: #fff;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: 14px;
 }
+
+/* Phone layout v3: no sidebar, role-aware bottom tabs, minimal Home, folded lists and soft spring motion.
+   Everything here is phone-only; 768px and wider is unchanged. */
+@media screen and (min-width: 768px) {
+  html body .application .page-content .phone-list-fold > summary {
+    display: none !important;
+  }
+
+  .mobile-nav-phone-only {
+    display: none !important;
+  }
+}
+
+@media screen and (max-width: 767.98px) {
+  html body .application .mobile-menu-button,
+  html body .application .sidebar,
+  html body .application .mobile-nav-backdrop,
+  html body .application .mobile-nav-tablet-only,
+  html body .application .page-content [data-action="edit-project"],
+  html body .application .page-content [data-action="new-project"],
+  html body .application .page-content .bulk-toolbar,
+  html body .application .page-content .mobile-record-table [data-phone-slot="select"],
+  html body .application .page-content .mobile-record-table th:has(> [data-bulk-select-all]),
+  html body .application .page-content .mobile-record-table .quote-group-row {
+    display: none !important;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:has(> td[data-phone-slot="select"]:not([hidden])) {
+    grid-template-areas: "primary aside chevron" "secondary aside chevron";
+    grid-template-columns: minmax(0, 1fr) auto 14px;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row::after {
+    content: "\22EE";
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  /* Home: heading, figures, primary actions and Today only. */
+  html body .application .page-content[data-view="dashboard"]:has(.phone-home) .dashboard-compact > :not(.page-heading):not(.phone-home),
+  html body .application .page-content[data-view="dashboard"]:has(.phone-home) > :not(.page-heading):not(.phone-home):not(.dashboard-compact),
+  html body .application .page-content[data-view="dashboard"] .page-heading p:not(.eyebrow) {
+    display: none !important;
+  }
+
+  html body .application .page-content .phone-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Folded document lists. */
+  html body .application .page-content .phone-list-fold {
+    margin: 0 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: #fff;
+    box-shadow: 0 6px 18px rgb(31 42 55 / 6%);
+    overflow: hidden;
+  }
+
+  html body .application .page-content .phone-list-fold > summary {
+    display: flex;
+    min-height: 52px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 16px;
+    cursor: pointer;
+    font-weight: 700;
+    list-style: none;
+  }
+
+  html body .application .page-content .phone-list-fold > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  html body .application .page-content .phone-list-fold > summary small {
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  html body .application .page-content .phone-list-fold > summary::after {
+    color: var(--gold-dark);
+    content: "\25BE";
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .page-content .phone-list-fold[open] > summary::after {
+    transform: rotate(180deg);
+  }
+
+  html body .application .page-content .phone-list-fold[open] > summary small {
+    display: none;
+  }
+
+  html body .application .page-content .phone-list-fold > .panel {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  html body .application .page-content .phone-list-fold[open] > .panel {
+    animation: phone-jelly-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* More sheet, quick quotation and laptop-only notice. */
+  html body .application .phone-action.is-active {
+    border-color: var(--gold);
+    background: var(--gold-pale);
+  }
+
+  html body .application .phone-more-note {
+    margin: 12px 4px 0;
+    color: var(--ink-soft);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  html body .application .phone-new-customer {
+    display: grid;
+    gap: 14px;
+  }
+
+  html body .application .phone-new-customer[hidden] {
+    display: none;
+  }
+
+  html body .application .phone-quote-items {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  html body .application .phone-quote-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 84px;
+    gap: 8px;
+  }
+
+  html body .application .page-content .phone-laptop-notice {
+    display: grid;
+    justify-items: center;
+    gap: 10px;
+    margin: 32px 8px;
+    padding: 28px 20px;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: #fff;
+    text-align: center;
+  }
+
+  html body .application .page-content .phone-laptop-notice h1 {
+    margin: 4px 0 0;
+    font-size: 20px;
+  }
+
+  html body .application .page-content .phone-laptop-notice p {
+    margin: 0 0 6px;
+    color: var(--ink-soft);
+  }
+
+  /* Soft, rounded surfaces. */
+  html body .application .phone-action,
+  html body .application .page-content .phone-figure,
+  html body .application .page-content .phone-today {
+    border-radius: 18px;
+  }
+
+  html body .application .phone-action {
+    transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease;
+  }
+
+  html body .application .phone-action:active,
+  html body .application .mobile-nav-link:active,
+  html body .application .phone-quick-fab:active {
+    transform: scale(0.93);
+  }
+
+  /* Glassy bottom tabs with an active pill. */
+  html body .mobile-bottom-nav {
+    border-top: 1px solid rgb(255 255 255 / 60%);
+    background: rgb(255 255 255 / 82%);
+    box-shadow: 0 -6px 24px rgb(31 42 55 / 8%);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    backdrop-filter: saturate(1.6) blur(14px);
+  }
+
+  html body .application .mobile-nav-link {
+    position: relative;
+    transition: color 0.2s ease, transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .mobile-nav-link svg {
+    position: relative;
+    z-index: 1;
+  }
+
+  html body .application .mobile-nav-link::before {
+    position: absolute;
+    top: 5px;
+    left: 50%;
+    width: 52px;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--gold-pale);
+    content: "";
+    opacity: 0;
+    transform: translateX(-50%) scale(0.4);
+    transition: opacity 0.2s ease, transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .mobile-nav-link.is-active::before {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+  }
+
+  /* Jellyfish motion: sheets spring up, pages rise in softly. */
+  html body .application .phone-sheet-backdrop {
+    animation: phone-fade-in 0.25s ease both;
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+  }
+
+  html body .application .phone-sheet-panel {
+    border-radius: 22px 22px 0 0;
+    animation: phone-sheet-up 0.48s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+  }
+
+  html body .application .phone-sheet-panel.is-form {
+    height: calc(100% - 24px);
+    overflow: hidden;
+  }
+
+  html body .application .phone-sheet-panel::before {
+    display: block;
+    width: 40px;
+    height: 4px;
+    margin: 8px auto 0;
+    border-radius: 999px;
+    background: var(--line);
+    content: "";
+    flex: 0 0 auto;
+  }
+
+  html body .application .page-content.phone-view-enter > * {
+    animation: phone-jelly-in 0.46s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+  }
+
+  html body .application .page-content.phone-view-enter > :nth-child(2) { animation-delay: 0.04s; }
+  html body .application .page-content.phone-view-enter > :nth-child(3) { animation-delay: 0.08s; }
+  html body .application .page-content.phone-view-enter > :nth-child(n + 4) { animation-delay: 0.12s; }
+
+  @keyframes phone-sheet-up {
+    from { transform: translateY(100%); }
+    to { transform: translateY(0); }
+  }
+
+  @keyframes phone-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes phone-jelly-in {
+    0% { opacity: 0; transform: translateY(14px) scale(0.98, 0.96); }
+    60% { opacity: 1; transform: translateY(-2px) scale(1.005, 1.01); }
+    100% { opacity: 1; transform: none; }
+  }
+}
+
+@media screen and (max-width: 767.98px) and (prefers-reduced-motion: reduce) {
+  html body .application .phone-sheet-panel,
+  html body .application .phone-sheet-backdrop,
+  html body .application .page-content.phone-view-enter > *,
+  html body .application .page-content .phone-list-fold[open] > .panel {
+    animation: none;
+  }
+
+  html body .application .phone-action,
+  html body .application .mobile-nav-link,
+  html body .application .mobile-nav-link::before {
+    transition: none;
+  }
+}
+
+@media (max-width: 767.98px) {
+  html body .application #quoteResultCount { display: none; }
+}
+
+/* Phone-only extras inside list cells (for example the amount beside a status); shown only in compact phone rows. */
+.phone-row-only { display: none; }

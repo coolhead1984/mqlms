@@ -10,7 +10,7 @@ async function openPortal(token, response, protocol = 'https:', files = [], cont
   const elements = new Map(), calls = [];
   const document = {createElement:() => ({textContent:'',children:[],handlers:{},append(...children) { this.children.push(...children); },
     addEventListener(type, handler) { this.handlers[type] = handler; }, click() { this.clicked = true; }}), getElementById(id) {
-    if (!elements.has(id)) elements.set(id, {textContent:'',hidden:id === 'content' || id === 'reminder',
+    if (!elements.has(id)) elements.set(id, {textContent:'',hidden:['content','reminder','progressSection','progressBar'].includes(id),
       children:[], append(...children) { this.children.push(...children); }, setAttribute(name, value) { this[name] = value; }});
     return elements.get(id);
   }};
@@ -86,6 +86,22 @@ test('customer portal refuses insecure remote connections before sending the tok
   const {elements,calls} = await openPortal('a'.repeat(64), null, 'http:');
   assert.equal(calls.length, 0);
   assert.match(elements.get('status').textContent, /using HTTPS/);
+});
+
+test('customer portal shows project milestone progress newest first without failing on older responses', async () => {
+  const {elements} = await openPortal('a'.repeat(64), {ok:true,status:200,json:async () => ({
+    projectName:'House',clientName:'Customer',companyName:'Studio',currency:'INR',update:'',reminderAmount:0,reminderMessage:'',updates:[],
+    progress:[{date:'2026-01-05',milestone:'Design',workPercent:10},{date:'2026-02-01',milestone:'Installation',workPercent:65.5}]
+  })});
+  assert.equal(elements.get('progressSection').hidden, false);
+  assert.equal(elements.get('progressCurrent').textContent, 'Installation · 65.5% complete');
+  assert.equal(elements.get('progressBar').value, 65.5);
+  assert.equal(elements.get('progressHistory').children[0].children[0].textContent, 'Installation · 65.5%');
+  assert.equal(elements.get('progressHistory').children[1].children[1].dateTime, '2026-01-05');
+  const older = await openPortal('a'.repeat(64), {ok:true,status:200,json:async () => ({
+    projectName:'House',clientName:'',companyName:'Studio',currency:'INR',update:'',reminderAmount:0,reminderMessage:'',updates:[]})});
+  assert.equal(older.elements.get('content').hidden, false);
+  assert.notEqual(older.elements.get('progressSection')?.hidden, false);
 });
 
 test('customer portal does not display malformed reminder data', async () => {

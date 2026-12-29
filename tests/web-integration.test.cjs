@@ -354,7 +354,7 @@ test('cloud Admin sees Delete customer directly in the list but a customer edito
   }
 });
 
-test('factory inventory saves opening stock and movements and rejects stale or excessive issues', async () => {
+test('stock register saves opening stock and movements and rejects stale or excessive issues', async () => {
   const {context,handlers,remote} = harness();
   handlers.submit.find((entry) => entry.capture).handler({
     target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
@@ -363,13 +363,43 @@ test('factory inventory saves opening stock and movements and rejects stale or e
   await waitFor(() => vm.runInContext('driveHistoryReady', context));
   vm.runInContext("showView('inventory', {syncDrive:false}); window.inventoryNotices=[]; showToast=(text,error)=>inventoryNotices.push({text,error})", context);
   context.testForm = {dataset:{inventoryForm:'item'},reportValidity:()=>true,
-    values:{name:'18 mm plywood',category:'Plywood',unit:'sheets',quantity:'2.5',date:'2026-01-01'}};
+    values:{name:'18 mm plywood',category:'Plywood',unit:'sheets',price:'2400',quantity:'2.5',date:'2026-01-01'}};
   await vm.runInContext('saveInventoryForm(testForm)', context);
   assert.equal(remote.data.inventory.items.length, 1);
   assert.equal(remote.data.inventory.movements[0].quantity, 2500);
+  assert.equal(remote.data.inventory.prices[0].amount, 240000);
   const itemId = remote.data.inventory.items[0].id;
+  context.testForm = {dataset:{inventoryForm:'price'},reportValidity:()=>true,values:{itemId,price:'2450.50',date:'2026-01-02'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.deepEqual(remote.data.inventory.prices.map((entry) => entry.amount), [240000, 245050]);
+  const libraryHtml = vm.runInContext("addingStockItem = true; renderInventory('library')", context);
+  assert.match(libraryHtml, /Price history[\s\S]*2,450\.50/);
+  assert.match(libraryHtml, /<form class="catalog-item-row stock-item-row stock-item-new" data-inventory-form="item"[\s\S]*<form class="catalog-item-row stock-item-row" data-inventory-form="price"/);
+  assert.match(libraryHtml, /aria-label="18 mm plywood price per unit"[^>]*readonly[\s\S]*data-action="edit-stock-item"/);
+  assert.doesNotMatch(libraryHtml, /data-inventory-form="movement"|Movement history/);
+  assert.match(vm.runInContext(`addingStockItem = false; editingStockItemId = '${itemId}'; renderInventory('library')`, context),
+    /stock-item-row is-editing[\s\S]*aria-label="18 mm plywood price per unit"[^>]*required[\s\S]*type="submit">Save[\s\S]*Price effective from<\/span>\s*<input class="form-control" type="date" name="date" value="\d{4}-\d{2}-\d{2}" max="\d{4}-\d{2}-\d{2}" required[\s\S]*Current price applies from 2026-01-02/);
+  assert.doesNotMatch(vm.runInContext(`editingStockItemId = ''; renderInventory('library')`, context), /Price effective from/);
+  vm.runInContext(`editingStockItemId = '${itemId}'`, context);
+  context.testForm = {dataset:{inventoryForm:'price'},reportValidity:()=>true,values:{itemId,price:'2450.50',date:'2026-01-02'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.equal(remote.data.inventory.prices.length, 2);
+  assert.equal(vm.runInContext('editingStockItemId', context), '');
+  assert.doesNotMatch(vm.runInContext('renderInventory()', context), /data-inventory-form="(item|price)"|Price history|data-action="export-inventory-csv"/);
   context.testForm = {dataset:{inventoryForm:'movement'},reportValidity:()=>true,
-    values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'Site A',notes:'Issued'}};
+    values:{itemId,type:'issue',quantity:'1.25',date:'2026-01-02',project:'',notes:'Issued'}};
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /Choose the project/);
+  vm.runInContext(`state.projects = [{id:'p1',name:'Site A',status:'in_progress'},{id:'p2',name:'Old site',status:'completed'}]`, context);
+  const registerHtml = vm.runInContext('renderInventory()', context);
+  assert.match(registerHtml, /<select class="form-control" name="project" required>[\s\S]*<option value="Site A">Site A<\/option>\s*<\/select>/);
+  assert.doesNotMatch(registerHtml, /<option value="Old site">/);
+  context.testForm.values.project = 'Old site';
+  await vm.runInContext('saveInventoryForm(testForm)', context);
+  assert.match(vm.runInContext('inventoryNotices.at(-1).text', context), /ongoing project/);
+  assert.equal(remote.data.inventory.movements.length, 1);
+  vm.runInContext("stockMovementProjects = () => ['Site A']", context);
+  context.testForm.values.project = 'Site A';
   await vm.runInContext('saveInventoryForm(testForm)', context);
   assert.equal(remote.data.inventory.movements.length, 2);
   assert.equal(vm.runInContext('inventoryBalances(state.inventory).get(state.inventory.items[0].id)', context), 1250);
@@ -395,7 +425,7 @@ test('factory inventory saves opening stock and movements and rejects stale or e
   assert.equal(vm.runInContext('inventoryBalances(state.inventory).get(state.inventory.items[0].id)', reopened.context), 1750);
 });
 
-test('factory inventory-only roles can open the register and only editors can change it', async () => {
+test('stock register-only roles can open the register and only editors can change it', async () => {
   for (const access of ['view','edit']) {
     const {context,handlers,remote} = harness(storage(), 'designer');
     remote.data = JSON.parse(vm.runInContext('JSON.stringify(makeDefaultState())', context));
@@ -410,7 +440,8 @@ test('factory inventory-only roles can open the register and only editors can ch
     });
     await waitFor(() => vm.runInContext('driveHistoryReady', context));
     assert.equal(vm.runInContext('currentView', context), 'inventory');
-    assert.equal(vm.runInContext("renderInventory().includes('data-inventory-form')", context), access === 'edit');
+    assert.equal(vm.runInContext("renderInventory('library').includes('data-action=\"add-stock-item\"')", context), access === 'edit');
+    assert.equal(vm.runInContext("permissionForView('stock-library')", context), 'view.inventory');
     context.testForm = {dataset:{inventoryForm:'item'},reportValidity:()=>true,
       values:{name:'Hinges',category:'Hardware',unit:'pieces',quantity:'4',date:'2026-01-01'}};
     await vm.runInContext('saveInventoryForm(testForm)', context);
@@ -431,6 +462,8 @@ test('bookkeeping setup and entries persist through the web workspace and reload
     submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
       openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100.25',
       bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
+    state.settings.expenseSubheads=[{id:'general',name:'General expenses',active:true,general:true,updatedAt:'2025-01-02T00:00:00.000Z'}];
+    state.settings.expenseCategories=state.settings.expenseCategories.map((entry)=>entry.id==='salary'?{...entry,expenseSubheadId:'general',updatedAt:'2025-01-02T00:00:00.000Z'}:entry);
     submitBookkeeping({dataset:{bookkeepingForm:'entry'},reportValidity:()=>true,values:{entryKind:'expense',ledgerAccountId:'salary',
       date:'2025-01-10',accountId:'bank1',amount:'20.50',party:'Employee',description:'Salary'}});
   `, context);
@@ -773,6 +806,7 @@ test('a cloud invoice saves its project before requesting its Drive folder', asy
     validateForPrint = () => true;
     window.confirm = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:state.quotes[0].packageId}
+      : selector === '[data-invoice-location]' ? {value:'https://maps.app.goo.gl/cloud'}
       : selector === '[data-project-cost-estimate]' ? {value:'125000.50'} : null;
     createInvoiceFromQuote(state.quotes[0].id);
   `, context);
@@ -1001,9 +1035,18 @@ test('Design and Sales land only in their modules and restricted saves send no o
         assert.equal(vm.runInContext('salesLeadPage',context),0);
         vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-page',index:'-1'}})",context);
         assert.equal(vm.runInContext('salesLeadPage',context),-1);
-        vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'}]; salesLeadPage=0",context);
+        vm.runInContext("state.leads=[{...makeDemoData().leads[0],id:'own-lead',status:'new'},{...makeDemoData().leads[0],id:'own-lead-2',name:'Second lead',status:'new'}]; salesLeadPage=0; salesLeadOpenId=''",context);
+        const list = vm.runInContext('renderLeads()',context);
+        assert.match(list,/data-action="sales-lead-open" data-lead-id="own-lead"/);
+        assert.match(list,/data-action="sales-lead-open" data-lead-id="own-lead-2"/);
+        assert.doesNotMatch(list,/data-sales-lead-status/);
+        vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-open',leadId:'own-lead'}})",context);
+        assert.equal(vm.runInContext('salesLeadOpenId',context),'own-lead');
         assert.match(vm.runInContext('renderLeads()',context),/data-sales-lead-status data-lead-id="own-lead"/);
         assert.match(vm.runInContext('renderLeads()',context),/data-sales-followup-form data-lead-id="own-lead"/);
+        vm.runInContext("handleAction({id:'',dataset:{action:'sales-lead-page',index:'0'}})",context);
+        assert.equal(vm.runInContext('salesLeadOpenId',context),'');
+        vm.runInContext("state.leads=state.leads.slice(0,1)",context);
         vm.runInContext("updateSalesLeadStatus('own-lead','contacted')",context);
         assert.equal(vm.runInContext('state.leads[0].status',context),'contacted');
         vm.runInContext("updateSalesLeadStatus('own-lead','converted')",context);
@@ -1040,7 +1083,7 @@ test('Sales can use existing lead features but cannot save follow-up dates befor
   const addPage = vm.runInContext('renderLeads()',context);
   assert.match(addPage,/Follow-up dates require the latest workspace update/);
   assert.doesNotMatch(addPage,/name="followUpDate"/);
-  const history = vm.runInContext('salesLeadPage=0; renderLeads()',context);
+  const history = vm.runInContext("salesLeadPage=0; salesLeadOpenId='existing'; renderLeads()",context);
   assert.match(history,/data-sales-lead-status/);
   assert.doesNotMatch(history,/data-sales-followup-form/);
   vm.runInContext("updateSalesLeadStatus('existing','contacted')",context);

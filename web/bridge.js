@@ -140,6 +140,26 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   };
   window.quoteStudioInvoiceProjectEnabled = () => window.quoteStudioSiteWorkAvailable()
     && ['admin', 'designer'].includes(webRole);
+  // Designer and Site Engineer logins that invoice employees can be linked to for automatic Site work assignment.
+  let teamLogins = { key: '', list: [], loaded: false };
+  window.quoteStudioTeamLogins = (refresh = false) => {
+    if (!driveHistoryReady || webWorkspace !== 'real' || webRole !== 'admin') return null;
+    const key = `${verifiedUserId}:${accessEpoch}`;
+    if (teamLogins.key !== key || (refresh && teamLogins.loaded)) {
+      teamLogins = teamLogins.key === key ? { ...teamLogins, loaded: false } : { key, list: [], loaded: false };
+      const done = (list) => {
+        if (teamLogins.key !== key) return;
+        teamLogins = { key, list, loaded: true };
+        document.dispatchEvent(new CustomEvent('quote-studio-team-logins'));
+      };
+      client.listSiteWorkPeople().then((people) => done((Array.isArray(people) ? people : [])
+        .filter((person) => typeof person?.user_id === 'string' && typeof person.username === 'string'
+          && ['designer', 'site_engineer'].includes(person.role))
+        .map((person) => ({ userId: person.user_id.toLowerCase(), username: person.username, role: person.role }))))
+        .catch(() => done([]));
+    }
+    return teamLogins;
+  };
   window.quoteStudioInvoicePortalLink = async (invoice) => {
     if (webWorkspace !== 'real') return null;
     if (!window.quoteStudioInvoiceProjectEnabled()) {
