@@ -134,17 +134,17 @@ test('quick expense saves a bookkeeping expense and remembers the paid-from acco
     localStorage.setItem = (key, value) => { remembered = value; };
     const form = new TestForm();
     form.dataset = {phoneQuick:'expense', bookkeepingForm:'entry'};
-    values = {entryKind:'expense', ledgerAccountId: ledger.id, accountId:'cash', amount:'12.50', date: localDateString()};
+    values = {entryKind:'expense', ledgerAccountId: ledger.id, accountId:'cash', amount:'12.50', date: localDateString(), projectId: state.projects[0].id};
     const html = renderPhoneQuickForm('expense');
     return submitPhoneQuickForm(form).then((saved) => {
       const entry = state.bookkeeping.entries.at(-1);
-      return JSON.stringify({saved, type: entry.type, amount: entry.amountCents, account: entry.accountId, ledger: entry.ledgerAccountId === ledger.id, remembered, html});
+      return JSON.stringify({saved, type: entry.type, amount: entry.amountCents, account: entry.accountId, ledger: entry.ledgerAccountId === ledger.id, project: entry.projectId === state.projects[0].id, remembered, html});
     });
   })()`, context));
   assert.equal(result.saved, true);
-  assert.deepEqual([result.type, result.amount, result.account, result.ledger], ['expense', 1250, 'cash', true]);
+  assert.deepEqual([result.type, result.amount, result.account, result.ledger, result.project], ['expense', 1250, 'cash', true, true]);
   assert.equal(result.remembered, 'cash');
-  assert.match(result.html, /data-bookkeeping-form="entry"[^]*name="entryKind" value="expense"[^]*More details/);
+  assert.match(result.html, /data-bookkeeping-form="entry"[^]*name="entryKind" value="expense"[^]*data-entry-project[^]*name="projectId" required[^]*More details/);
 });
 
 test('quick lead update changes status, follow-up and notes, opens from Today rows and keeps Sales to status and follow-up', () => {
@@ -295,7 +295,7 @@ test('the + menu offers page add actions and hides only the matching duplicate h
     saveState = () => true;
     const form = new TestForm();
     form.dataset = {phoneQuick:'income', bookkeepingForm:'entry'};
-    values = {entryKind:'income', ledgerAccountId: ledger.id, accountId:'bank1', amount:'99', date: localDateString()};
+    values = {entryKind:'income', ledgerAccountId: ledger.id, accountId:'bank1', amount:'99', date: localDateString(), projectId: state.projects[0].id};
     const html = renderPhoneQuickForm('income');
     return submitPhoneQuickForm(form).then((saved) => {
       const entry = state.bookkeeping.entries.at(-1);
@@ -303,7 +303,7 @@ test('the + menu offers page add actions and hides only the matching duplicate h
     });
   })()`, context));
   assert.deepEqual(result.home, ['quote', 'invoice', 'payment', 'income', 'expense', 'lead']);
-  assert.match(result.html, /name="entryKind" value="income"[^]*Income head[^]*Received in/);
+  assert.match(result.html, /name="entryKind" value="income"[^]*Income head[^]*name="projectId" required[^]*Received in/);
   assert.equal(result.saved, true);
   assert.deepEqual(result.entry, ['income', 9900, 'bank1', true]);
 });

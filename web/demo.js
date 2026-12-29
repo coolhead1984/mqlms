@@ -62,7 +62,7 @@ function makeDemoData() {
     base.settings.defaultTax = 18;
     base.settings.expenseSubheads = [
       { id: 'sample-project-expenses', name: 'Project expenses', active: true, updatedAt: '' },
-      { id: 'sample-administration-expenses', name: 'Administration expenses', active: true, updatedAt: '' }
+      { id: 'sample-administration-expenses', name: 'Administration expenses', active: true, general: true, updatedAt: '' }
     ];
     base.settings.expenseCategories.push(...[
       ['sample-contractor', 'Sample contractor', 'expense'],

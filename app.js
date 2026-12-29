@@ -95,6 +95,7 @@ const BOOK_ACCOUNT_TYPES = [['expense', 'Expense'], ['income', 'Income'], ['liab
 const INVOICE_TEAM_LOGIN_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
 const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
+const ENTRY_PROJECT_NOT_NEEDED = 'Not needed – General sub-head';
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
 const BOOK_ASSET_TYPES = ['asset-buy', 'asset-sell'];
 const BOOK_OWNER_ACCOUNT_ID = 'owner-account';
@@ -976,10 +977,12 @@ function normalizeExpenseSubheads(value = []) {
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
       || typeof entry.active !== 'boolean' || typeof entry.updatedAt !== 'string'
+      || (entry.general !== undefined && typeof entry.general !== 'boolean')
       || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
       throw new Error('Enter a valid expense sub-head name and availability.');
     }
-    return { id: entry.id, name: entry.name.trim(), active: entry.active, updatedAt: entry.updatedAt };
+    // General sub-heads (office, admin) never link entries to a project; every other expense needs one.
+    return { id: entry.id, name: entry.name.trim(), active: entry.active, ...(entry.general ? { general: true } : {}), updatedAt: entry.updatedAt };
   });
   if (new Set(heads.map((entry) => entry.id)).size !== heads.length
     || new Set(heads.map((entry) => entry.name.toLocaleLowerCase())).size !== heads.length) {
@@ -998,6 +1001,13 @@ function mergeExpenseSubheads(local, remote) {
     if (!previous || entry.updatedAt > previous.updatedAt) heads.set(entry.id, entry);
   }
   return normalizeExpenseSubheads([...heads.values()]);
+}
+
+// Income and expense entries must name a project, except expenses whose ledger sits under a General sub-head.
+function ledgerProjectRule(kind, ledger, heads = normalizeExpenseSubheads(state.settings.expenseSubheads)) {
+  if (kind === 'income') return 'required';
+  if (kind !== 'expense') return 'none';
+  return heads.find((head) => head.id === ledger?.expenseSubheadId)?.general ? 'none' : 'required';
 }
 
 // Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense, Liability or Asset account.
@@ -4988,6 +4998,7 @@ function expenseSubheadForm(entry = {}) {
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Expense sub-head name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for assignment</span></label>
+        <label class="field-group"><span class="field-label">Project link</span><span><input type="checkbox" name="general" ${entry.general ? 'checked' : ''}> General expense – no project</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save sub-head' : 'Add sub-head'}</button>
   </form>`;
 }
@@ -4997,10 +5008,10 @@ function renderExpenseCategorySettings() {
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
   const headNames = new Map(heads.map((head) => [head.id, head.name]));
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense, Liability or Asset account. Use your own names, such as Office rent (Expense), Consultation fees (Income), Bank loan (Liability) or Computers (Asset, 3 years). Asset accounts are for things the business owns and uses for years; their cost is depreciated over the useful life instead of being an expense. The type cannot change after the account is created.</p></div></div>
-    <div class="section-card-body"><h3>Expense sub-heads</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled sub-heads retain their existing assignments.</p>
+    <div class="section-card-body"><h3>Expense sub-heads</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled sub-heads retain their existing assignments. Tick <strong>General expense – no project</strong> for office costs; entries under those ledgers cannot pick a project, while all other income and expenses must name one.</p>
     ${expenseSubheadForm()}
-    ${settingsRecordTable('expense-subhead', ['Sub-head', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
-      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
+    ${settingsRecordTable('expense-subhead', ['Sub-head', 'Project', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
+      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, head.general ? 'General – no project' : 'Required', `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
       (head) => `<p class="record-form-title">Edit <strong>${escapeHtml(head.name)}</strong></p>${expenseSubheadForm(head)}`, 'No expense sub-heads yet.')}
     <h3>Add a ledger account</h3>${expenseCategoryForm()}
     ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Sub-head', 'Status'],
@@ -5025,7 +5036,7 @@ function saveExpenseSubhead(form) {
     const existing = current.find((head) => head.id === id);
     if (id && !existing) throw new Error('This expense sub-head is unavailable. Reconnect and review Settings.');
     const entry = { id: id || makeId('expense-subhead'), name: String(values.get('name') || '').trim(),
-      active: values.get('active') === 'on',
+      active: values.get('active') === 'on', ...(values.get('general') === 'on' ? { general: true } : {}),
       updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
     heads = normalizeExpenseSubheads([...current.filter((head) => head.id !== entry.id), entry]);
   } catch (error) {
@@ -5868,10 +5879,13 @@ function bookkeepingEntryFromValues(book, type, read) {
     if (!BOOK_LEDGER_ENTRY_TYPES.includes(kind) || !ledger || ledger.type !== kind.split('-')[0]) {
       throw new Error('Choose an available ledger account of this type. An Admin adds ledger accounts in Settings.');
     }
+    const projectRule = ledgerProjectRule(kind, ledger);
     const vendor = kind === 'expense' ? state.ledgerVendors.find((item) => item.id === read('vendorId')) : null;
-    const project = kind === 'expense' ? state.projects.find((item) => item.id === read('projectId')) : null;
-    if (kind === 'expense' && ((read('vendorId') && !vendor) || (read('projectId') && !project))) {
-      throw new Error('The selected vendor or project is unavailable.');
+    const project = projectRule === 'required' ? state.projects.find((item) => item.id === read('projectId')) : null;
+    if (kind === 'expense' && read('vendorId') && !vendor) throw new Error('The selected vendor is unavailable.');
+    if (projectRule === 'required' && !project) {
+      throw new Error(kind === 'income' ? 'Choose the project this income belongs to.'
+        : 'Choose the project for this expense. Office costs go under a ledger whose sub-head is marked General in Settings.');
     }
     entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
       ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
@@ -6004,6 +6018,28 @@ function bookkeepingEntryForm(book, type, title, options = {}) {
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
+function entryProjectField(kind, ledger, className = 'field-group') {
+  const required = ledgerProjectRule(kind, ledger) === 'required';
+  return `<label class="${className}" data-entry-project ${['expense', 'income'].includes(kind) ? '' : 'hidden'}><span class="field-label">Project</span>
+    <select class="form-control" name="projectId" ${required ? 'required' : 'disabled'}><option value="">${required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${state.projects.map((entry) =>
+      `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
+}
+
+function syncEntryProject(form) {
+  const field = form?.querySelector('[data-entry-project]');
+  const select = field?.querySelector('select[name="projectId"]');
+  if (!select) return;
+  const values = new FormData(form);
+  const kind = String(values.get('entryKind') || '');
+  const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === values.get('ledgerAccountId'));
+  const required = ledgerProjectRule(kind, ledger) === 'required';
+  field.hidden = !['expense', 'income'].includes(kind);
+  select.disabled = !required;
+  select.required = required;
+  if (!required) select.value = '';
+  if (select.options[0]) select.options[0].textContent = required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED;
+}
+
 function bookkeepingLedgerEntryForm(book) {
   if (!hasPermission('accounting.edit')) return '';
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active);
@@ -6012,6 +6048,7 @@ function bookkeepingLedgerEntryForm(book) {
     .filter(([kind]) => accounts.some((entry) => entry.type === kind.split('-')[0]));
   if (!kinds.length) return '<p class="report-notice">No ledger accounts are available. Ask an Admin to add one in Settings &gt; Ledger accounts.</p>';
   const selected = kinds[0][0].split('-')[0];
+  const firstLedger = accounts.find((entry) => entry.type === selected);
   const optional = (name, label, items) => `<label class="field-group"><span class="field-label">${label} (optional)</span>
     <select class="form-control" name="${name}" ${selected !== 'expense' ? 'disabled' : ''}><option value="">None</option>${items.map((entry) =>
       `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
@@ -6025,10 +6062,11 @@ function bookkeepingLedgerEntryForm(book) {
             `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`).join('')}
       ${bookkeepingFormFields(book)}
       <label class="field-group"><span class="field-label">Paid to / received from (optional)</span><input class="form-control" name="party" maxlength="160"></label>
+      ${entryProjectField(selected, firstLedger)}
       <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
-        ${optional('vendorId', 'Vendor', state.ledgerVendors)}${optional('projectId', 'Project', state.projects)}</div>
+        ${optional('vendorId', 'Vendor', state.ledgerVendors)}</div>
     </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
-    <p class="field-help">Customer payments are recorded on the invoice with the account they were received in; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
+    <p class="field-help">Income and expenses need a project, except expenses under a sub-head marked General in Settings (office rent, utilities). Customer payments are recorded on the invoice with the account they were received in; do not add them here. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
 }
 
 function bookkeepingLedgerName(entry) {
@@ -6425,6 +6463,9 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     draft.vendorId = vendor?.id || '';
     draft.party = vendor?.name || '';
     if (!draft.ledgerAccountId) draft.problems.push('Choose the expense ledger account (for example Office expense).');
+    else if (!draft.projectId && ledgerProjectRule('expense', ledger || fallback) === 'required') {
+      draft.problems.push('Project not found. Write the project name, or use a ledger whose sub-head is General.');
+    }
   } else if (draft.kind === 'recd') {
     const currency = book?.currency;
     const invoices = state.invoices.filter((invoice) => invoice.snapshot?.companyDetails?.currency === currency);
@@ -6900,7 +6941,7 @@ function renderPaymentInbox(book, data) {
     } else if (kind === 'exp') {
       const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
       specific = field('Expense ledger account', `<select class="form-control" name="ledgerAccountId" required>${options(ledgers.map((item) => [item.id, item.name]), draft.ledgerAccountId, 'account')}</select>`)
-        + field('Project (optional)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
+        + field('Project (not needed for General sub-heads)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
         + field('Vendor (optional)', `<select class="form-control" name="vendorId">${options(state.ledgerVendors.map((item) => [item.id, item.name]), draft.vendorId, '', 'None')}</select>`)
         + field('Paid to (optional)', `<input class="form-control" name="party" maxlength="160" value="${escapeHtml(draft.party)}">`);
     } else if (kind === 'recd') {
@@ -7667,9 +7708,9 @@ function makeSampleBooks(data, today = localDateString()) {
     ledger('expense', 'sample-book-utilities', at(12), { accountId: 'cash', party: 'Sample Utilities', description: 'Electricity and internet bill', amountCents: 600000 });
     ledger('expense', 'sample-book-labour', at(15), { accountId: 'cash', party: 'Sample Labour Team', ...projectLink(month),
       description: 'Carpentry labour', amountCents: 4500000 });
-    ledger('expense', 'sample-book-travel', at(22), { accountId: 'cash', party: 'Sample Cabs', description: 'Site visits', amountCents: 800000 });
+    ledger('expense', 'sample-book-travel', at(22), { accountId: 'cash', party: 'Sample Cabs', ...projectLink(month + 1), description: 'Site visits', amountCents: 800000 });
     ledger('expense', 'salary', at(28), { accountId: 'bank1', party: 'Sample Employees', description: 'Monthly salaries', amountCents: 12000000 });
-    ledger('income', 'sample-book-contract', at(25), { accountId: month % 2 ? 'bank2' : 'bank1', party: `Sample Contract Client ${month + 1}`,
+    ledger('income', 'sample-book-contract', at(25), { accountId: month % 2 ? 'bank2' : 'bank1', party: `Sample Contract Client ${month + 1}`, ...projectLink(month),
       description: 'Turnkey work billed and received', amountCents: [70000000, 82000000, 76000000, 90000000, 68000000][month] });
     if (month) ledger('liability-out', 'loans', at(8), { accountId: 'bank1', party: 'Sample Bank', description: 'Loan EMI', amountCents: 5000000 });
   }
@@ -8065,11 +8106,11 @@ function renderPhoneQuickForm(kind, selectedId = '') {
       `<input type="hidden" name="entryKind" value="expense">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
       ${phoneField('Expense head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
         : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose expense head</option>${options(ledgers)}</select>`)}
+      ${entryProjectField('expense', ledgers.length === 1 ? ledgers[0] : null, 'field-group phone-field')}
       ${phoneField('Paid from', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
       <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
       `<label class="field-group"><span class="field-label">Paid to</span><input class="form-control" name="party" maxlength="160"></label>
       <label class="field-group"><span class="field-label">Vendor</span><select class="form-control" name="vendorId"><option value="">None</option>${options(state.ledgerVendors)}</select></label>
-      <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId"><option value="">None</option>${options(state.projects)}</select></label>
       <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
   }
   if (kind === 'income') {
@@ -8080,6 +8121,7 @@ function renderPhoneQuickForm(kind, selectedId = '') {
       `<input type="hidden" name="entryKind" value="income">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
       ${phoneField('Income head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
         : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose income head</option>${options(ledgers)}</select>`)}
+      ${entryProjectField('income', null, 'field-group phone-field')}
       ${phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
       <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
       `<label class="field-group"><span class="field-label">Received from</span><input class="form-control" name="party" maxlength="160"></label>
@@ -8206,18 +8248,18 @@ function updatePhoneRows(root = pageContent) {
   });
 }
 
-// Phones fold long document lists behind one summary line; larger screens always show the list.
+// Phones show document lists open by default; tapping the summary line folds a list for the rest of the session.
 const phoneListOpen = {};
 
 function phoneListFold(key, countLabel, body) {
-  return `<details class="phone-list-fold" data-phone-fold="${key}" open><summary><span data-phone-fold-count>${escapeHtml(countLabel)}</span><small>Tap to view the list</small></summary>${body}</details>`;
+  return `<details class="phone-list-fold" data-phone-fold="${key}" open><summary><span data-phone-fold-count>${escapeHtml(countLabel)}</span><small>Tap to show the list</small></summary>${body}</details>`;
 }
 
 function updatePhoneListFolds(root = pageContent) {
   const phone = isPhoneScreen();
   root?.querySelectorAll('details[data-phone-fold]').forEach((details) => {
     const key = details.dataset.phoneFold;
-    details.open = !phone || Boolean(phoneListOpen[key] || (key === 'quotes' && quoteSearch.trim()));
+    details.open = !phone || phoneListOpen[key] !== false || Boolean(key === 'quotes' && quoteSearch.trim());
     details.ontoggle = () => {
       if (isPhoneScreen()) phoneListOpen[key] = details.open;
     };
@@ -16172,6 +16214,11 @@ document.addEventListener('change', (event) => {
       fields.hidden = fields.dataset.entryFields !== type;
       for (const input of fields.querySelectorAll('input, select')) input.disabled = fields.hidden;
     }
+    syncEntryProject(target.closest('form'));
+    return;
+  }
+  if (target?.name === 'ledgerAccountId' && typeof target.closest === 'function' && target.closest('[data-bookkeeping-form="entry"]')) {
+    syncEntryProject(target.closest('form'));
     return;
   }
   if (target instanceof HTMLSelectElement && target.name === 'progressMilestone') {

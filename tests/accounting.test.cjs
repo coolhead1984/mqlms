@@ -1956,9 +1956,16 @@ test('one entry form records expenses, income and liabilities against ledger acc
     submitBookkeeping(form('entry',{entryKind:'income',ledgerAccountId:'salary'}));
     const rejected=before===JSON.stringify(state.bookkeeping);
     const error=message;
-    submitBookkeeping(form('entry',{entryKind:'expense',ledgerAccountId:'office-expense',description:'Office maintenance'}));
+    state.settings.expenseSubheads=[{id:'general',name:'General expenses',active:true,general:true,updatedAt:''}];
+    state.settings.expenseCategories=state.settings.expenseCategories.map((entry)=>entry.id==='office-expense'?{...entry,expenseSubheadId:'general'}:entry);
+    const projectErrors=[];
+    for (const fields of [{entryKind:'expense',ledgerAccountId:'vendor-expense'},{entryKind:'income',ledgerAccountId:'other-income',amount:'40'}]) {
+      submitBookkeeping(form('entry',fields));
+      projectErrors.push(before===JSON.stringify(state.bookkeeping)?message:'saved');
+    }
+    submitBookkeeping(form('entry',{entryKind:'expense',ledgerAccountId:'office-expense',description:'Office maintenance',projectId:project.id}));
     submitBookkeeping(form('entry',{entryKind:'expense',ledgerAccountId:'vendor-expense',vendorId:'vendor',projectId:project.id}));
-    submitBookkeeping(form('entry',{entryKind:'income',ledgerAccountId:'other-income',party:'Client',amount:'40'}));
+    submitBookkeeping(form('entry',{entryKind:'income',ledgerAccountId:'other-income',party:'Client',amount:'40',projectId:project.id}));
     submitBookkeeping(form('entry',{entryKind:'liability-in',ledgerAccountId:'loans',party:'Lender',amount:'100'}));
     submitBookkeeping(form('entry',{entryKind:'liability-out',ledgerAccountId:'loans',party:'Lender',amount:'30'}));
     saveVendorBill(form('bill',{vendorId:'vendor',projectId:project.id,amount:'10'}));
@@ -1972,7 +1979,8 @@ test('one entry form records expenses, income and liabilities against ledger acc
     submitBookkeeping(form('entry',{entryKind:'expense',ledgerAccountId:'office-expense'}));
     const data=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
     bookkeepingTab='entries';
-    return JSON.stringify({rejected,error,types:saved.map((entry)=>entry.type),vendorParty:saved[1].party,
+    return JSON.stringify({rejected,error,projectErrors,officeProject:saved[0].projectId===undefined,incomeProject:saved[2].projectId===project.id,
+      types:saved.map((entry)=>entry.type),vendorParty:saved[1].party,
       linked:saved.filter((entry)=>entry.vendorId).every((entry)=>entry.projectId===project.id&&entry.projectName===projectName),
       originalName:payment.projectName===bill.projectName,rollback:snapshot===JSON.stringify(state.bookkeeping),
       cash:data.balances.get('cash'),liabilities:data.liabilities,otherIncome:data.otherIncomeCents,projectName,
@@ -1980,6 +1988,10 @@ test('one entry form records expenses, income and liabilities against ledger acc
   })()`, context));
   assert.equal(result.rejected, true);
   assert.match(result.error, /ledger account of this type/);
+  assert.match(result.projectErrors[0], /Choose the project for this expense/);
+  assert.match(result.projectErrors[1], /Choose the project this income belongs to/);
+  assert.equal(result.officeProject, true);
+  assert.equal(result.incomeProject, true);
   assert.deepEqual(result.types, ['expense', 'expense', 'income', 'liability-in', 'liability-out', 'bill', 'vendor-payment']);
   assert.equal(result.vendorParty, 'Vendor');
   assert.equal(result.linked, true);
@@ -2105,6 +2117,8 @@ test('WhatsApp payment posts are read into drafts, booked once with their messag
     driveHistoryReady = true; saveState = () => true; showView = () => {};
     var toasts = []; showToast = (text, error) => toasts.push([text, Boolean(error)]);
     state.ledgerVendors = [{id:'vendor',name:'Shankar Timbers',phone:'',email:'',address:'',updatedAt:'2025-01-01T00:00:00.000Z'}];
+    state.settings.expenseSubheads = [{id:'general',name:'General expenses',active:true,general:true,updatedAt:''}];
+    state.settings.expenseCategories = state.settings.expenseCategories.map((entry) => entry.id === 'office-expense' ? {...entry, expenseSubheadId:'general'} : entry);
     const project = state.projects[0];
     state.bookkeeping = normalizeBookkeeping({...book, entries:[...book.entries,
       makeEntry('bill','bill2',{party:'Shankar Timbers',vendorId:'vendor',projectId:project.id,projectName:project.name,amountCents:3000000,date:'2025-01-05'})]});
@@ -2350,7 +2364,7 @@ test('ledger accounts drive the entry form and reports keep the account name sav
     ]);
     const html=bookkeepingLedgerEntryForm(state.bookkeeping);
     const form=(entryKind,ledgerAccountId)=>({dataset:{bookkeepingForm:'entry'},reportValidity:()=>true,
-      values:{entryKind,ledgerAccountId,date:'2025-01-20',amount:'12.50',accountId:'cash'}});
+      values:{entryKind,ledgerAccountId,date:'2025-01-20',amount:'12.50',accountId:'cash',projectId:state.projects[0].id}});
     submitBookkeeping(form('expense','rent'));
     const saved=state.bookkeeping.entries.at(-1);
     submitBookkeeping(form('income','fees'));

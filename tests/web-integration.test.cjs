@@ -462,6 +462,8 @@ test('bookkeeping setup and entries persist through the web workspace and reload
     submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
       openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100.25',
       bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
+    state.settings.expenseSubheads=[{id:'general',name:'General expenses',active:true,general:true,updatedAt:'2025-01-02T00:00:00.000Z'}];
+    state.settings.expenseCategories=state.settings.expenseCategories.map((entry)=>entry.id==='salary'?{...entry,expenseSubheadId:'general',updatedAt:'2025-01-02T00:00:00.000Z'}:entry);
     submitBookkeeping({dataset:{bookkeepingForm:'entry'},reportValidity:()=>true,values:{entryKind:'expense',ledgerAccountId:'salary',
       date:'2025-01-10',accountId:'bank1',amount:'20.50',party:'Employee',description:'Salary'}});
   `, context);
