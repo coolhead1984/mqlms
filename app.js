@@ -129,7 +129,26 @@ const WATERMARK_DOCUMENTS = [
   ['quotation', 'Quotation'],
   ['invoice', 'Invoice'],
   ['invoiceStatement', 'Invoice payment statement'],
-  ['projectStatement', 'Project payment statement']
+  ['projectStatement', 'Project payment statement'],
+  ['agreement', 'Agreement']
+];
+const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const AGREEMENT_CLAUSES_LIMIT = 12000;
+const DEFAULT_AGREEMENT_CLAUSES = [
+  'Scope of work: The Company will design, supply and execute the interior works described in the referenced quotation or invoice. Any work not listed there is outside the scope of this agreement.',
+  'Payments: The Client will pay each instalment of the payment schedule on reaching its milestone. Work on the next stage starts only after the due instalment is received.',
+  'Design approval: The Client will approve drawings, 3D views, materials and finishes in writing before production. Changes requested after approval may change the cost and the timeline.',
+  'Variations: Additional work or changes in quantity, specification or finish will be quoted separately and carried out only after the Client approves the revised cost in writing.',
+  'Materials and brands: Materials, finishes and brands will be as specified. If a specified item is unavailable, the Company may offer an equivalent of the same or better quality with the Client\'s consent.',
+  'Timeline: The Company will make every effort to complete the work in the agreed time. Delays caused by late payments, late approvals, design changes, site unavailability or events beyond the Company\'s control will extend the timeline accordingly.',
+  'Site readiness and access: The Client will provide a ready site with access, electricity, water, storage space and any society or building permissions needed for the work during agreed working hours.',
+  'Natural variations: Wood grain, stone, veneer, fabric and colour shades are natural materials and may vary slightly from samples and photographs. Such variation is not a defect.',
+  'Warranty: Workmanship is covered for the period stated in the quotation or invoice. Manufacturer warranties apply to hardware, appliances and branded products. Damage from misuse, water, pests or alterations by others is not covered.',
+  'Handover: The Client will inspect the work at handover and list any snags in writing. The Company will attend to genuine snags within a reasonable time. Final payment is due on handover.',
+  'Cancellation: If the Client cancels after work or orders have started, payments made towards design, materials ordered and work completed are not refundable, and any further costs already incurred are payable.',
+  'Design ownership: Drawings, 3D designs and concepts remain the intellectual property of the Company and may not be used for any other project without written consent. The Company may photograph the finished work for its portfolio without showing personal details.',
+  'Taxes: GST and other applicable taxes are charged as shown in the quotation or invoice and are payable by the Client.',
+  'Disputes: The parties will first try to resolve any dispute through discussion. Unresolved disputes are subject to the jurisdiction of the courts where the Company\'s office is located.'
 ];
 const WATERMARK_POSITIONS = [
   ['top-left', 'Top left', 'left', 'top'], ['top', 'Top center', 'center', 'top'], ['top-right', 'Top right', 'right', 'top'],
@@ -396,6 +415,7 @@ function permissionForView(view) {
     projects: 'view.projects',
     inventory: 'view.inventory',
     'stock-library': 'view.inventory',
+    agreements: hasPermission('view.invoiceDetails') ? 'view.invoiceDetails' : 'view.quoteDetails',
     reports: window.quoteStudioWebEnabled && !window.quoteStudioDemoEnabled ? 'view.reports' : 'view.dashboard',
     bookkeeping: 'view.accounting',
     accounting: 'view.accounting',
@@ -434,6 +454,7 @@ const ACTION_PERMISSIONS = {
   'share-invoice-pdf': 'invoices.export',
   'whatsapp-send': 'whatsapp.send',
   'export-invoice-statement': 'invoices.export',
+  'reset-agreement-clauses': 'settings.edit',
   'new-customer': 'customers.edit',
   'edit-customer': 'customers.edit',
   'delete-customer': window.quoteStudioWebEnabled ? 'customers.delete' : 'customers.edit',
@@ -2254,6 +2275,8 @@ function makeDefaultState() {
       companyEmail: window.quoteStudioWebEnabled ? '' : 'info@lacasa-decores.com',
       companyPhone: '',
       companyAddress: window.quoteStudioWebEnabled ? '' : 'Bengaluru, Karnataka 560091',
+      companyGstin: '',
+      agreementClauses: DEFAULT_AGREEMENT_CLAUSES.join('\n'),
       currency: 'INR',
       defaultValidity: 30,
       defaultTax: 0,
@@ -2599,6 +2622,7 @@ let ledgerReportCurrency = '';
 let businessReportPeriod = { preset: 'all', start: '', end: '' };
 let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
+let selectedAgreementSource = '';
 let quoteSearch = '';
 let sidebarCollapsed = true;
 let utilityNavigationOpen = false;
@@ -3013,7 +3037,7 @@ function hydrateState(value) {
     sampleData: value.sampleData === true,
     workspaceResetId: value.workspaceResetId || '',
     bookkeepingResetId: value.bookkeepingResetId || '',
-    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'stock-library', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
+    currentView: ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'inventory', 'stock-library', 'agreements', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'].includes(value.currentView)
       ? value.currentView
       : 'dashboard',
     nextSequence: Number.isInteger(sequence) && sequence > 0 ? sequence : 23,
@@ -3075,6 +3099,8 @@ function hydrateState(value) {
       companyEmail: String(value.settings.companyEmail || ''),
       companyPhone: String(value.settings.companyPhone || ''),
       companyAddress: String(value.settings.companyAddress || ''),
+      companyGstin: normalizeGstin(value.settings.companyGstin),
+      agreementClauses: String(value.settings.agreementClauses ?? defaults.settings.agreementClauses).slice(0, AGREEMENT_CLAUSES_LIMIT),
       currency: CURRENCY_OPTIONS.some(([code]) => code === value.settings.currency)
         ? value.settings.currency
         : 'INR',
@@ -3882,7 +3908,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     return;
   }
 
-  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'stock-library', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
+  const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'stock-library', 'agreements', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
     : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
@@ -3971,6 +3997,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     projects: 'Project management',
     inventory: 'Stock Register',
     'stock-library': 'Stock item library',
+    agreements: 'Agreements',
     'site-work': 'Site work',
     'utility-tools': 'WhatsApp groups',
     whatsapp: 'WhatsApp',
@@ -3988,6 +4015,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
   else if (currentView === 'inventory') pageContent.innerHTML = renderInventory();
   else if (currentView === 'stock-library') pageContent.innerHTML = renderInventory('library');
+  else if (currentView === 'agreements') pageContent.innerHTML = renderAgreements();
   else if (currentView === 'quotes') pageContent.innerHTML = renderQuotes();
   else if (currentView === 'invoices') pageContent.innerHTML = renderInvoices();
   else if (currentView === 'customers') pageContent.innerHTML = renderCustomers();
@@ -8444,7 +8472,7 @@ function addPhoneQuoteItemRow(button) {
 function renderPhoneMoreMenu() {
   const tabs = new Set([...document.querySelectorAll('.mobile-bottom-nav [data-nav]:not(.mobile-nav-tablet-only)')].filter((button) => !button.hidden).map((button) => button.dataset.nav));
   const icons = { dashboard: 'project', quotes: 'quote', invoices: 'invoice', leads: 'lead', customers: 'customer', projects: 'progress', reports: 'reports',
-    inventory: 'stock', 'site-work': 'site', 'project-files': 'files', whatsapp: 'chat', 'utility-tools': 'share' };
+    inventory: 'stock', 'site-work': 'site', 'project-files': 'files', whatsapp: 'chat', 'utility-tools': 'share', agreements: 'invoice' };
   const links = [...document.querySelectorAll('#mainNavigation [data-nav]')]
     .filter((button) => !button.hidden && !tabs.has(button.dataset.nav) && !PHONE_LAPTOP_VIEWS.includes(button.dataset.nav))
     .map((button) => `<button class="phone-action${button.dataset.nav === currentView ? ' is-active' : ''}" type="button" data-nav="${escapeHtml(button.dataset.nav)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[icons[button.dataset.nav] || 'files']}</svg></span><span>${escapeHtml(button.title || button.textContent.trim())}</span></button>`);
@@ -9061,6 +9089,7 @@ function renderInvoiceDetail(invoice) {
           : hasPermission('projects.edit') && hasPermission('view.invoiceDetails') ? `<button class="button button-secondary" type="button" data-action="create-project-from-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Create project</button>` : '') : ''}
         ${isEditing ? '' : `<button class="button" type="button" data-action="edit-invoice" data-invoice-id="${escapeHtml(invoice.id)}">${invoice.editDraft && !invoice.editDraft.deleted ? 'Resume invoice draft' : 'Edit invoice'}</button>
         <button class="button" type="button" data-action="print-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Print</button>
+        <button class="button" type="button" data-action="open-agreement" data-agreement-source="invoice:${escapeHtml(invoice.id)}">Agreement</button>
         <button class="button button-secondary" type="button" data-action="share-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Share on WhatsApp</button>
         ${whatsAppButton('invoice_pdf', `data-invoice-id="${escapeHtml(invoice.id)}"`)}
         <button class="button button-primary" type="button" data-action="export-invoice-pdf" data-invoice-id="${escapeHtml(invoice.id)}">Export PDF</button>`}
@@ -10077,6 +10106,179 @@ function renderInvoicePaymentStatement(invoice) {
   </article>`;
 }
 
+function normalizeGstin(value) {
+  const gstin = String(value || '').replace(/\s+/g, '').toUpperCase();
+  return GSTIN_PATTERN.test(gstin) ? gstin : '';
+}
+
+function agreementClauseList(settings = state.settings) {
+  const clauses = String(settings.agreementClauses || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return clauses.length ? clauses : [...DEFAULT_AGREEMENT_CLAUSES];
+}
+
+// Agreements are generated on demand from an invoice snapshot (automatic after conversion) or a quotation.
+function agreementSource(key) {
+  const [kind, id] = String(key || '').split(':');
+  if (kind === 'invoice') {
+    const invoice = state.invoices.find((entry) => entry.id === id);
+    if (!invoice) return null;
+    const document = invoice.snapshot;
+    return { key, kind, label: 'Invoice', number: invoice.number, date: invoice.issueDate, document,
+      packageId: document.presentationPackageId, process: document.invoiceProcess?.milestones?.length ? document.invoiceProcess : null,
+      signatureImage: document.signatureImage || '1' };
+  }
+  if (kind === 'quote') {
+    const quote = state.quotes.find((entry) => entry.id === id);
+    if (!quote) return null;
+    const document = approvedQuoteSnapshot(quote) || quote;
+    const packages = document.packageDefinitions || state.settings.packages;
+    const packageId = [document.presentationPackageId, document.packageId].find((candidate) => packages.some((entry) => entry.id === candidate))
+      || packages[0]?.id;
+    return { key, kind, label: 'Quotation', number: quote.number, date: document.issueDate, document, packageId, process: null, signatureImage: '1' };
+  }
+  return null;
+}
+
+function agreementSchedule(source, companyDetails) {
+  try {
+    const process = normalizeInvoiceProcessContent(source.process || invoiceProcessForUse(state.settings.invoiceProcess));
+    if (!process.milestones.length) return { title: process.title, rows: [] };
+    const rows = invoiceProcessAmounts({ ...source.document, presentationPackageId: source.packageId, invoiceProcess: process, companyDetails });
+    return { title: process.title, rows };
+  } catch {
+    return { title: 'Payment schedule', rows: [] };
+  }
+}
+
+function renderAgreementDocument(source) {
+  const document = source.document;
+  const settings = state.settings;
+  const companyDetails = { ...(document.companyDetails || {}), currency: document.companyDetails?.currency || settings.currency };
+  const company = {
+    name: companyDetails.companyName || settings.companyName,
+    phone: companyDetails.companyPhone || settings.companyPhone,
+    email: companyDetails.companyEmail || settings.companyEmail,
+    address: companyDetails.companyAddress || settings.companyAddress,
+    gstin: settings.companyGstin
+  };
+  const currency = companyDetails.currency;
+  const totals = packageQuoteTotals(document, source.packageId);
+  const packages = document.packageDefinitions || settings.packages;
+  const packageName = packages.find((entry) => entry.id === source.packageId)?.name || '';
+  const schedule = agreementSchedule(source, companyDetails);
+  const scheduleTotal = schedule.rows.reduce((sum, entry) => sum + entry.cents, 0) / 100;
+  const clientName = document.clientName || 'Client';
+  const property = document.clientAddress || 'the property address to be confirmed';
+  const agreementDate = formatDate(localDateString());
+  return `<article class="project-invoice-paper agreement-paper" aria-label="Interior design agreement">
+    ${renderDocumentWatermark('agreement')}
+    <header class="project-invoice-header">
+      <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
+      <div class="project-invoice-company"><strong>${escapeHtml(company.name)}</strong><span>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</span><span>${escapeHtml(company.address || '')}</span>${company.gstin ? `<span>GSTIN: ${escapeHtml(company.gstin)}</span>` : ''}</div>
+      <div class="project-invoice-title"><strong>INTERIOR DESIGN AGREEMENT</strong><span>Agreement AGR-${escapeHtml(source.number)}</span><span>Dated ${agreementDate}</span></div>
+    </header>
+    <p class="agreement-intro">This agreement is made on <strong>${agreementDate}</strong> between <strong>${escapeHtml(company.name)}</strong>${company.gstin ? ` (GSTIN ${escapeHtml(company.gstin)})` : ''}${company.address ? `, ${escapeHtml(company.address)}` : ''} (“the Company”) and <strong>${escapeHtml(clientName)}</strong>${document.clientAddress ? `, ${escapeHtml(document.clientAddress)}` : ''} (“the Client”) for the interior works at ${escapeHtml(property)}, as described in ${escapeHtml(source.label.toLowerCase())} <strong>${escapeHtml(source.number)}</strong>.</p>
+    <section class="agreement-parties" aria-label="Parties">
+      <div><span>THE COMPANY</span><strong>${escapeHtml(company.name)}</strong>${company.gstin ? `<em>GSTIN ${escapeHtml(company.gstin)}</em>` : ''}${company.address ? `<em>${escapeHtml(company.address)}</em>` : ''}${company.phone || company.email ? `<em>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</em>` : ''}</div>
+      <div><span>THE CLIENT</span><strong>${escapeHtml(clientName)}</strong>${document.clientPhone ? `<em>${escapeHtml(document.clientPhone)}</em>` : ''}${document.clientAddress ? `<em>${escapeHtml(document.clientAddress)}</em>` : ''}</div>
+    </section>
+    <section class="project-invoice-client">
+      <div><span>${escapeHtml(source.label.toUpperCase())}</span><strong>${escapeHtml(source.number)}</strong></div>
+      <div><span>${escapeHtml(source.label.toUpperCase())} DATE</span><strong>${source.date ? formatDate(source.date) : '—'}</strong></div>
+      ${document.projectName ? `<div><span>PROJECT</span><strong>${escapeHtml(document.projectName)}</strong></div>` : ''}
+      ${packageName ? `<div><span>PACKAGE</span><strong>${escapeHtml(packageName)}</strong></div>` : ''}
+    </section>
+    <section class="project-invoice-totals" aria-label="Agreement value">
+      <div class="project-invoice-due"><span>Agreement value${document.taxRate > 0 ? ` (incl. ${escapeHtml(document.taxRate)}% tax)` : ''}</span><strong>${money(totals.grandTotal, currency)}</strong></div>
+    </section>
+    <h2>Payment schedule</h2>
+    <div class="agreement-schedule">
+      ${schedule.rows.length ? `<table class="invoice-process-table" aria-label="${escapeHtml(schedule.title)}">
+        <thead><tr><th>Milestone</th><th>Stage</th><th>Payment %</th><th>Amount</th></tr></thead>
+        <tbody>${schedule.rows.map((entry) => `<tr><td>${escapeHtml(entry.code)}</td><td>${escapeHtml(entry.description)}</td><td>${entry.basisPoints / 100}%</td><td>${money(entry.cents / 100, currency)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td colspan="3">Total</td><td>${money(scheduleTotal, currency)}</td></tr></tfoot>
+      </table>
+      <p class="invoice-process-note">The Client agrees to pay each instalment when its milestone is reached. Percentages apply to the agreement value including tax.</p>`
+    : '<p class="invoice-process-note">Payments are due as agreed in writing. Set up the payment schedule in Settings › Invoice.</p>'}
+    </div>
+    <h2>General terms and conditions</h2>
+    <ol class="agreement-clauses">${agreementClauseList().map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
+    <p class="agreement-intro">Both parties have read and agree to the terms above. The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
+    <section class="agreement-signatures" aria-label="Signatures">
+      <div class="agreement-signature">
+        <strong>For the Company</strong>
+        ${renderAuthorizedSignature(company.name, source.signatureImage)}
+        <span>Name &amp; designation: ______________________</span>
+        <span>Date: ____________ Place: ____________</span>
+      </div>
+      <div class="agreement-signature">
+        <strong>The Client</strong>
+        <div class="document-signature-space"></div>
+        <span>Signature · ${escapeHtml(clientName)}</span>
+        <span>Date: ____________ Place: ____________</span>
+      </div>
+    </section>
+    <footer class="project-invoice-footer">This agreement is signed in two copies, one for each party.</footer>
+  </article>`;
+}
+
+function agreementSourceKeys() {
+  const invoices = hasPermission('view.invoiceDetails')
+    ? [...state.invoices].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((invoice) => ({
+      key: `invoice:${invoice.id}`, label: `${invoice.number} · ${invoice.clientName || invoice.snapshot?.clientName || 'Customer'}` }))
+    : [];
+  const quotes = hasPermission('view.quoteDetails')
+    ? [...state.quotes].sort((a, b) => String(b.issueDate || '').localeCompare(String(a.issueDate || ''))).map((quote) => ({
+      key: `quote:${quote.id}`, label: `${quote.number} · ${quote.clientName || 'Client'}${quote.presentationPackageId ? ' · single package' : ''}` }))
+    : [];
+  return { invoices, quotes };
+}
+
+function renderAgreements() {
+  const { invoices, quotes } = agreementSourceKeys();
+  const keys = [...invoices, ...quotes].map((entry) => entry.key);
+  if (!keys.includes(selectedAgreementSource)) selectedAgreementSource = keys[0] || '';
+  const source = agreementSource(selectedAgreementSource);
+  const option = (entry) => `<option value="${escapeHtml(entry.key)}" ${entry.key === selectedAgreementSource ? 'selected' : ''}>${escapeHtml(entry.label)}</option>`;
+  let preview = '<div class="search-empty">Create a quotation or convert one to an invoice to prepare its agreement.</div>';
+  if (source) {
+    try {
+      preview = `<div class="agreement-preview">${renderAgreementDocument(source)}</div>`;
+    } catch (error) {
+      preview = `<p class="report-notice">${escapeHtml(error instanceof Error ? error.message : 'The agreement could not be prepared.')}</p>`;
+    }
+  }
+  return `<div class="page-heading">
+      <div><p class="eyebrow">Utilities</p><h1>Agreements</h1><p>Client agreements with your GSTIN, the highlighted payment schedule, general clauses and signatures. Every invoice has its agreement ready automatically; you can also prepare one from a quotation.</p></div>
+      ${source ? `<div class="print-actions"><button class="button button-primary" type="button" data-action="export-agreement-pdf" data-agreement-source="${escapeHtml(source.key)}">Export agreement PDF</button></div>` : ''}
+    </div>
+    ${keys.length ? `<label class="field-group agreement-source-picker"><span class="field-label">Agreement for</span><select class="form-control" data-agreement-source-select>
+      ${invoices.length ? `<optgroup label="Invoices (generated on conversion)">${invoices.map(option).join('')}</optgroup>` : ''}
+      ${quotes.length ? `<optgroup label="Quotations">${quotes.map(option).join('')}</optgroup>` : ''}
+    </select></label>` : ''}
+    ${state.settings.companyGstin ? '' : '<p class="field-help">Add your GST number in Settings › Studio to print it on agreements.</p>'}
+    ${source?.kind === 'quote' && !source.document.presentationPackageId ? '<p class="field-help">This quotation has several packages; the agreement uses its selected package. Convert it to a single-package quotation for a fixed scope.</p>' : ''}
+    ${preview}`;
+}
+
+function exportAgreementPdf(key) {
+  const source = agreementSource(key);
+  if (!source) return showToast('The quotation or invoice for this agreement could not be found.', true);
+  if (!hasPermission(source.kind === 'invoice' ? 'invoices.export' : 'quotes.edit')) {
+    return showToast('Your assigned role does not have permission to export this agreement.', true);
+  }
+  if (source.signatureImage === '2' && !state.settings.authorizedSignatureImage2) {
+    return showToast('Signature image 2 is missing. Upload it in Settings or edit the invoice to select image 1 before exporting.', true);
+  }
+  let markup;
+  try {
+    markup = renderAgreementDocument(source);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The agreement could not be prepared.', true);
+  }
+  return exportPaymentStatementPdf(markup, 'Agreement', `AGR-${source.number}`, source.document.clientName);
+}
+
 function renderProjectInvoice(project) {
   const finance = projectFinancials(project);
   if (!finance) throw new Error('The linked invoice is unavailable or your role cannot view its payments.');
@@ -10914,6 +11116,7 @@ function renderBuilder(quote) {
           ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
           : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
         ${renderSinglePackageMenu(quote)}
+        <button class="button" type="button" data-action="open-agreement" data-agreement-source="quote:${escapeHtml(quote.id)}">Create agreement</button>
         <button class="button button-secondary" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>
         <button class="button" type="button" data-action="print-quote">Print</button>
         ${whatsAppButton('quote_pdf', '')}
@@ -11018,6 +11221,7 @@ function renderApprovedQuote(quote) {
       ${invoice ? `<button class="button" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open invoice</button>`
     : `<button class="button" type="button" data-action="create-invoice-from-quote" data-quote-id="${escapeHtml(quote.id)}">Create invoice</button>`}
       ${renderSinglePackageMenu(snapshot)}
+      <button class="button" type="button" data-action="open-agreement" data-agreement-source="quote:${escapeHtml(quote.id)}">Create agreement</button>
       ${quotePageStatus(quote) !== 'Final / Approved' ? `<button class="button" type="button" data-action="approve-quote" data-quote-id="${escapeHtml(quote.id)}">Mark final / approved</button>` : ''}
       <button class="button button-secondary" type="button" data-action="duplicate-quote" data-quote-id="${escapeHtml(quote.id)}">Create revised draft</button>
       <button class="button" type="button" data-action="print-quote">Print</button>
@@ -11763,7 +11967,7 @@ function renderPackageFinishOptionSettings(entry) {
 
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
-  ['terms', 'Terms & conditions'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
+  ['terms', 'Terms & conditions'], ['agreement', 'Agreement'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
   ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['invoice-team', 'Invoice'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
@@ -11810,6 +12014,7 @@ function renderSettings() {
               <label class="field-group"><span class="field-label">Email</span><input class="form-control" type="email" data-setting-field="companyEmail" value="${escapeHtml(settings.companyEmail)}" maxlength="180"></label>
               <label class="field-group"><span class="field-label">Phone numbers</span><input class="form-control" type="text" pattern="[0-9]{10}(, *[0-9]{10})*" title="Enter 10 digits per number, separated by commas" data-setting-field="companyPhone" value="${escapeHtml(settings.companyPhone)}"><span class="field-help">Optional; enter 10 digits per number, separated by commas (e.g. 9876543210, 9876543211).</span></label>
               <label class="field-group form-span-2"><span class="field-label">Studio address</span><input class="form-control" data-setting-field="companyAddress" value="${escapeHtml(settings.companyAddress)}" maxlength="220"></label>
+              <label class="field-group"><span class="field-label">GST number (GSTIN)</span><input class="form-control" data-setting-field="companyGstin" value="${escapeHtml(settings.companyGstin)}" maxlength="15" pattern="[0-9]{2}[A-Za-z]{5}[0-9]{4}[A-Za-z][1-9A-Za-z][Zz][0-9A-Za-z]" title="Enter the 15-character GSTIN, e.g. 29ABCDE1234F1Z5" autocapitalize="characters" placeholder="e.g. 29ABCDE1234F1Z5"><span class="field-help">Optional; printed on client agreements.</span></label>
             </div>
             <div class="signature-settings">
               <h3>Authorized signature and stamp</h3>
@@ -11850,6 +12055,15 @@ function renderSettings() {
               </div>
             `).join('')}
             <p class="field-help">Each quote can select one complete combination per package. New quote lines copy all package rates from the library and remain editable.</p>
+          </div>
+        </section>
+
+        <section class="section-card" data-settings-panel ${settingsPage === 'agreement' ? '' : 'hidden'}>
+          <div class="section-card-heading"><div><h2>Client agreement</h2><p>General clauses printed on every agreement in Utilities › Agreements.</p></div></div>
+          <div class="section-card-body">
+            <label class="field-group"><span class="field-label">General clauses (one clause per line)</span><textarea class="form-control agreement-clauses-input" data-setting-field="agreementClauses" rows="16" maxlength="${AGREEMENT_CLAUSES_LIMIT}">${escapeHtml(settings.agreementClauses)}</textarea></label>
+            <p class="field-help">Each line becomes a numbered clause. Leave it empty to use the standard interior design clauses. The company GSTIN is set on the Studio page; the payment schedule comes from the invoice or Settings › Invoice.</p>
+            <button class="button button-secondary button-small" type="button" data-action="reset-agreement-clauses" data-required-permission="settings.edit">Restore standard clauses</button>
           </div>
         </section>
 
@@ -12742,9 +12956,9 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     return;
   }
   showView('invoice');
-  showToast(portalProjectId
+  showToast(`${portalProjectId
     ? `${invoice.number} was created from quotation ${quote.number}. The project and customer link will be created when the cloud save completes.`
-    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`);
+    : `${invoice.number} was created from quotation ${quote.number}. Use Create project on the invoice when the work is ready to be tracked.`} Its client agreement is ready under Utilities › Agreements.`);
 }
 
 function readInvoiceDraftItems() {
@@ -13605,7 +13819,7 @@ function openWhatsAppCompose(button) {
 }
 
 async function exportPaymentStatementPdf(markup, documentType, number, clientName) {
-  const exportLabel = documentType === 'Payslip' ? 'Payslip' : 'Payment statement';
+  const exportLabel = documentType === 'Payslip' ? 'Payslip' : documentType === 'Agreement' ? 'Agreement' : 'Payment statement';
   if (document.getElementById('projectInvoiceExport')) {
     showToast('A document export is already in progress.', true);
     return;
@@ -13620,7 +13834,8 @@ async function exportPaymentStatementPdf(markup, documentType, number, clientNam
     const paper = exportRoot.querySelector('.project-invoice-paper');
     await preparePdfImages(paper);
     const watermarkKey = documentType === 'Invoice payment statement' ? 'invoiceStatement'
-      : documentType === 'Project payment statement' ? 'projectStatement' : '';
+      : documentType === 'Project payment statement' ? 'projectStatement'
+        : documentType === 'Agreement' ? 'agreement' : '';
     const watermark = watermarkKey ? state.settings.watermarks[watermarkKey] : defaultWatermark();
     if (window.quoteStudio?.exportPdf) {
       const result = await exportDesktopPdf(paper, {
@@ -15381,6 +15596,18 @@ function handleAction(button) {
     showToast('Your assigned role does not have permission to perform that action.', true);
     return;
   }
+  if (action === 'open-agreement') {
+    selectedAgreementSource = button.dataset.agreementSource || '';
+    return showView('agreements');
+  }
+  if (action === 'export-agreement-pdf') return exportAgreementPdf(button.dataset.agreementSource);
+  if (action === 'reset-agreement-clauses') {
+    if (!window.confirm('Replace the agreement clauses with the standard interior design clauses?')) return;
+    state.settings.agreementClauses = DEFAULT_AGREEMENT_CLAUSES.join('\n');
+    state.settings.updatedAt = new Date().toISOString();
+    saveState();
+    return showView('settings', { syncDrive: false });
+  }
   if (action === 'remove-authorized-signature') {
     const signature = SIGNATURE_IMAGES.find((entry) => entry.id === button.dataset.signatureId);
     if (signature && window.confirm(`Remove signature image ${signature.id} from future PDF exports?`)) saveAuthorizedSignature('', signature.id);
@@ -16160,6 +16387,10 @@ document.addEventListener('quote-studio-team-logins', refreshInvoiceTeamLoginOpt
 document.addEventListener('change', (event) => {
   const target = event.target;
   if (target?.dataset?.ledgerSubhead !== undefined) return assignLedgerSubhead(target.dataset.ledgerSubhead, target.value);
+  if (target?.dataset?.agreementSourceSelect !== undefined) {
+    selectedAgreementSource = target.value;
+    return showView('agreements', { syncDrive: false });
+  }
   if (target?.dataset?.ledgerTypeSelect !== undefined && target.form) {
     target.form.querySelectorAll('[data-ledger-type-only]').forEach((field) => {
       field.disabled = field.dataset.ledgerTypeOnly !== target.value;
@@ -16737,12 +16968,14 @@ document.addEventListener('input', (event) => {
 
   const settingField = target.dataset.settingField;
   if (settingField) {
-    if ((settingField === 'companyPhone' || settingField === 'companyEmail') && !target.validity.valid) return;
+    if (['companyPhone', 'companyEmail', 'companyGstin'].includes(settingField) && !target.validity.valid) return;
     const value = settingField === 'defaultValidity'
       ? Math.min(365, Math.max(1, Number(target.value) || 1))
       : settingField === 'defaultTax'
         ? Math.min(100, Math.max(0, Number(target.value) || 0))
-        : target.value;
+        : settingField === 'companyGstin' ? normalizeGstin(target.value)
+          : settingField === 'agreementClauses' ? target.value.slice(0, AGREEMENT_CLAUSES_LIMIT)
+            : target.value;
     state.settings[settingField] = value;
     state.settings.updatedAt = new Date().toISOString();
     if (settingField === 'googleDriveClientId') {
@@ -16904,7 +17137,7 @@ document.addEventListener('change', (event) => {
     return;
   }
 
-  if (target.dataset.settingField === 'companyPhone' || target.dataset.settingField === 'companyEmail') {
+  if (['companyPhone', 'companyEmail', 'companyGstin'].includes(target.dataset.settingField)) {
     if (!target.reportValidity()) showToast('Correct this setting; the last valid value remains saved.', true);
     return;
   }

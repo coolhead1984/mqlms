@@ -431,7 +431,7 @@ as $$ select
       where key <> all(array['roleAssignments','googleDriveClientId']) and (
         access ? 'settings' or key = any(array['companyName','currency'])
         or (access ?| array['quotes','invoices'] and key = any(array[
-          'companyEmail','companyPhone','companyAddress','defaultValidity','defaultTax','authorizedSignatureImage',
+          'companyEmail','companyPhone','companyAddress','companyGstin','agreementClauses','defaultValidity','defaultTax','authorizedSignatureImage',
           'authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
           'quotationTemplate','invoiceTemplate','watermarks','terms','termsHtml','termsImage','termsImageUpdatedAt','packages','items']))
         or (access ? 'catalog' and key = any(array['packages','items']))
@@ -487,7 +487,7 @@ begin
             (select coalesce(jsonb_object_agg(setting.key, setting.value), '{}'::jsonb)
              from jsonb_each(coalesce(workspace.data -> 'settings', '{}'::jsonb)) as setting
              where setting.key = any (array[
-               'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'currency',
+               'companyName', 'companyEmail', 'companyPhone', 'companyAddress', 'companyGstin', 'agreementClauses', 'currency',
                'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2',
                'instagramQrImage', 'instagramQrUpdatedAt', 'googleMapsQrImage', 'googleMapsQrUpdatedAt',
                'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess',
@@ -523,7 +523,7 @@ begin
   end if;
   if patch ? 'settings' then
     settings_keys := case when access ->> 'settings' = 'edit' then array[
-      'companyName','companyEmail','companyPhone','companyAddress','currency','defaultValidity','defaultTax',
+      'companyName','companyEmail','companyPhone','companyAddress','companyGstin','agreementClauses','currency','defaultValidity','defaultTax',
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',

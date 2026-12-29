@@ -8556,6 +8556,55 @@ td > span.field-help,
 .invoice-process-table tr { break-inside: avoid; }
 .invoice-process-note { font-size: .85em; margin: 8px 0 20px; }
 
+/* Client agreement (Utilities › Agreements). */
+.agreement-source-picker { max-width: 520px; margin-bottom: 12px; }
+.agreement-paper .project-invoice-totals { grid-template-columns: minmax(0, 1fr); }
+.agreement-intro { margin: 16px 0 0; line-height: 1.6; font-size: 11px; }
+.agreement-parties {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.agreement-parties > div {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid #e9e3d8;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.agreement-parties span { color: #897d69; font-size: 9px; font-weight: 700; letter-spacing: .06em; }
+.agreement-parties strong { font-size: 12px; }
+.agreement-parties em { color: #5f584c; font-size: 10px; font-style: normal; }
+.agreement-schedule {
+  padding: 4px 12px 2px;
+  border: 1.5px solid #b3986b;
+  border-left-width: 5px;
+  border-radius: 6px;
+  background: #fbf8f1;
+  break-inside: avoid;
+}
+.agreement-schedule .invoice-process-table th { background: #f1e8d6; }
+.agreement-schedule .invoice-process-table td:last-child { font-weight: 700; white-space: nowrap; }
+.agreement-schedule .invoice-process-table tfoot td { background: #f8f5ef; font-weight: 700; }
+.agreement-schedule .invoice-process-note { margin-bottom: 8px; }
+.agreement-paper h2 { margin-top: 18px !important; }
+.agreement-clauses { margin: 0; padding-left: 18px; display: grid; gap: 6px; line-height: 1.5; }
+.agreement-clauses li { break-inside: avoid; }
+.agreement-signatures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14mm;
+  margin-top: auto;
+  padding-top: 18px;
+  break-inside: avoid;
+}
+.agreement-signature { display: grid; gap: 6px; align-content: end; }
+.agreement-signature > span { color: #5f584c; font-size: 10px; }
+.agreement-signature .document-signature-space { border-bottom: 1px solid #292720; }
+.agreement-clauses-input { font-family: inherit; line-height: 1.5; }
+
 /* Single-package quotations and invoices: wide item column, finish and totals side by side. */
 .single-package-paper .quote-items-table th:first-child { width: 46%; }
 .single-package-paper .quote-items-table th:nth-child(2),

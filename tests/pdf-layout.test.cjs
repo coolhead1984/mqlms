@@ -1058,6 +1058,45 @@ test('missing selected second signature blocks invoice and statement exports', (
   assert.equal(result.exports, 0);
 });
 
+test('client agreements carry the GSTIN, highlighted payment schedule, clauses, signatures and their own watermark', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState({ ...makeSampleHistory(makeDefaultState()), settings: { ...makeDefaultState().settings, companyGstin: ' 29abcde1234f1z5 ' } });
+    const invalid = hydrateState({ ...makeDefaultState(), settings: { ...makeDefaultState().settings, companyGstin: '12345' } }).settings.companyGstin;
+    state.settings.agreementClauses = 'Clause one <b>\\n\\nClause two';
+    state.settings.watermarks.agreement = { ...defaultWatermark(), mode: 'text', text: 'AGREEMENT COPY', updatedAt: '' };
+    const invoice = state.invoices[0];
+    const quote = state.quotes[0];
+    const invoiceAgreement = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
+    const quoteAgreement = renderAgreementDocument(agreementSource('quote:' + quote.id));
+    let exported = null;
+    exportPaymentStatementPdf = (...args) => { exported = args; };
+    handleAction({ dataset: { action: 'export-agreement-pdf', agreementSource: 'invoice:' + invoice.id } });
+    state.settings.agreementClauses = '';
+    const defaults = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
+    return JSON.stringify({ gstin: state.settings.companyGstin, invalid, invoiceAgreement, quoteAgreement, defaults,
+      exported: exported && exported.slice(1), invoiceNumber: invoice.number, quoteNumber: quote.number,
+      watermarkKeys: WATERMARK_DOCUMENTS.map(([key]) => key), view: renderAgreements() });
+  })()`, context));
+  assert.equal(result.gstin, '29ABCDE1234F1Z5');
+  assert.equal(result.invalid, '');
+  assert.ok(result.watermarkKeys.includes('agreement'));
+  assert.match(result.invoiceAgreement, /INTERIOR DESIGN AGREEMENT/);
+  assert.match(result.invoiceAgreement, /GSTIN 29ABCDE1234F1Z5/);
+  assert.match(result.invoiceAgreement, /AGREEMENT COPY/);
+  assert.match(result.invoiceAgreement, /class="agreement-schedule">\s*<table class="invoice-process-table"/);
+  assert.match(result.invoiceAgreement, /<ol class="agreement-clauses"><li>Clause one &lt;b&gt;<\/li><li>Clause two<\/li><\/ol>/);
+  assert.match(result.invoiceAgreement, /Authorized signature/);
+  assert.match(result.invoiceAgreement, /The Client<\/strong>/);
+  assert.ok(result.invoiceAgreement.includes(`invoice <strong>${result.invoiceNumber}</strong>`));
+  assert.ok(result.quoteAgreement.includes(`quotation <strong>${result.quoteNumber}</strong>`));
+  assert.match(result.quoteAgreement, /class="agreement-schedule">\s*<table/);
+  assert.match(result.defaults, /Scope of work:/);
+  assert.deepEqual(result.exported, ['Agreement', `AGR-${result.invoiceNumber}`, result.exported[2]]);
+  assert.match(result.view, /Invoices \(generated on conversion\)/);
+  assert.match(result.view, /data-action="export-agreement-pdf"/);
+});
+
 test('current formatted settings appear on quotations and invoices without changing historical terms', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
