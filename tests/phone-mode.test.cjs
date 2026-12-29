@@ -219,7 +219,7 @@ test('quick vendor bill records a bill for the chosen vendor and project', async
   assert.match(result.html, /data-phone-quick="bill" data-bookkeeping-form="bill"[^]*name="vendorId"[^]*name="amount"[^]*name="projectId"[^]*data-old-dues-toggle/);
 });
 
-test('phone Home shows permission-gated money figures with Surplus or Deficit colouring', () => {
+test('phone Home shows only Bank & cash, Receivables and Active leads, gated by permission', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     ${sampleSetup}
@@ -232,13 +232,28 @@ test('phone Home shows permission-gated money figures with Surplus or Deficit co
     const stockOnly = phoneFigures().map((figure) => figure.label);
     return JSON.stringify({labels: all.map((figure) => figure.label), tones: all.map((figure) => figure.tone || ''), home, stockOnly});
   })()`, context));
-  assert.equal(result.labels[0], 'Bank & cash');
-  assert.ok(result.labels.includes('Receivables'));
-  const net = result.labels.findIndex((label) => label === 'Surplus' || label === 'Deficit');
-  assert.ok(net > 0);
-  assert.equal(result.tones[net], result.labels[net] === 'Surplus' ? 'is-positive' : 'is-negative');
+  assert.deepEqual(result.labels, ['Bank & cash', 'Receivables', 'Active leads']);
   assert.match(result.home, /<dl class="phone-figures">[^]*data-nav="bookkeeping"/);
   assert.deepEqual(result.stockOnly, []);
+});
+
+test('compact phone rows carry the quotation amount and the invoice total with its balance', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    const quote = state.quotes.find((entry) => !entry.approvals?.length);
+    quote.presentationPackageId = '';
+    const multi = quoteListPhoneAmount(quote);
+    quote.presentationPackageId = state.settings.packages[0].id;
+    const single = quoteListPhoneAmount(quote);
+    const singleTotal = money(packageQuoteTotals(quote, quote.presentationPackageId).grandTotal);
+    return JSON.stringify({multi, single, singleTotal, quotes: renderQuotes(), invoices: renderInvoices()});
+  })()`, context));
+  assert.equal(result.single, result.singleTotal);
+  assert.ok(result.multi);
+  assert.match(result.quotes, /<td data-phone-slot="aside"><span class="status-pill[^"]*">[^<]+<\/span><span class="phone-row-only phone-row-amount">/);
+  assert.match(result.invoices, /<td class="text-right" data-phone-slot="aside">[^<]+<span class="phone-row-only phone-row-amount">(?:[^<]+ due|Paid in full)<\/span>/);
 });
 
 test('the + menu offers page add actions and hides only the matching duplicate heading buttons', () => {

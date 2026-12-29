@@ -774,7 +774,7 @@ test('quotation selection keeps protected reasons beside client details', () => 
     storedQuoteEdits[state.quotes[0].id] = {};
   `, context);
   const markup = vm.runInContext('renderQuotes()', context);
-  assert.match(markup, /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td>[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Resolve local quotation edits before deleting\.<\/span>/);
+  assert.match(markup, /data-bulk-select="quotes"[^>]*disabled[^>]*><\/td>\s*<td data-phone-slot="primary">[\s\S]*?<span class="field-help" data-required-permission="quotes.edit">Resolve local quotation edits before deleting\.<\/span>/);
 });
 
 test('a later edit from an older installation conflicts with the approved snapshot', () => {

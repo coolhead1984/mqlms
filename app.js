@@ -7876,12 +7876,8 @@ function phoneFigures() {
       const labels = projectMilestoneLabels();
       const { groups } = projectFinancialGroups(state.projects.filter((project) => projectProgressState(project, labels).index !== 0));
       const [currency, group] = [...groups].find(([code]) => code === state.settings.currency) || [...groups][0] || [];
-      if (group) {
-        const net = group.due - (group.budget - group.workValue);
-        if ([net, group.due].every(Number.isSafeInteger)) {
-          figures.push({ label: net > 0 ? 'Surplus' : 'Deficit', value: money(net / 100, currency), nav: 'projects', tone: net > 0 ? 'is-positive' : 'is-negative' });
-          figures.push({ label: 'Receivables', value: money(group.due / 100, currency), nav: 'projects' });
-        }
+      if (group && Number.isSafeInteger(group.due)) {
+        figures.push({ label: 'Receivables', value: money(group.due / 100, currency), nav: 'projects' });
       }
     } catch {
       // The full dashboard card explains calculation problems.
@@ -8208,7 +8204,7 @@ function openPhoneRecord(row) {
     const label = document.createElement('dt');
     const value = document.createElement('dd');
     label.textContent = cell.dataset.mobileLabel || '';
-    value.append(...[...cell.childNodes].map((node) => node.cloneNode(true)));
+    value.append(...[...cell.childNodes].filter((node) => !node.classList?.contains('phone-row-only')).map((node) => node.cloneNode(true)));
     item.append(label, value);
     list.append(item);
   });
@@ -8792,6 +8788,19 @@ function quoteListPackageTotal(quote, entry) {
   return money(packageQuoteTotals(document, entry.id).grandTotal, snapshot?.companyDetails.currency);
 }
 
+// One amount for a compact phone row: the single package total, or the lowest package total.
+function quoteListPhoneAmount(quote) {
+  const snapshot = approvedQuoteSnapshot(quote);
+  if (quote.approvals?.length && !snapshot) return '';
+  const document = snapshot || quote;
+  const packages = snapshot?.packageDefinitions || state.settings.packages;
+  const ids = document.presentationPackageId ? [document.presentationPackageId] : packages.map((entry) => entry.id);
+  const totals = ids.map((id) => packageQuoteTotals(document, id).grandTotal).filter(Number.isFinite);
+  if (!totals.length) return '';
+  const amount = money(Math.min(...totals), snapshot?.companyDetails.currency);
+  return totals.length > 1 && new Set(totals).size > 1 ? `From ${amount}` : amount;
+}
+
 function renderQuotes() {
   const matches = state.quotes
     .filter((quote) => {
@@ -8825,14 +8834,15 @@ function renderQuotes() {
         const summary = approval.conflict ? 'Conflicting approvals — review required' : finalQuote ? `Final: ${finalQuote.number}` : 'No final quotation selected';
         return `<tr class="quote-group-row"><th colspan="${7 + state.settings.packages.length}">${escapeHtml(first.clientName || 'New client')} · ${escapeHtml(first.projectName || 'Project not specified')} · ${total} related quotation${total === 1 ? '' : 's'} · ${escapeHtml(summary)}</th></tr>${group.map((quote) => {
         const deletionReason = bulkDeletionBlockReason('quotes', quote);
+        const phoneAmount = quoteListPhoneAmount(quote);
         return `<tr>
           ${renderBulkCheckbox('quotes', quote)}
-            <td>${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}${deletionReason ? `<span class="field-help" data-required-permission="quotes.edit">${escapeHtml(deletionReason)}</span>` : ''}</td>
-          <td>${escapeHtml(quote.number)}</td>
+            <td data-phone-slot="primary">${escapeHtml(quote.clientName || 'New client')}${quote.projectName ? `<span class="field-help">${escapeHtml(quote.projectName)}</span>` : ''}${deletionReason ? `<span class="field-help" data-required-permission="quotes.edit">${escapeHtml(deletionReason)}</span>` : ''}</td>
+          <td data-phone-slot="secondary">${escapeHtml(quote.number)}</td>
           <td>${formatDate(quote.issueDate)}</td>
           <td>${escapeHtml(quote.createdBy || quote.updatedBy || 'Unknown')}${quote.createdByEmail ? `<span class="field-help">${escapeHtml(quote.createdByEmail)}</span>` : ''}</td>
           ${state.settings.packages.map((entry) => `<td class="text-right">${quoteListPackageTotal(quote, entry)}</td>`).join('')}
-          <td><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span></td>
+          <td data-phone-slot="aside"><span class="status-pill ${quote.status === 'draft' ? 'status-draft' : ''}">${quotePageStatus(quote)}</span>${phoneAmount ? `<span class="phone-row-only phone-row-amount">${escapeHtml(phoneAmount)}</span>` : ''}</td>
           <td><div class="table-actions">
             <button class="table-action" type="button" data-action="edit-quote" data-quote-id="${escapeHtml(quote.id)}">Open</button>
             ${state.invoices.some((invoice) => invoice.quoteId === quote.id)
@@ -8868,8 +8878,8 @@ function renderInvoices() {
           <td>${escapeHtml(invoice.quoteNumber || '—')}</td>
           <td>${formatDate(invoice.issueDate)}</td>
           <td>${escapeHtml(packageEntry?.name || 'Package')}</td>
-          <td class="text-right">${money(totals.invoiceTotal, snapshot.companyDetails.currency)}</td>
-          <td data-phone-slot="aside">${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
+          <td class="text-right" data-phone-slot="aside">${money(totals.invoiceTotal, snapshot.companyDetails.currency)}<span class="phone-row-only phone-row-amount">${totals.due > 0 ? `${money(totals.due, snapshot.companyDetails.currency)} due` : 'Paid in full'}</span></td>
+          <td>${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
           <td><div class="table-actions"><button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open</button></div></td>
         </tr>`;
       }).join('')}</tbody></table></div>` : '<div class="search-empty">No invoices yet. Open a quotation and choose Create invoice to get started.</div>'}

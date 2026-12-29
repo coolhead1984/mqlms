@@ -9712,6 +9712,14 @@ td > span.field-help,
     text-align: right;
   }
 
+  html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] .phone-row-only {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
   html body .application .page-content .mobile-record-table tr.phone-row > td[data-phone-slot="aside"] .field-help {
     display: block;
     font-size: 11px;
@@ -10595,3 +10603,6 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
 @media (max-width: 767.98px) {
   html body .application #quoteResultCount { display: none; }
 }
+
+/* Phone-only extras inside list cells (for example the amount beside a status); shown only in compact phone rows. */
+.phone-row-only { display: none; }
