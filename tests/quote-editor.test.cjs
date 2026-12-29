@@ -1650,7 +1650,7 @@ test('mobile presentation labels record cards and preserves expanded optional fi
     const row = {cells,querySelector:() => null,classList:{contains:(name) => classes.has(name),add:(name) => classes.add(name)}};
     const table = {tHead:{rows:[{cells:['Client','Quote','Paid','Amount'].map((textContent) => ({textContent}))}]},
       tBodies:[{rows:[row]}],classList:{add() {}}};
-    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : selector.startsWith('.page-heading') ? [] : [details];
+    pageContent.querySelectorAll = (selector) => selector.startsWith('table') ? [table] : selector.startsWith('.page-heading') || selector.startsWith('details[data-phone-fold]') ? [] : [details];
     window.matchMedia = () => ({matches:true});
     updateMobileLayout();
     const collapsed = !details.open;

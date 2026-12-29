@@ -3969,7 +3969,8 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   }[currentView];
   breadcrumbMarkup(viewTitle);
 
-  if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
+  if (isPhoneScreen() && PHONE_LAPTOP_VIEWS.includes(currentView) && driveHistoryReady && navigator.onLine) pageContent.innerHTML = renderPhoneLaptopNotice();
+  else if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
   else if (currentView === 'inventory') pageContent.innerHTML = renderInventory();
@@ -4012,6 +4013,10 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   } else if (currentView === 'catalog') pageContent.innerHTML = renderCatalog();
   else pageContent.innerHTML = renderSettings();
 
+  if (pageContent.dataset) {
+    pageContent.classList.toggle('phone-view-enter', pageContent.dataset.view !== currentView);
+    pageContent.dataset.view = currentView;
+  }
   applyRoleUi();
   fitQuotePreview();
   updateHorizontalScrollRegions();
@@ -4099,6 +4104,7 @@ function updateMobileLayout() {
     }
   });
   updatePhoneRows();
+  updatePhoneListFolds();
   markPhoneFabDuplicates();
 }
 
@@ -5767,7 +5773,8 @@ function saveBookkeeping(next, message) {
     state.bookkeeping = previous;
     return false;
   }
-  showView(currentView === 'settings' && settingsPage === 'bookkeeping' ? 'settings' : 'bookkeeping', { syncDrive: false });
+  const bookView = currentView === 'settings' && settingsPage === 'bookkeeping' ? 'settings' : 'bookkeeping';
+  showView(isPhoneScreen() && currentView !== bookView ? currentView : bookView, { syncDrive: false });
   showToast(`${message} ${storageCopy('Waiting for the cloud save.', 'Waiting for the cloud save.', 'Changes are saved in this demo tab.')}`);
   return true;
 }
@@ -7790,8 +7797,17 @@ const PHONE_ICONS = {
   project: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10M10 20v-5h4v5"/>',
   material: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5"/><path d="M17 17h5M19.5 14.5v5"/>',
   call: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
-  chat: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.2z"/><path d="M9 10h6M9 13h4"/>'
+  chat: '<path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.2z"/><path d="M9 10h6M9 13h4"/>',
+  income: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M12 15V9M9.5 11.5 12 9l2.5 2.5"/>',
+  invoice: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/><path d="M12 14.5v4M10 16.5h4"/>',
+  reports: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  files: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  site: '<path d="M4 20h16M6 20V9l6-5 6 5v11"/><path d="M10 20v-6h4v6"/>',
+  signout: '<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/>'
 };
+// Views that need a larger screen; phones show a notice and keep quick entry sheets instead.
+const PHONE_LAPTOP_VIEWS = ['settings', 'catalog', 'stock-library', 'bookkeeping'];
+const PHONE_HOME_ACTIONS = ['quote', 'invoice', 'payment', 'income', 'expense', 'lead', 'update'];
 
 function phoneLastAccount() {
   try {
@@ -7820,6 +7836,16 @@ function phoneExpenseLedgers() {
   return normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type === 'expense');
 }
 
+function phoneIncomeLedgers() {
+  return normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type === 'income');
+}
+
+function phoneInvoiceableQuotes() {
+  const invoiced = new Set(state.invoices.map((invoice) => invoice.quoteId));
+  return state.quotes.filter((quote) => !invoiced.has(quote.id))
+    .sort((first, second) => String(second.updatedAt || '').localeCompare(String(first.updatedAt || '')));
+}
+
 function phoneProgressProjects() {
   return state.projects.filter((project) => project.status !== 'completed' && project.id !== editingProjectId);
 }
@@ -7839,7 +7865,8 @@ function phoneFigures() {
       const data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
       const balances = [...data.balances.values()];
       const total = balances.reduce((sum, cents) => sum + cents, 0);
-      if (Number.isSafeInteger(total)) figures.push({ label: 'Bank & cash', value: money(total / 100, data.book.currency), nav: 'bookkeeping', tone: balances.some((cents) => cents < 0) ? 'is-negative' : '' });
+      if (Number.isSafeInteger(total)) figures.push({ label: 'Bank & cash', value: money(total / 100, data.book.currency),
+        nav: isPhoneScreen() && hasPermission(permissionForView('reports')) ? 'reports' : 'bookkeeping', tone: balances.some((cents) => cents < 0) ? 'is-negative' : '' });
     } catch {
       // The full dashboard card explains calculation problems.
     }
@@ -7860,14 +7887,6 @@ function phoneFigures() {
       // The full dashboard card explains calculation problems.
     }
   }
-  if (hasPermission('view.inventory')) {
-    try {
-      const { rows, total } = inventoryStockValue(normalizeInventory(state.inventory));
-      if (rows.length) figures.push({ label: 'Stock value', value: money(total / 100, state.settings.currency), nav: 'inventory' });
-    } catch {
-      // The full dashboard card explains calculation problems.
-    }
-  }
   if (hasPermission('view.leads') && !isSalesCapture()) {
     figures.push({ label: 'Active leads', value: String(state.leads.filter((lead) => !['converted', 'lost'].includes(lead.status)).length), nav: 'leads' });
   }
@@ -7879,18 +7898,20 @@ function phoneQuickActions() {
   const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
   const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
   return [
-    hasPermission('quotes.edit') && { id: 'quote', label: 'New quotation', action: 'new-quote' },
+    hasPermission('quotes.edit') && { id: 'quote', label: 'New quotation', action: 'new-quote', sheet: 'quote' },
+    hasPermission('invoices.edit') && phoneInvoiceableQuotes().length && { id: 'invoice', label: 'New invoice', sheet: 'invoice' },
     hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
     hasPermission('leads.edit') && phoneUpdatableLeads().length && { id: 'update', label: 'Update lead', sheet: 'lead' },
     hasPermission('invoices.edit') && !editingInvoiceId && state.invoices.some((invoice) => invoicePaymentTotals(invoice).due > 0)
       && { id: 'payment', label: 'Record payment', sheet: 'payment' },
+    book && phoneIncomeLedgers().length && { id: 'income', label: 'Add income', sheet: 'income' },
     book && phoneExpenseLedgers().length && { id: 'expense', label: 'Add expense', sheet: 'expense' },
     book && state.ledgerVendors.length && { id: 'bill', label: 'Vendor bill', sheet: 'bill' },
     hasPermission('inventory.edit') && normalizeInventory(state.inventory).items.length && { id: 'stock', label: 'Stock in / out', sheet: 'stock' },
     hasPermission('projects.edit') && phoneProgressProjects().length && { id: 'progress', label: 'Site progress', sheet: 'progress' },
     share && { id: 'share', label: share === 'invoices' ? 'Share invoice' : 'Share quotation', nav: share },
     hasPermission('customers.edit') && { id: 'customer', label: 'Add customer', action: 'new-customer', menuOnly: true },
-    hasPermission('projects.edit') && !editingProjectId && { id: 'project', label: 'Add project', action: 'new-project', menuOnly: true },
+    hasPermission('projects.edit') && !editingProjectId && !isPhoneScreen() && { id: 'project', label: 'Add project', action: 'new-project', menuOnly: true },
     hasPermission('inventory.edit') && { id: 'material', label: 'Add material', action: 'add-stock-item', menuOnly: true }
   ].filter(Boolean);
 }
@@ -7901,14 +7922,20 @@ function phoneActionButton(entry, className) {
   return `<button class="${className}" type="button" ${target}><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[entry.id]}</svg></span><span>${escapeHtml(entry.label)}</span></button>`;
 }
 
-function renderPhoneHome() {
+function phoneHomeActions() {
   const actions = phoneQuickActions().filter((entry) => !entry.menuOnly);
+  const primary = PHONE_HOME_ACTIONS.map((id) => actions.find((entry) => entry.id === id)).filter(Boolean);
+  return [...primary, ...actions.filter((entry) => !primary.includes(entry))].slice(0, 6);
+}
+
+function renderPhoneHome() {
+  const actions = phoneHomeActions();
   const today = localDateString();
   const followUps = hasPermission('view.leads') ? state.leads
     .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
     .sort((first, second) => first.followUpDate.localeCompare(second.followUpDate)) : [];
   const dueInvoices = hasPermission('view.invoices') ? phoneDueInvoices().length : 0;
-  const quickLead = actions.some((entry) => entry.sheet === 'lead');
+  const quickLead = phoneQuickActions().some((entry) => entry.sheet === 'lead');
   const leadTarget = quickLead ? 'data-action="phone-quick" data-quick="lead"' : `data-action="${isSalesCapture() ? 'sales-lead-open' : 'edit-lead'}"`;
   const figures = phoneFigures();
   const rows = [
@@ -7999,6 +8026,43 @@ function renderPhoneQuickForm(kind, selectedId = '') {
       <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId"><option value="">None</option>${options(state.projects)}</select></label>
       <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
   }
+  if (kind === 'income') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    const accounts = book.accounts.map((account) => [account.id, account.name]);
+    const ledgers = phoneIncomeLedgers();
+    return phoneSheetForm('income', 'Add income', 'Save income', 'data-bookkeeping-form="entry"',
+      `<input type="hidden" name="entryKind" value="income">${phoneAmountInput(`Amount (${escapeHtml(book.currency)})`)}
+      ${phoneField('Income head', ledgers.length <= 8 ? phoneChips('ledgerAccountId', ledgers.map((entry) => [entry.id, entry.name]), ledgers.length === 1 ? ledgers[0].id : '')
+        : `<select class="form-control" name="ledgerAccountId" required><option value="">Choose income head</option>${options(ledgers)}</select>`)}
+      ${phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : ''))}
+      <label class="field-group phone-field"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${today}" min="${escapeHtml(book.openingDate)}" required></label>`,
+      `<label class="field-group"><span class="field-label">Received from</span><input class="form-control" name="party" maxlength="160"></label>
+      <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
+  }
+  if (kind === 'invoice') {
+    return phoneSheetForm('invoice', 'New invoice', 'Continue', 'data-required-permission="invoices.edit"',
+      phoneField('From quotation', `<select class="form-control" name="quoteId" required>${phoneInvoiceableQuotes().map((quote) =>
+        `<option value="${escapeHtml(quote.id)}">${escapeHtml(`${quote.number} · ${quote.clientName || 'New client'}${quote.projectName ? ` · ${quote.projectName}` : ''}`)}</option>`).join('')}</select>`)
+      + '<p class="field-help">Next, choose the package and tax, then create the invoice.</p>');
+  }
+  if (kind === 'quote') {
+    const customers = [...state.customers].sort((first, second) => String(first.name || '').localeCompare(String(second.name || '')));
+    const items = state.settings.items.filter((item) => String(item.name || '').trim());
+    const itemRow = `<div class="phone-quote-item">
+        <select class="form-control" name="itemId" aria-label="Library item"><option value="">Choose item</option>${options(items)}</select>
+        <input class="form-control" name="itemSft" type="number" inputmode="decimal" min="0.01" step="any" placeholder="Sft" aria-label="Area in sft">
+      </div>`;
+    return phoneSheetForm('quote', 'New quotation', 'Create quotation', 'data-phone-quote-form',
+      phoneField('Customer', `<select class="form-control" name="customerId" data-phone-quote-customer><option value="">New customer</option>${options(customers, (customer) => `${customer.name}${customer.phone ? ` · ${customer.phone}` : ''}`)}</select>`)
+      + `<div class="phone-new-customer" data-phone-new-customer>
+          <label class="field-group phone-field"><span class="field-label">Customer name</span><input class="form-control" name="clientName" maxlength="120" autocomplete="name"></label>
+          <label class="field-group phone-field"><span class="field-label">Phone</span><input class="form-control" name="clientPhone" type="tel" inputmode="numeric" maxlength="10" autocomplete="tel"></label>
+        </div>
+        <label class="field-group phone-field"><span class="field-label">Project</span><input class="form-control" name="projectName" maxlength="180" placeholder="e.g. 3BHK interiors"></label>
+        ${items.length ? phoneField('Items <small>(area in sft)</small>', `<div class="phone-quote-items" data-phone-quote-items>${itemRow}${itemRow}</div>
+          <button class="button button-secondary button-small" type="button" data-action="phone-quote-add-item"><span class="plus-sign" aria-hidden="true">+</span> Add item</button>`) : ''}
+        <p class="field-help">Rates come from the line item library. Fine-tune the quotation after it opens.</p>`);
+  }
   if (kind === 'stock') {
     const items = normalizeInventory(state.inventory).items;
     return phoneSheetForm('stock', 'Stock in / out', 'Save movement', 'data-inventory-form="movement"',
@@ -8034,10 +8098,11 @@ function renderPhoneQuickMenu() {
 }
 
 function openPhoneSheet(kind, selectedId = '') {
-  const body = kind === 'menu' ? renderPhoneQuickMenu() : renderPhoneQuickForm(kind, selectedId);
+  const menu = kind === 'menu' || kind === 'more';
+  const body = kind === 'menu' ? renderPhoneQuickMenu() : kind === 'more' ? renderPhoneMoreMenu() : renderPhoneQuickForm(kind, selectedId);
   if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
-  const sheet = showPhoneSheet(body, kind === 'menu' ? 'is-menu' : 'is-form', kind === 'menu' ? 'Quick add' : 'Quick entry');
-  if (sheet && kind !== 'menu') sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
+  const sheet = showPhoneSheet(body, menu ? 'is-menu' : 'is-form', kind === 'more' ? 'More' : menu ? 'Quick add' : 'Quick entry');
+  if (sheet && !menu) sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
 }
 
 function showPhoneSheet(body, variant, label) {
@@ -8092,6 +8157,24 @@ function updatePhoneRows(root = pageContent) {
         row.classList.add('phone-row');
       }
     }
+  });
+}
+
+// Phones fold long document lists behind one summary line; larger screens always show the list.
+const phoneListOpen = {};
+
+function phoneListFold(key, countLabel, body) {
+  return `<details class="phone-list-fold" data-phone-fold="${key}" open><summary><span data-phone-fold-count>${escapeHtml(countLabel)}</span><small>Tap to view the list</small></summary>${body}</details>`;
+}
+
+function updatePhoneListFolds(root = pageContent) {
+  const phone = isPhoneScreen();
+  root?.querySelectorAll('details[data-phone-fold]').forEach((details) => {
+    const key = details.dataset.phoneFold;
+    details.open = !phone || Boolean(phoneListOpen[key] || (key === 'quotes' && quoteSearch.trim()));
+    details.ontoggle = () => {
+      if (isPhoneScreen()) phoneListOpen[key] = details.open;
+    };
   });
 }
 
@@ -8231,15 +8314,85 @@ function updatePhoneLeadForm(form, select) {
   }
 }
 
+function savePhoneQuote(form) {
+  if (!hasPermission('quotes.edit')) return showToast('Your assigned role cannot create quotations.', true);
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  const customer = state.customers.find((entry) => entry.id === read('customerId')) || null;
+  const clientName = read('clientName');
+  const clientPhone = read('clientPhone').replace(/\D/g, '');
+  if (!customer && !clientName) return showToast('Choose a customer or enter the new customer’s name.', true);
+  if (!customer && clientPhone && clientPhone.length !== 10) return showToast('Enter a 10-digit phone number.', true);
+  const itemIds = values.getAll?.('itemId') || [];
+  const areas = values.getAll?.('itemSft') || [];
+  const items = [];
+  for (const [index, itemId] of itemIds.entries()) {
+    const item = state.settings.items.find((entry) => entry.id === String(itemId));
+    if (!item) continue;
+    const sft = Number(areas[index]) > 0 ? Number(areas[index]) : 1;
+    const rates = Object.fromEntries(state.settings.packages.map((entry) => [entry.id, Math.max(0, Number(item.rates?.[entry.id]) || 0)]));
+    items.push({ id: makeId('line'), type: 'item', catalogId: item.id, name: item.name, description: item.description || '',
+      quantity: 1, sft, pricingBasis: 'sft', rates, rate: rates[state.settings.packages[0]?.id] || 0 });
+  }
+  const overrides = { projectName: read('projectName'), items };
+  if (!customer) Object.assign(overrides, { clientName, clientPhone });
+  closePhoneSheet();
+  const quote = createQuote(null, customer, overrides);
+  if (quote) showToast(`Quotation ${quote.number} created${items.length ? ` with ${items.length} ${items.length === 1 ? 'item' : 'items'}` : ''}.`);
+  return Boolean(quote);
+}
+
+function addPhoneQuoteItemRow(button) {
+  const list = button.closest('form')?.querySelector('[data-phone-quote-items]');
+  const row = list?.lastElementChild;
+  if (!row) return;
+  const copy = row.cloneNode(true);
+  copy.querySelectorAll('select, input').forEach((control) => { control.value = ''; });
+  list.append(copy);
+  copy.querySelector('select')?.focus();
+}
+
+// Phones use this sheet instead of the sidebar: every allowed section that is not already a bottom tab.
+function renderPhoneMoreMenu() {
+  const tabs = new Set([...document.querySelectorAll('.mobile-bottom-nav [data-nav]:not(.mobile-nav-tablet-only)')].filter((button) => !button.hidden).map((button) => button.dataset.nav));
+  const icons = { dashboard: 'project', quotes: 'quote', invoices: 'invoice', leads: 'lead', customers: 'customer', projects: 'progress', reports: 'reports',
+    inventory: 'stock', 'site-work': 'site', 'project-files': 'files', whatsapp: 'chat', 'utility-tools': 'share' };
+  const links = [...document.querySelectorAll('#mainNavigation [data-nav]')]
+    .filter((button) => !button.hidden && !tabs.has(button.dataset.nav) && !PHONE_LAPTOP_VIEWS.includes(button.dataset.nav))
+    .map((button) => `<button class="phone-action${button.dataset.nav === currentView ? ' is-active' : ''}" type="button" data-nav="${escapeHtml(button.dataset.nav)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[icons[button.dataset.nav] || 'files']}</svg></span><span>${escapeHtml(button.title || button.textContent.trim())}</span></button>`);
+  const signOut = document.getElementById('webSignOutAction');
+  if (signOut && !signOut.hidden) links.push(`<button class="phone-action phone-sign-out" type="button" data-web-sign-out><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.signout}</svg></span><span>Sign out</span></button>`);
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>More</h2></header>
+    <div class="phone-menu-grid">${links.join('')}</div>
+    <p class="phone-more-note">Settings, libraries, ledgers and user management open on a laptop or tablet.</p>`;
+}
+
+function renderPhoneLaptopNotice() {
+  return `<section class="phone-laptop-notice">
+    <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg></span>
+    <h1>Use a laptop for this</h1>
+    <p>This section has detailed tables and setup forms, so it opens on a laptop or tablet. On your phone, use the + button for quick entries.</p>
+    <button class="button button-primary" type="button" data-nav="dashboard">Back to Home</button>
+  </section>`;
+}
+
 async function submitPhoneQuickForm(form) {
   const kind = form.dataset.phoneQuick;
   let saved = false;
   if (kind === 'lead') return saveQuickLeadUpdate(form);
+  if (kind === 'quote') return savePhoneQuote(form);
+  if (kind === 'invoice') {
+    const quoteId = String(new FormData(form).get('quoteId') || '');
+    if (!state.quotes.some((quote) => quote.id === quoteId)) return showToast('Choose a quotation to invoice.', true);
+    closePhoneSheet();
+    startInvoiceConversion(quoteId);
+    return true;
+  }
   if (kind === 'payment') {
     if (!hasPermission('invoices.edit')) return showToast('Your assigned role cannot record invoice payments.', true);
     if (editingInvoiceId) return showToast('Save or leave the invoice edit before recording a payment.', true);
     saved = addInvoicePayment(form, String(new FormData(form).get('invoiceId') || ''));
-  } else if (kind === 'expense') saved = submitBookkeeping(form);
+  } else if (kind === 'expense' || kind === 'income') saved = submitBookkeeping(form);
   else if (kind === 'bill') saved = saveVendorBill(form);
   else if (kind === 'stock') saved = await saveInventoryForm(form);
   else if (kind === 'progress') return saveQuickProjectProgress(form);
@@ -8662,7 +8815,7 @@ function renderQuotes() {
       <label class="search-field"><span class="field-label" hidden>Search quotations</span><input class="form-control" id="quoteSearch" type="search" placeholder="Search a client or quotation…" value="${escapeHtml(quoteSearch)}" aria-label="Search quotations" autocomplete="off"></label>
       <span class="field-help" id="quoteResultCount">${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}</span>
     </div>
-    ${renderBulkToolbar('quotes')}
+    ${phoneListFold('quotes', `${matches.length} ${matches.length === 1 ? 'quotation' : 'quotations'}`, `${renderBulkToolbar('quotes')}
     <section class="panel"><div class="quote-table-wrap" id="quoteListTable">
       ${matches.length ? `<table class="list-table"><thead><tr><th data-required-permission="quotes.edit"><input type="checkbox" data-bulk-select-all="quotes" aria-label="Select all eligible visible quotations"></th><th>Client / Project</th><th>Quote</th><th>Date</th><th>Raised by</th>${state.settings.packages.map((entry) => `<th class="text-right">${escapeHtml(entry.name)} total</th>`).join('')}<th>Status</th><th></th></tr></thead><tbody>${[...groups.values()].map((group) => {
         const first = group[0];
@@ -8692,7 +8845,7 @@ function renderQuotes() {
       }).join('')}`;
       }).join('')}</tbody></table>`
         : `<div class="search-empty">${state.quotes.length ? 'No quotations match that search.' : 'No quotations yet. When you create one, it will feel right at home here.'}</div>`}
-    </div></section>
+    </div></section>`)}
   `;
 }
 
@@ -8702,7 +8855,7 @@ function renderInvoices() {
     <div class="page-heading">
       <div><p class="eyebrow">Sales documents</p><h1>Invoices</h1><p>Invoices are saved snapshots of their source quotations.</p></div>
     </div>
-    ${renderBulkToolbar('invoices')}
+    ${phoneListFold('invoices', `${invoices.length} ${invoices.length === 1 ? 'invoice' : 'invoices'}`, `${renderBulkToolbar('invoices')}
     <section class="panel">
       ${invoices.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th data-required-permission="invoices.edit"><input type="checkbox" data-bulk-select-all="invoices" aria-label="Select all eligible visible invoices"></th><th>Invoice</th><th>Client / Project</th><th>Source quote</th><th>Date</th><th>Package</th><th class="text-right">Total</th><th>Paid / Due</th><th></th></tr></thead><tbody>${invoices.map((invoice) => {
         const snapshot = invoice.snapshot;
@@ -8720,7 +8873,7 @@ function renderInvoices() {
           <td><div class="table-actions"><button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open</button></div></td>
         </tr>`;
       }).join('')}</tbody></table></div>` : '<div class="search-empty">No invoices yet. Open a quotation and choose Create invoice to get started.</div>'}
-    </section>
+    </section>`)}
   `;
 }
 
@@ -15089,6 +15242,8 @@ function handleAction(button) {
   if (action === 'phone-sheet-close') return closePhoneSheet();
   if (action === 'phone-quick-menu') return openPhoneSheet('menu');
   if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick, button.dataset.leadId || '');
+  if (action === 'phone-more') return isPhoneScreen() ? openPhoneSheet('more') : setSidebarCollapsed(!sidebarCollapsed);
+  if (action === 'phone-quote-add-item') return addPhoneQuoteItemRow(button);
   if (button.closest?.('#phoneSheet')) closePhoneSheet();
 
   const requiredPermission = ACTION_PERMISSIONS[action];
@@ -15880,6 +16035,11 @@ document.addEventListener('change', (event) => {
   if (target?.dataset?.phoneLeadSelect !== undefined && typeof target.closest === 'function') {
     return updatePhoneLeadForm(target.closest('form'), target);
   }
+  if (target?.dataset?.phoneQuoteCustomer !== undefined && typeof target.closest === 'function') {
+    const fields = target.closest('form')?.querySelector('[data-phone-new-customer]');
+    if (fields) fields.hidden = Boolean(target.value);
+    return;
+  }
   if (target instanceof HTMLSelectElement && ['mode', 'accountId'].includes(target.name)
     && target.closest('#invoicePaymentForm, [data-invoice-payment-edit], [data-payment-inbox-form]')) {
     updateOwnerPaymentSelection(target.closest('form'), target);
@@ -16296,6 +16456,11 @@ document.addEventListener('input', (event) => {
       const count = document.getElementById('quoteResultCount');
       const updatedCount = template.querySelector('#quoteResultCount');
       if (count && updatedCount) count.textContent = updatedCount.textContent;
+      const fold = document.querySelector('[data-phone-fold="quotes"]');
+      if (fold && quoteSearch.trim()) fold.open = true;
+      const foldCount = fold?.querySelector('[data-phone-fold-count]');
+      const updatedFoldCount = template.querySelector('[data-phone-fold-count]');
+      if (foldCount && updatedFoldCount) foldCount.textContent = updatedFoldCount.textContent;
     }
     const refreshedSearch = document.getElementById('quoteSearch');
     if (refreshedSearch) {

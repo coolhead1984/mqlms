@@ -238,7 +238,7 @@ test('phone Home shows permission-gated money figures with Surplus or Deficit co
   assert.ok(net > 0);
   assert.equal(result.tones[net], result.labels[net] === 'Surplus' ? 'is-positive' : 'is-negative');
   assert.match(result.home, /<dl class="phone-figures">[^]*data-nav="bookkeeping"/);
-  assert.ok(result.stockOnly.every((label) => label === 'Stock value'));
+  assert.deepEqual(result.stockOnly, []);
 });
 
 test('the + menu offers page add actions and hides only the matching duplicate heading buttons', () => {
@@ -262,9 +262,71 @@ test('the + menu offers page add actions and hides only the matching duplicate h
   assert.equal(result.ids[0], 'quote');
   assert.ok(['customer', 'project'].every((id) => result.ids.includes(id)));
   assert.ok(!result.ids.includes('material'));
-  assert.match(result.menu, /data-action="new-quote"[^]*data-action="new-customer"[^]*data-action="new-project"/);
-  assert.match(result.home, /data-action="new-quote"/);
+  assert.match(result.menu, /data-quick="quote"[^]*data-action="new-customer"[^]*data-action="new-project"/);
+  assert.match(result.home, /data-quick="quote"/);
   assert.doesNotMatch(result.home, /data-action="new-customer"|data-action="new-project"/);
   assert.deepEqual(result.hidden, [true, true, false, false, true, false]);
   assert.deepEqual(result.offline, [false, false, false, false, false, false]);
+});test('phone Home leads with the primary admin actions and quick income saves an income entry', async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    state.bookkeeping = normalizeBookkeeping({version:1, openingDate:'2025-01-01', currency:state.settings.currency,
+      accounts:[{id:'bank1',name:'Bank 1',openingCents:0},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:0}], entries:[]});
+    state.ledgerVendors = [{id:'vendor-a', name:'Vendor A'}];
+    const home = phoneHomeActions().map((entry) => entry.id);
+    const ledger = phoneIncomeLedgers()[0];
+    saveState = () => true;
+    const form = new TestForm();
+    form.dataset = {phoneQuick:'income', bookkeepingForm:'entry'};
+    values = {entryKind:'income', ledgerAccountId: ledger.id, accountId:'bank1', amount:'99', date: localDateString()};
+    const html = renderPhoneQuickForm('income');
+    return submitPhoneQuickForm(form).then((saved) => {
+      const entry = state.bookkeeping.entries.at(-1);
+      return JSON.stringify({home, html, saved, entry: [entry.type, entry.amountCents, entry.accountId, entry.ledgerAccountId === ledger.id]});
+    });
+  })()`, context));
+  assert.deepEqual(result.home, ['quote', 'invoice', 'payment', 'income', 'expense', 'lead']);
+  assert.match(result.html, /name="entryKind" value="income"[^]*Income head[^]*Received in/);
+  assert.equal(result.saved, true);
+  assert.deepEqual(result.entry, ['income', 9900, 'bank1', true]);
+});
+
+test('quick quotation builds library lines for a new customer and quick invoice offers only uninvoiced quotations', async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    pageContent.querySelector = () => null;
+    saveState = () => true;
+    const item = state.settings.items[0];
+    const packageId = state.settings.packages[0].id;
+    globalThis.FormData = class { get(key) { return values[key] ?? null; } getAll(key) { return values[key] ?? []; } };
+    const form = new TestForm();
+    form.dataset = {phoneQuick:'quote'};
+    values = {customerId:'', clientName:'', itemId:[item.id], itemSft:['12']};
+    const missing = savePhoneQuote(form);
+    values = {customerId:'', clientName:'New Client', clientPhone:'98765 43210', projectName:'Villa', itemId:[item.id, ''], itemSft:['12', '']};
+    const count = state.quotes.length;
+    const saved = savePhoneQuote(form);
+    const quote = state.quotes[0];
+    const invoiceSheet = renderPhoneQuickForm('invoice');
+    const invoicedId = state.invoices[0]?.quoteId || '';
+    let converted = '';
+    startInvoiceConversion = (id) => { converted = id; };
+    form.dataset = {phoneQuick:'invoice'};
+    values = {quoteId: quote.id};
+    return submitPhoneQuickForm(form).then((started) => JSON.stringify({missing, saved, added: state.quotes.length - count,
+      quote: [quote.clientName, quote.clientPhone, quote.projectName, quote.items.length, quote.items[0].catalogId === item.id, quote.items[0].sft, quote.items[0].rates[packageId] === (item.rates[packageId] || 0)],
+      offersNew: invoiceSheet.includes(quote.id), offersInvoiced: Boolean(invoicedId) && invoiceSheet.includes('value="' + invoicedId + '"'), started, converted: converted === quote.id}));
+  })()`, context));
+  assert.notEqual(result.missing, true);
+  assert.equal(result.saved, true);
+  assert.equal(result.added, 1);
+  assert.deepEqual(result.quote, ['New Client', '9876543210', 'Villa', 1, true, 12, true]);
+  assert.equal(result.offersNew, true);
+  assert.equal(result.offersInvoiced, false);
+  assert.equal(result.started, true);
+  assert.equal(result.converted, true);
 });

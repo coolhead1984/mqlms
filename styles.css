@@ -10306,3 +10306,292 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   padding: 10px 12px 10px 16px; border-radius: 10px; background: #1f2a24; color: #fff;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: 14px;
 }
+
+/* Phone layout v3: no sidebar, role-aware bottom tabs, minimal Home, folded lists and soft spring motion.
+   Everything here is phone-only; 768px and wider is unchanged. */
+@media screen and (min-width: 768px) {
+  html body .application .page-content .phone-list-fold > summary {
+    display: none !important;
+  }
+
+  .mobile-nav-phone-only {
+    display: none !important;
+  }
+}
+
+@media screen and (max-width: 767.98px) {
+  html body .application .mobile-menu-button,
+  html body .application .sidebar,
+  html body .application .mobile-nav-backdrop,
+  html body .application .mobile-nav-tablet-only,
+  html body .application .page-content [data-action="edit-project"],
+  html body .application .page-content [data-action="new-project"],
+  html body .application .page-content .bulk-toolbar,
+  html body .application .page-content .mobile-record-table [data-phone-slot="select"],
+  html body .application .page-content .mobile-record-table th:has(> [data-bulk-select-all]),
+  html body .application .page-content .mobile-record-table .quote-group-row {
+    display: none !important;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row:has(> td[data-phone-slot="select"]:not([hidden])) {
+    grid-template-areas: "primary aside chevron" "secondary aside chevron";
+    grid-template-columns: minmax(0, 1fr) auto 14px;
+  }
+
+  html body .application .page-content .mobile-record-table tbody tr.phone-row::after {
+    content: "\22EE";
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  /* Home: heading, figures, primary actions and Today only. */
+  html body .application .page-content[data-view="dashboard"]:has(.phone-home) .dashboard-compact > :not(.page-heading):not(.phone-home),
+  html body .application .page-content[data-view="dashboard"]:has(.phone-home) > :not(.page-heading):not(.phone-home):not(.dashboard-compact),
+  html body .application .page-content[data-view="dashboard"] .page-heading p:not(.eyebrow) {
+    display: none !important;
+  }
+
+  html body .application .page-content .phone-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Folded document lists. */
+  html body .application .page-content .phone-list-fold {
+    margin: 0 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: #fff;
+    box-shadow: 0 6px 18px rgb(31 42 55 / 6%);
+    overflow: hidden;
+  }
+
+  html body .application .page-content .phone-list-fold > summary {
+    display: flex;
+    min-height: 52px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 16px;
+    cursor: pointer;
+    font-weight: 700;
+    list-style: none;
+  }
+
+  html body .application .page-content .phone-list-fold > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  html body .application .page-content .phone-list-fold > summary small {
+    color: var(--ink-soft);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  html body .application .page-content .phone-list-fold > summary::after {
+    color: var(--gold-dark);
+    content: "\25BE";
+    transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .page-content .phone-list-fold[open] > summary::after {
+    transform: rotate(180deg);
+  }
+
+  html body .application .page-content .phone-list-fold[open] > summary small {
+    display: none;
+  }
+
+  html body .application .page-content .phone-list-fold > .panel {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  html body .application .page-content .phone-list-fold[open] > .panel {
+    animation: phone-jelly-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* More sheet, quick quotation and laptop-only notice. */
+  html body .application .phone-action.is-active {
+    border-color: var(--gold);
+    background: var(--gold-pale);
+  }
+
+  html body .application .phone-more-note {
+    margin: 12px 4px 0;
+    color: var(--ink-soft);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  html body .application .phone-new-customer {
+    display: grid;
+    gap: 14px;
+  }
+
+  html body .application .phone-new-customer[hidden] {
+    display: none;
+  }
+
+  html body .application .phone-quote-items {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  html body .application .phone-quote-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 84px;
+    gap: 8px;
+  }
+
+  html body .application .page-content .phone-laptop-notice {
+    display: grid;
+    justify-items: center;
+    gap: 10px;
+    margin: 32px 8px;
+    padding: 28px 20px;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: #fff;
+    text-align: center;
+  }
+
+  html body .application .page-content .phone-laptop-notice h1 {
+    margin: 4px 0 0;
+    font-size: 20px;
+  }
+
+  html body .application .page-content .phone-laptop-notice p {
+    margin: 0 0 6px;
+    color: var(--ink-soft);
+  }
+
+  /* Soft, rounded surfaces. */
+  html body .application .phone-action,
+  html body .application .page-content .phone-figure,
+  html body .application .page-content .phone-today {
+    border-radius: 18px;
+  }
+
+  html body .application .phone-action {
+    transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease;
+  }
+
+  html body .application .phone-action:active,
+  html body .application .mobile-nav-link:active,
+  html body .application .phone-quick-fab:active {
+    transform: scale(0.93);
+  }
+
+  /* Glassy bottom tabs with an active pill. */
+  html body .mobile-bottom-nav {
+    border-top: 1px solid rgb(255 255 255 / 60%);
+    background: rgb(255 255 255 / 82%);
+    box-shadow: 0 -6px 24px rgb(31 42 55 / 8%);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    backdrop-filter: saturate(1.6) blur(14px);
+  }
+
+  html body .application .mobile-nav-link {
+    position: relative;
+    transition: color 0.2s ease, transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .mobile-nav-link svg {
+    position: relative;
+    z-index: 1;
+  }
+
+  html body .application .mobile-nav-link::before {
+    position: absolute;
+    top: 5px;
+    left: 50%;
+    width: 52px;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--gold-pale);
+    content: "";
+    opacity: 0;
+    transform: translateX(-50%) scale(0.4);
+    transition: opacity 0.2s ease, transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  html body .application .mobile-nav-link.is-active::before {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+  }
+
+  /* Jellyfish motion: sheets spring up, pages rise in softly. */
+  html body .application .phone-sheet-backdrop {
+    animation: phone-fade-in 0.25s ease both;
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+  }
+
+  html body .application .phone-sheet-panel {
+    border-radius: 22px 22px 0 0;
+    animation: phone-sheet-up 0.48s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+  }
+
+  html body .application .phone-sheet-panel.is-form {
+    height: calc(100% - 24px);
+    overflow: hidden;
+  }
+
+  html body .application .phone-sheet-panel::before {
+    display: block;
+    width: 40px;
+    height: 4px;
+    margin: 8px auto 0;
+    border-radius: 999px;
+    background: var(--line);
+    content: "";
+    flex: 0 0 auto;
+  }
+
+  html body .application .page-content.phone-view-enter > * {
+    animation: phone-jelly-in 0.46s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+  }
+
+  html body .application .page-content.phone-view-enter > :nth-child(2) { animation-delay: 0.04s; }
+  html body .application .page-content.phone-view-enter > :nth-child(3) { animation-delay: 0.08s; }
+  html body .application .page-content.phone-view-enter > :nth-child(n + 4) { animation-delay: 0.12s; }
+
+  @keyframes phone-sheet-up {
+    from { transform: translateY(100%); }
+    to { transform: translateY(0); }
+  }
+
+  @keyframes phone-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes phone-jelly-in {
+    0% { opacity: 0; transform: translateY(14px) scale(0.98, 0.96); }
+    60% { opacity: 1; transform: translateY(-2px) scale(1.005, 1.01); }
+    100% { opacity: 1; transform: none; }
+  }
+}
+
+@media screen and (max-width: 767.98px) and (prefers-reduced-motion: reduce) {
+  html body .application .phone-sheet-panel,
+  html body .application .phone-sheet-backdrop,
+  html body .application .page-content.phone-view-enter > *,
+  html body .application .page-content .phone-list-fold[open] > .panel {
+    animation: none;
+  }
+
+  html body .application .phone-action,
+  html body .application .mobile-nav-link,
+  html body .application .mobile-nav-link::before {
+    transition: none;
+  }
+}
+
+@media (max-width: 767.98px) {
+  html body .application #quoteResultCount { display: none; }
+}
