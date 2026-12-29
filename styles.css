@@ -10336,6 +10336,15 @@ td > span.field-help,
 }
 /* Shared record list style (vendor bills, assets, bookkeeping entries, collections, project payments). */
 .record-table .record-money { text-align: right; white-space: nowrap; }
+.record-table th.record-project-heading { color: var(--ink); background: #f7f4ee; }
+.expense-guide { --guide-accent: #a26d17; border: 1px solid var(--guide-accent); border-radius: 10px; margin: 12px 0; padding: 12px; }
+.expense-guide-green { --guide-accent: #34704d; }
+.expense-guide-blue { --guide-accent: #35678b; }
+.expense-guide > summary { color: var(--guide-accent); cursor: pointer; font-weight: 700; }
+.expense-guide-flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
+.expense-guide-choice, .expense-guide-accounts, .expense-guide-account { display: grid; gap: 5px; align-content: start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.expense-guide-choice > strong, .expense-guide-accounts > strong { color: var(--guide-accent); }
+.expense-guide-account span { font-size: 13px; }
 .record-table .record-money strong { font-size: 13px; }
 .record-table .record-due strong { color: var(--red); }
 .record-table .record-in strong { color: var(--green); }

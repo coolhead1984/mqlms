@@ -437,7 +437,7 @@ as $$ select
         or (access ? 'catalog' and key = any(array['packages','items']))
         or (access ? 'invoices' and key = any(array['invoiceTeam','invoiceProcess']))
         or (access ? 'projects' and key = 'projectMilestones')
-        or (access ? 'bookkeeping' and key = any(array['expenseCategories','expenseSubheads']))
+        or (access ? 'bookkeeping' and key = any(array['expenseCategories','expenseSubheads','expenseGuide']))
         or (access ? 'leads' and key = any(array['salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds']))
       ))); $$;
 revoke all on function public.quote_studio_project_workspace(jsonb,jsonb) from public, anon, authenticated;
@@ -527,7 +527,7 @@ begin
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
-      'expenseCategories','expenseSubheads','packages','items'] else array['items'] end;
+      'expenseCategories','expenseSubheads','expenseGuide','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then
       raise exception 'The role cannot change these settings' using errcode = '42501';
@@ -808,6 +808,11 @@ begin
       workspace_data := scoped_data;
     end if;
   end if;
+  if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','')
+    and old_data->'settings' ? 'expenseGuide' and not workspace_data->'settings' ? 'expenseGuide' then
+    workspace_data := jsonb_set(workspace_data,'{settings}',coalesce(workspace_data->'settings','{}'::jsonb)
+      || jsonb_build_object('expenseGuide',old_data->'settings'->'expenseGuide'));
+  end if;
   if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','') then
     if old_data ? 'approvedQuoteDeletions' and not workspace_data ? 'approvedQuoteDeletions' then
       workspace_data := workspace_data || jsonb_build_object('approvedQuoteDeletions',old_data->'approvedQuoteDeletions');
@@ -860,15 +865,29 @@ begin
     if jsonb_typeof(workspace_data->'inventory') is distinct from 'object'
       or jsonb_typeof(workspace_data->'inventory'->'items') is distinct from 'array'
       or jsonb_typeof(workspace_data->'inventory'->'movements') is distinct from 'array'
-      or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array' then
+      or jsonb_typeof(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) is distinct from 'array'
+      or (workspace_data->'inventory' ? 'resetId' and
+        (jsonb_typeof(workspace_data->'inventory'->'resetId') is distinct from 'string'
+          or length(workspace_data->'inventory'->>'resetId') not between 1 and 100)) then
       raise exception 'Stock register data is invalid' using errcode='22023';
+    end if;
+    if old_data ? 'inventory'
+      and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
+      and coalesce(old_data->'inventory'->>'resetId','') is distinct from coalesce(workspace_data->'inventory'->>'resetId','')
+      and (not public.quote_studio_is_admin()
+        or coalesce(workspace_data->'inventory'->>'resetId','') not like 'stock-reset-%'
+        or workspace_data->'inventory'->'movements' <> '[]'::jsonb
+        or old_data->'inventory'->'items' is distinct from workspace_data->'inventory'->'items'
+        or coalesce(old_data->'inventory'->'prices','[]'::jsonb) is distinct from coalesce(workspace_data->'inventory'->'prices','[]'::jsonb)) then
+      raise exception 'Only Admin can reset stock movements while keeping items and prices unchanged' using errcode='42501';
     end if;
     if old_data ? 'inventory' and old_data->'inventory' is distinct from workspace_data->'inventory'
       and coalesce(old_data->>'workspaceResetId', '') = coalesce(workspace_data->>'workspaceResetId', '')
       and (exists(select 1 from jsonb_array_elements(old_data->'inventory'->'items') old
           where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'items') item where item=old))
-        or exists(select 1 from jsonb_array_elements(old_data->'inventory'->'movements') old
-          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old))
+        or (coalesce(old_data->'inventory'->>'resetId','') = coalesce(workspace_data->'inventory'->>'resetId','')
+          and exists(select 1 from jsonb_array_elements(old_data->'inventory'->'movements') old
+          where not exists(select 1 from jsonb_array_elements(workspace_data->'inventory'->'movements') movement where movement=old)))
         or exists(select 1 from jsonb_array_elements(coalesce(old_data->'inventory'->'prices', '[]'::jsonb)) old
           where not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'inventory'->'prices', '[]'::jsonb)) price where price=old))) then
       raise exception 'Stock register history cannot be removed or changed; record a correction instead' using errcode='42501';

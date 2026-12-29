@@ -30,7 +30,7 @@ const QuoteStudioAccess = (() => {
     'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2', 'instagramQrImage', 'instagramQrUpdatedAt',
     'googleMapsQrImage', 'googleMapsQrUpdatedAt', 'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt',
     'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess', 'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'projectMilestones',
-    'expenseCategories', 'expenseSubheads', 'packages', 'items'];
+    'expenseCategories', 'expenseSubheads', 'expenseGuide', 'packages', 'items'];
   const usernameDomain = 'users.quote-studio.invalid';
   function normalizeUsername(value) {
     const username = String(value || '').trim().toLowerCase();

@@ -994,6 +994,18 @@ test('invoices can be searched on every screen size', () => {
   assert.match(result.empty, /No invoices match that search/);
 });
 
+test('invoice selection stays in actions and deletion restrictions are available through an info control', () => {
+  const context = appContext();
+  const html = vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.ledgerEnabled = true;
+    return renderInvoices();
+  })()`, context);
+  assert.match(html,/<thead><tr><th>Invoice<\/th><th>Client \/ Project<\/th>/);
+  assert.match(html,/<th>Actions [\s\S]*data-bulk-select-all="invoices"/);
+  assert.match(html,/<div class="table-actions">[\s\S]*data-bulk-select="invoices"[^>]*disabled[\s\S]*<summary aria-label="Why this invoice cannot be deleted">ⓘ<\/summary><span class="field-help">Invoices are protected while the financial ledger is active\.<\/span>/);
+});
+
 test('invoice conversion uses quotation customer and contact details without prompting for another customer', () => {
   const context = appContext();
   vm.runInContext(`

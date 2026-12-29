@@ -347,6 +347,89 @@ test('stock register keeps precise stock balances and rejects conflicting or neg
   assert.match(result.invalid, /3 decimal places/);
 });
 
+test('resetting stock movements preserves the library and prevents stale histories returning', async () => {
+  const context = appContext();
+  const result = await vm.runInContext(`(async () => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    driveHistoryReady = true; driveAccountEmail = 'admin@example.test';
+    const before = normalizeInventory(state.inventory);
+    let message = '';
+    commitSharedChange = async (apply, success, permission, label, select) => {
+      if (permission !== '*' || label !== 'stock register') throw new Error('Incorrect reset authorization');
+      apply(state); message = success; return true;
+    };
+    await resetStockMovements();
+    const reset = normalizeInventory(state.inventory);
+    let stale = '';
+    try { mergeInventory(before,reset); } catch (error) { stale = error.message; }
+    const imported = inventoryFromCsv('name,category,unit,price\\r\\nNew material,Other,pieces,15',reset,'2026-01-01','User').inventory;
+    return JSON.stringify({before,reset,stale,message,importReset:imported.resetId});
+  })()`,context);
+  const data = JSON.parse(result);
+  assert.deepEqual(data.reset.items,data.before.items);
+  assert.deepEqual(data.reset.prices,data.before.prices);
+  assert.deepEqual(data.reset.movements,[]);
+  assert.match(data.reset.resetId,/^stock-reset-/);
+  assert.equal(data.importReset,data.reset.resetId);
+  assert.match(data.stale,/reset in another workspace session/);
+  assert.match(data.message,/reset and verified/);
+});
+
+test('stock reset verifies the saved workspace and leaves unrelated records unchanged', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const before = JSON.parse(JSON.stringify(remoteData));
+    await resetStockMovements();
+    return JSON.stringify({before,after:remoteData,local:state.inventory,uploads,lastMessage});
+  })()`,context));
+  assert.equal(result.uploads,1);
+  assert.deepEqual(result.after.inventory.items,result.before.inventory.items);
+  assert.deepEqual(result.after.inventory.prices,result.before.inventory.prices);
+  assert.deepEqual(result.after.inventory.movements,[]);
+  assert.deepEqual(result.after.invoices,result.before.invoices);
+  const sortedBook = (book) => ({...book,entries:[...book.entries].sort((a,b)=>a.id.localeCompare(b.id))});
+  assert.deepEqual(sortedBook(result.after.bookkeeping),sortedBook(result.before.bookkeeping));
+  assert.deepEqual(result.local,result.after.inventory);
+  assert.equal(result.after.activityLog[0].entityType,'inventory');
+  assert.equal(result.after.activityLog[0].action,'reset');
+  assert.match(result.lastMessage,/reset and verified/);
+});
+
+test('expense guide reflects active ledgers and saves configurable, escaped examples', async () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key] ?? null; } };
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    driveHistoryReady = true; driveAccountEmail = 'admin@example.test';
+    const account = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.active && entry.type === 'expense');
+    let message = '';
+    commitSharedChange = async (apply, success, permission, label, select) => {
+      if (permission !== 'settings.edit' || label !== 'expense guide' || !select(state)) throw new Error('Invalid save scope');
+      apply(state); message = success; return true;
+    };
+    const form = {reportValidity:()=>true, values:{title:'Choose safely',accent:'blue',vendorNote:'Vendor <bill>',
+      ['example:' + account.id]:'Example <material>'}};
+    await saveExpenseGuideSettings(form);
+    bookkeepingTab = 'vendors';
+    const vendor = renderBookkeeping();
+    bookkeepingTab = 'entries';
+    const entry = renderBookkeeping();
+    const guide = state.settings.expenseGuide;
+    const replacement = {...guide,revision:'other',ancestors:[],title:'Concurrent'};
+    let conflict = '';
+    try { mergeVersionedInvoiceSetting(guide,replacement,'Expense guide settings'); } catch (error) { conflict=error.message; }
+    return JSON.stringify({guide,account,vendor,entry,message,conflict});
+  })()`,context));
+  assert.equal(result.guide.accent,'blue');
+  assert.equal(result.guide.examples[result.account.id],'Example <material>');
+  assert.match(result.entry,/expense-guide-blue/);
+  assert.ok(result.entry.includes(result.account.name));
+  assert.match(result.entry,/Example &lt;material&gt;/);
+  assert.match(result.vendor,/Vendor &lt;bill&gt;/);
+  assert.match(result.message,/saved and verified/);
+  assert.match(result.conflict,/changed concurrently/);
+});
+
 test('stock register values stock at the latest price and imports new materials and price updates from CSV', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
@@ -622,6 +705,307 @@ test('vendor bills list each bill as a row with amounts and an on-demand payment
   assert.match(result.closed, /<tfoot><tr class="record-total-row">[\s\S]*Total \(1 bill\)[\s\S]*data-mobile-label="Total pending"[^>]*><strong>₹30\.00/);
   assert.doesNotMatch(result.closed, /data-bookkeeping-form="vendor-payment"/);
   assert.match(result.open, /data-bookkeeping-form="vendor-payment"[\s\S]*name="billId" value="bill"[\s\S]*name="amount"[^>]*value="30\.00"[\s\S]*name="vendorId"/);
+});
+
+test('paid vendor bill corrections preserve original history, payment accounts and reports', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const vendor = state.ledgerVendors[0], project = state.projects[0];
+    const original = state.bookkeeping.entries.find((entry) => entry.id === 'bill');
+    const payment = state.bookkeeping.entries.find((entry) => entry.id === 'payment');
+    Object.assign(original,{vendorId:vendor.id,projectId:project.id,projectName:project.name,party:vendor.name});
+    Object.assign(payment,{vendorId:vendor.id,projectId:project.id,projectName:project.name,party:vendor.name,sourceId:'whatsapp-message-1'});
+    state.bookkeeping = normalizeBookkeeping(state.bookkeeping);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    const originalBook = JSON.parse(JSON.stringify(state.bookkeeping));
+    const balances = [...bookkeepingData(state,period,'2025-01-31').balances];
+    const form = {reportValidity:()=>true, values:{billId:'bill',date:'2025-01-05',amount:'80.00',
+      vendorId:vendor.id,projectId:project.id,description:'Corrected invoice',reason:'Supplier amended bill'}};
+    await correctVendorBill(form);
+    const after = bookkeepingData(state,period,'2025-01-31');
+    bookkeepingTab = 'vendors';
+    return JSON.stringify({originalBook,book:state.bookkeeping,after:{balances:[...after.balances],bills:after.billRows,
+      billExpenseCents:after.billExpenseCents},balances,html:renderBookkeeping(),lastMessage,uploads});
+  })()`,context));
+  assert.equal(result.uploads,1);
+  assert.deepEqual(result.after.balances,result.balances);
+  assert.equal(result.after.bills.length,1);
+  assert.equal(result.after.bills[0].amountCents,8000);
+  assert.equal(result.after.bills[0].paidCents,2000);
+  assert.equal(result.after.bills[0].dueCents,6000);
+  assert.equal(result.after.billExpenseCents,8000);
+  for (const original of result.originalBook.entries) assert.deepEqual(result.book.entries.find(entry=>entry.id===original.id),original);
+  assert.equal(result.book.entries.filter(entry=>entry.type==='void' && ['bill','payment'].includes(entry.targetId)).length,2);
+  assert.ok(result.book.entries.some(entry=>entry.type==='vendor-payment' && entry.billId===result.after.bills[0].id && entry.sourceId==='whatsapp-message-1'));
+  assert.match(result.html,/Correction history \(1\)/);
+  assert.match(result.html,/Supplier amended bill/);
+  assert.match(result.lastMessage,/corrected and verified/);
+});
+
+test('vendor bill corrections reject amounts below payments and dates after payment', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const vendor = state.ledgerVendors[0], project = state.projects[0];
+    const bill = state.bookkeeping.entries.find((entry) => entry.id === 'bill');
+    const payment = state.bookkeeping.entries.find((entry) => entry.id === 'payment');
+    Object.assign(bill,{vendorId:vendor.id,projectId:project.id,projectName:project.name,party:vendor.name});
+    Object.assign(payment,{vendorId:vendor.id,projectId:project.id,projectName:project.name,party:vendor.name});
+    const form = {reportValidity:()=>true,values:{billId:'bill',date:'2025-01-05',amount:'19.99',
+      vendorId:vendor.id,projectId:project.id,description:'',reason:'Fix'}};
+    const before = JSON.stringify(state.bookkeeping);
+    await correctVendorBill(form); const amountError = lastMessage;
+    form.values.amount = '80.00'; form.values.date = '2025-01-11';
+    await correctVendorBill(form);
+    return JSON.stringify({amountError,dateError:lastMessage,unchanged:before===JSON.stringify(state.bookkeeping),uploads});
+  })()`,context));
+  assert.match(result.amountError,/less than payments/);
+  assert.match(result.dateError,/after an existing payment/);
+  assert.equal(result.unchanged,true);
+  assert.equal(result.uploads,0);
+});
+
+test('bill corrections move linked payment reporting to the corrected vendor and project', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const first = state.ledgerVendors[0], firstProject = state.projects[0], secondProject = state.projects[1];
+    const second = {...first,id:'new-vendor',name:'Correct vendor'};
+    state.ledgerVendors.push(second);
+    const bill = state.bookkeeping.entries.find((entry) => entry.id === 'bill');
+    const payment = state.bookkeeping.entries.find((entry) => entry.id === 'payment');
+    Object.assign(bill,{vendorId:first.id,projectId:firstProject.id,projectName:firstProject.name,party:first.name});
+    Object.assign(payment,{vendorId:first.id,projectId:firstProject.id,projectName:firstProject.name,party:first.name});
+    state.bookkeeping = normalizeBookkeeping(state.bookkeeping);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    await correctVendorBill({reportValidity:()=>true,values:{billId:'bill',date:'2025-01-05',amount:'50',
+      vendorId:second.id,projectId:secondProject.id,description:'',reason:'Wrong vendor and project'}});
+    const data = bookkeepingData(state,period,'2025-01-31');
+    return JSON.stringify({rows:data.billRows,groups:bookkeepingVendorReportData(data,period,'2025-01-31').groups,
+      vendor:second.name,project:secondProject.name,lastMessage,uploads});
+  })()`,context));
+  assert.equal(result.uploads,1);
+  assert.equal(result.rows[0].party,result.vendor);
+  assert.equal(result.rows[0].projectName,result.project);
+  assert.equal(result.groups.length,1);
+  assert.equal(result.groups[0].vendor,result.vendor);
+  assert.equal(result.groups[0].project,result.project);
+  assert.equal(result.groups[0].paid,2000);
+  assert.equal(result.groups[0].pending,3000);
+});
+
+test('bookkeeping lists invoice receipts once with project and category without posting additional income', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.projects = [{...state.projects[0],sourceInvoiceId:'invoice',name:'Test project'}];
+    bookkeepingTab = 'entries';
+    const before = JSON.stringify(state.bookkeeping);
+    const html = renderBookkeeping();
+    return JSON.stringify({html, before, after:JSON.stringify(state.bookkeeping)});
+  })()`, context));
+  assert.equal(result.before,result.after);
+  assert.match(result.html,/<th class="record-project-heading">Project<\/th><th>Income \/ expense<\/th>/);
+  assert.match(result.html,/data-mobile-label="Project">Test project<\/td><td data-mobile-label="Income \/ expense">Customer payment<\/td>\s*<td data-mobile-label="Details">Invoice INV-PRIVATE/);
+  assert.match(result.html,/Not allocated/);
+  assert.match(result.html,/payments received ahead of work may be customer advances/i);
+  assert.doesNotMatch(result.html,/data-entry-id="paid"/);
+  assert.match(result.html,/2024-12-01<div class="field-help">Before bookkeeping opening<\/div>/);
+});
+
+function customerPaymentContext() {
+  const context = adjustmentContext();
+  vm.runInContext(`
+    state.projects = [{...state.projects[0],sourceInvoiceId:'invoice',name:'Linked project'}];
+    state = hydrateState(state);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+  `, context);
+  return context;
+}
+
+test('bookkeeping customer payments update invoices, project totals, history and reports once', async () => {
+  const context = customerPaymentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const before = bookkeepingData(state,period,'2025-01-31');
+    const project = state.projects[0];
+    const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'customer-payment'},reportValidity:()=>true,
+      values:{projectId:project.id,mode:'Bank Transfer',accountId:'bank1',date:'2025-01-12',amount:'32',description:'Bank receipt'}});
+    const data = bookkeepingData(state,period,'2025-01-31');
+    bookkeepingTab = 'entries';
+    const receipt = state.invoices[0].payments.find((item) => item.note === 'Bank receipt');
+    return JSON.stringify({saved,receipt,uploads,lastMessage,bank:data.balances.get('bank1')-before.balances.get('bank1'),
+      collections:data.collectionsCents-before.collectionsCents,other:data.otherIncomeCents-before.otherIncomeCents,
+      project:projectFinancials(state.projects[0]).payments.some((item) => item.id === receipt?.id),
+      allocation:invoicePaymentAccountId(state.bookkeeping,'invoice',receipt?.id),
+      history:renderBookkeeping(),report:renderBookkeepingReport('collection',period),
+      persisted:remoteData.invoices[0].payments.some((item) => item.id === receipt?.id)});
+  })()`, context));
+  assert.equal(result.saved,true,result.lastMessage);
+  assert.equal(result.receipt.amount,32);
+  assert.equal(result.bank,3200);
+  assert.equal(result.collections,3200);
+  assert.equal(result.other,0);
+  assert.equal(result.project,true);
+  assert.equal(result.allocation,'bank1');
+  assert.equal(result.persisted,true);
+  assert.equal(result.uploads,1);
+  assert.match(result.history,/Customer payment/);
+  assert.match(result.report,/INV-PRIVATE/);
+});
+
+test('reconciling income creates or matches one invoice receipt and retains the original entry', async () => {
+  for (const match of [false,true]) {
+    const context = customerPaymentContext();
+    context.match = match;
+    const result = JSON.parse(await vm.runInContext(`(async () => {
+      const project = state.projects[0];
+      const original = makeEntry('income','old-income',{date:'2025-01-10',accountId:'bank1',
+        amountCents:match ? 2000 : 3200,projectId:project.id,projectName:project.name,
+        ledgerAccountId:'other-income',ledgerAccountName:'Other income'});
+      state.bookkeeping = normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,original]});
+      remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+      const before = bookkeepingData(state,period,'2025-01-31');
+      const beforeCount = state.invoices[0].payments.length;
+      const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'reconcile-income'},reportValidity:()=>true,
+        values:{entryId:'old-income',paymentId:match ? 'paid' : 'new',mode:'Bank Transfer'}});
+      const data = bookkeepingData(state,period,'2025-01-31');
+      const reversal = state.bookkeeping.entries.find((item) => item.type === 'void' && item.targetId === 'old-income');
+      return JSON.stringify({saved,uploads,lastMessage,confirmation,reversal,
+        original:sameJsonData(original,state.bookkeeping.entries.find((item) => item.id === 'old-income')),
+        paymentCount:state.invoices[0].payments.length-beforeCount,
+        bank:data.balances.get('bank1')-before.balances.get('bank1'),
+        other:data.otherIncomeCents-before.otherIncomeCents,
+        account:invoicePaymentAccountId(state.bookkeeping,'invoice',reversal?.paymentId),
+        receiptCount:data.receiptHistory.filter((item) => item.paymentId === reversal?.paymentId).length});
+    })()`, context));
+    assert.equal(result.saved,true,result.lastMessage);
+    assert.equal(result.original,true);
+    assert.equal(result.reversal.sourceId,'customer-payment-reconciliation');
+    assert.equal(result.paymentCount,match ? 0 : 1);
+    assert.equal(result.bank,match ? -2000 : 0);
+    assert.equal(result.other,match ? -2000 : -3200);
+    assert.equal(result.account,'bank1');
+    assert.equal(result.receiptCount,1);
+    assert.equal(result.uploads,1);
+    assert.match(result.confirmation,/past P&L, liabilities and balances may change/);
+  }
+});
+
+test('customer payment reconciliation rejects mismatches, duplicate links and stale changes', async () => {
+  for (const scenario of ['amount','account','duplicate','stale','stale-shadow','permissions']) {
+    const context = customerPaymentContext();
+    context.scenario = scenario;
+    const result = JSON.parse(await vm.runInContext(`(async () => {
+      const project = state.projects[0];
+      const original = makeEntry('income','old-income',{date:'2025-01-10',accountId:scenario === 'account' ? 'cash' : 'bank1',
+        amountCents:scenario === 'amount' ? 2100 : 2000,projectId:project.id,projectName:project.name,
+        ledgerAccountId:'other-income',ledgerAccountName:'Other income'});
+      const entries = [...state.bookkeeping.entries,original];
+      if (scenario === 'duplicate') entries.push(makeEntry('void','old-link',{targetId:'salary',
+        invoiceId:'invoice',paymentId:'paid',sourceId:'customer-payment-reconciliation'}));
+      state.bookkeeping = normalizeBookkeeping({...state.bookkeeping,entries});
+      remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+      if (scenario === 'stale' || scenario === 'stale-shadow') {
+        if (scenario === 'stale-shadow') state.invoices[0].updatedAt = '2099-01-01T00:00:00.000Z';
+        remoteData.invoices[0].payments.push({id:'another',date:'2025-01-10',amount:3,mode:'Cash',note:''});
+      }
+      if (scenario === 'permissions') hasPermission = (permission) => permission !== 'invoices.edit';
+      const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'reconcile-income'},reportValidity:()=>true,
+        values:{entryId:'old-income',paymentId:'paid'}});
+      return JSON.stringify({saved,uploads,lastMessage});
+    })()`, context));
+    assert.notEqual(result.saved,true,scenario);
+    assert.equal(result.uploads,0,scenario);
+    assert.match(result.lastMessage,/same amount and date|different account|already been linked|changed elsewhere|invoice editor/i,scenario);
+  }
+});
+
+test('reconciliation preserves a source message and rejects conflicting sources', async () => {
+  for (const conflict of [false,true]) {
+    const context = customerPaymentContext();
+    context.conflict = conflict;
+    const result = JSON.parse(await vm.runInContext(`(async () => {
+      const project = state.projects[0];
+      const original = makeEntry('income','old-income',{date:'2025-01-10',accountId:'bank1',amountCents:2000,
+        projectId:project.id,projectName:project.name,ledgerAccountId:'other-income',ledgerAccountName:'Other income',sourceId:'wa:income'});
+      const entries = state.bookkeeping.entries.map((entry) => entry.id === 'allocation' && conflict
+        ? {...entry,sourceId:'wa:other'} : entry);
+      state.bookkeeping = normalizeBookkeeping({...state.bookkeeping,entries:[...entries,original]});
+      remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+      const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'reconcile-income'},reportValidity:()=>true,
+        values:{entryId:'old-income',paymentId:'paid'}});
+      return JSON.stringify({saved,uploads,lastMessage,source:bookkeepingSourceEntry(state.bookkeeping,'wa:income')});
+    })()`, context));
+    assert.equal(result.uploads,conflict ? 0 : 1);
+    if (conflict) assert.match(result.lastMessage,/different source messages/);
+    else {
+      assert.equal(result.saved,true,result.lastMessage);
+      assert.equal(result.source.type,'allocation');
+      assert.equal(result.source.paymentId,'paid');
+    }
+  }
+});
+
+test('reconciliation shows matching account details and allocates an unassigned receipt', async () => {
+  const context = customerPaymentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const project = state.projects[0];
+    state.invoices[0].payments.push({id:'unassigned',date:'2025-01-12',amount:32,mode:'UPI',note:'Reference 123'});
+    const original = makeEntry('income','old-income',{date:'2025-01-12',accountId:'bank1',amountCents:3200,
+      projectId:project.id,projectName:project.name,ledgerAccountId:'other-income',ledgerAccountName:'Other income'});
+    state.bookkeeping = normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,original]});
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    bookkeepingTab = 'entries';
+    const html = renderBookkeeping();
+    const before = bookkeepingData(state,period,'2025-01-31');
+    const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'reconcile-income'},reportValidity:()=>true,
+      values:{entryId:'old-income',paymentId:'unassigned'}});
+    const after = bookkeepingData(state,period,'2025-01-31');
+    return JSON.stringify({html,saved,lastMessage,bank:after.balances.get('bank1')-before.balances.get('bank1'),
+      account:invoicePaymentAccountId(state.bookkeeping,'invoice','unassigned')});
+  })()`,context));
+  assert.match(result.html,/UPI · Not allocated · .*Reference 123/);
+  assert.equal(result.saved,true,result.lastMessage);
+  assert.equal(result.bank,0);
+  assert.equal(result.account,'bank1');
+});
+
+test('receipt history includes undated and future payments without changing current collection totals', () => {
+  const context = customerPaymentContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state.invoices[0].payments.push({id:'missing-date',date:'',amount:3,mode:'Cash',note:''},
+      {id:'future',date:'2099-01-01',amount:4,mode:'Cash',note:''});
+    const data = bookkeepingData(state,period,'2025-01-31');
+    bookkeepingTab = 'entries';
+    return JSON.stringify({html:renderBookkeeping(),ids:data.receipts.map((item) => item.paymentId),
+      all:data.receiptHistory.map((item) => item.paymentId),collections:data.collectionsCents});
+  })()`,context));
+  assert.ok(result.all.includes('missing-date'));
+  assert.ok(result.all.includes('future'));
+  assert.ok(!result.ids.includes('missing-date') && !result.ids.includes('future'));
+  assert.equal(result.collections,2000);
+  assert.match(result.html,/Date">Not recorded/);
+  assert.match(result.html,/2099-01-01/);
+});
+
+test('customer receipt saves respect closed balances and do not claim unverified uploads succeeded', async () => {
+  for (const scenario of ['closed','unverified']) {
+    const context = customerPaymentContext();
+    context.scenario = scenario;
+    const result = JSON.parse(await vm.runInContext(`(async () => {
+      if (scenario === 'closed') {
+        const close = makeEntry('day-close','close',{date:'2025-01-15',counts:[{accountId:'bank1',cents:0}]});
+        state.bookkeeping = normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,close]});
+      }
+      remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+      if (scenario === 'unverified') uploadDriveFile = async () => { uploads++; };
+      const saved = await saveBookkeepingCustomerPayment({dataset:{bookkeepingForm:'customer-payment'},reportValidity:()=>true,
+        values:{projectId:state.projects[0].id,mode:'Bank Transfer',accountId:'bank1',date:'2025-01-12',amount:'32'}});
+      return JSON.stringify({saved,uploads,lastMessage,payments:state.invoices[0].payments.length});
+    })()`,context));
+    assert.equal(result.saved,false);
+    assert.equal(result.uploads,scenario === 'closed' ? 0 : 1);
+    assert.match(result.lastMessage,scenario === 'closed' ? /Books are closed/ : /save was not confirmed/);
+    assert.equal(result.payments,3);
+  }
 });
 
 test('asset purchases are depreciated straight-line, sold or written off, and keep the balance sheet balanced', () => {
@@ -966,15 +1350,18 @@ test('bookkeeping hides invoice details from accountants and financial reports f
     state.settings.roleAssignments = [{email:driveAccountEmail,role:'accountant'}];
     bookkeepingTab = 'accounts';
     const collection = renderBookkeeping();
+    bookkeepingTab = 'entries';
+    const entries = renderBookkeeping();
     businessReportPeriod = period;
     businessReportTab = 'collection';
     const report = renderReports();
     state.settings.roleAssignments[0].role = 'viewer';
     const viewer = renderReports();
-    return JSON.stringify({collection,report,viewer});
+    return JSON.stringify({collection,entries,report,viewer});
   })()`, context));
   assert.match(result.collection, /2 invoice payment\(s\) have no received-in account\. Account balances/);
-  assert.doesNotMatch(result.collection + result.report, /INV-PRIVATE|Private Customer/);
+  assert.doesNotMatch(result.collection + result.entries + result.report, /INV-PRIVATE|Private Customer/);
+  assert.match(result.entries, /Invoice access required/);
   assert.doesNotMatch(result.viewer, /data-report-tab="collection"|data-report-tab="balance-sheet"/);
 });
 
@@ -2005,7 +2392,7 @@ test('one entry form records expenses, income and liabilities against ledger acc
   assert.match(result.html, /Income: Other income/);
   assert.match(result.html, /Liability received: Loans and borrowings/);
   assert.match(result.html, /Liability paid back: Loans and borrowings/);
-  assert.ok(result.html.includes(`Project: ${result.projectName}`));
+  assert.ok(result.html.includes(`data-mobile-label="Project">${result.projectName}</td>`));
   assert.match(result.html, /Expense: Salary expense/);
 });
 
@@ -2423,7 +2810,7 @@ test('ledger account sync preserves independent additions and disabled accounts 
   assert.match(result.conflict, /conflicting changes/);
 });
 
-test('expense sub-head settings validate assignments, disabled records and failed saves', () => {
+test('expense header settings validate assignments, disabled records and failed saves', () => {
   const context = appContext();
   context.FormData = class {
     constructor(form) { this.values = form.values; }
@@ -2451,8 +2838,8 @@ test('expense sub-head settings validate assignments, disabled records and faile
       html:renderExpenseCategorySettings(),old:hydrateState(old).settings.expenseSubheads});
   })()`, context));
   assert.match(result.duplicate, /unique/);
-  assert.match(result.invalid, /available expense sub-head/);
-  assert.match(result.disabled, /available expense sub-head/);
+  assert.match(result.invalid, /available expense header/);
+  assert.match(result.disabled, /available expense header/);
   assert.equal(result.retained, result.headId);
   assert.equal(result.rollback, true);
   assert.match(result.denied, /Only an Admin/);
@@ -2460,7 +2847,7 @@ test('expense sub-head settings validate assignments, disabled records and faile
   assert.deepEqual(result.old, []);
 });
 
-test('an existing Expense account can be assigned to a sub-head from the ledger list', () => {
+test('an existing Expense account can be assigned to a header from the ledger list', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     state=makeDefaultState(); hasPermission=()=>true; saveState=()=>true; showView=()=>{};
@@ -2483,13 +2870,13 @@ test('an existing Expense account can be assigned to a sub-head from the ledger 
   assert.doesNotMatch(result.html, /<option value="old"/);
   assert.equal(result.saved.expenseSubheadId, 'admin');
   assert.equal(result.saved.name.length > 0, true);
-  assert.match(result.disabled, /available expense sub-head/);
+  assert.match(result.disabled, /available expense header/);
   assert.match(result.notExpense, /Expense account is unavailable/);
   assert.equal(result.rollback, true);
   assert.equal(result.cleared.expenseSubheadId, undefined);
 });
 
-test('a new ledger account enables useful life only for Asset and sub-head only for Expense', () => {
+test('a new ledger account enables useful life only for Asset and header only for Expense', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     state=makeDefaultState();
@@ -2503,7 +2890,7 @@ test('a new ledger account enables useful life only for Asset and sub-head only 
   assert.doesNotMatch(result.existing, /name="lifeYears"[^>]*disabled/);
 });
 
-test('profit and loss uses current expense sub-heads without changing historical names or totals', () => {
+test('profit and loss uses current expense headers without changing historical names or totals', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     ${bookkeepingFixture}
@@ -2526,10 +2913,10 @@ test('profit and loss uses current expense sub-heads without changing historical
   assert.doesNotMatch(result.after, /Administration<\/strong>/);
   assert.match(result.after, /Vendor bills \(project costs, by bill date\)<\/td><td>₹50\.00/);
   for (const html of [result.before, result.after]) assert.match(html, /Total expenses<\/strong><\/td><td><strong>₹72\.50/);
-  assert.match(result.missing, /missing sub-head/);
+  assert.match(result.missing, /missing header/);
 });
 
-test('expense sub-head sync preserves independent edits and rejects conflicting changes', () => {
+test('expense header sync preserves independent edits and rejects conflicting changes', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     const first=makeDefaultState(), second=makeDefaultState();

@@ -749,7 +749,8 @@ test('expense sub-head settings are readable by bookkeeping and writable only wi
   await db.query('insert into auth.users values ($1)', [designer]);
   await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
   const settings = {expenseCategories:[{id:'rent',expenseSubheadId:'admin'}],
-    expenseSubheads:[{id:'admin',name:'Administration',active:true,updatedAt:''}]};
+    expenseSubheads:[{id:'admin',name:'Administration',active:true,updatedAt:''}],
+    expenseGuide:{revision:'guide-1',ancestors:[],title:'Guide',vendorNote:'Vendor note',accent:'blue',examples:{rent:'Rent example'}}};
   await asUser(db, admin);
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({version:1,settings})]);
   await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view","bookkeeping":"edit"}')`);
@@ -763,6 +764,10 @@ test('expense sub-head settings are readable by bookkeeping and writable only wi
   const patch = access.writeData({settings}, {invoices:'view',bookkeeping:'view',settings:'edit'});
   assert.deepEqual(patch.settings, settings);
   await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify(patch)]);
+  await asUser(db,admin);
+  const olderSettings = {...settings}; delete olderSettings.expenseGuide;
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({version:1,settings:olderSettings})]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings.expenseGuide,settings.expenseGuide);
 });
 
 test('unsupported roles and conflicting real/demo memberships fail closed', async (t) => {
@@ -1096,6 +1101,41 @@ test('stock register access is scoped and stock history survives old clients and
     [JSON.stringify({...data,workspaceResetId:'reset',inventory:{items:[],movements:[]}})]);
 });
 
+test('only Admin can reset stock movements and stale clients cannot restore them', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const editor = '99999999-9999-4999-8999-999999999999';
+  await db.query('insert into auth.users values ($1)',[editor]);
+  await asUser(db,admin);
+  await db.query(`select public.quote_studio_configure_role('stock-editor','Stock editor','{"inventory":"edit"}')`);
+  await db.exec('reset role');
+  await db.query("insert into public.quote_studio_members values ($1,'real','stock-editor')",[editor]);
+  const inventory = {items:[{id:'p',name:'Plywood',category:'Plywood',unit:'sheets'}],
+    movements:[{id:'m',itemId:'p',type:'opening',quantity:2000,date:'2026-01-01',createdAt:'2026-01-01T10:00:00Z',project:'',notes:'',actor:'User'}],
+    prices:[{id:'price',itemId:'p',amount:245000,date:'2026-01-01',createdAt:'2026-01-01T10:00:00Z',actor:'User'}]};
+  const initial = {workspaceResetId:'',quotes:[{id:'unchanged'}],inventory};
+  await asUser(db,admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',[JSON.stringify(initial)]);
+  const reset = {...inventory,movements:[],resetId:'stock-reset-unique'};
+  await asUser(db,editor);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({inventory:reset})]),/Only Admin/);
+  await asUser(db,admin);
+  for (const invalid of [{...reset,items:[]},{...reset,prices:[]},{...reset,movements:inventory.movements}]) {
+    await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({...initial,inventory:invalid})]),/Only Admin/);
+  }
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({...initial,inventory:reset})]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({...initial,inventory:reset})]),/Workspace changed/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify(initial)]),/Only Admin/);
+  await asUser(db,editor);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({inventory})]),/Only Admin/);
+  const next = {...reset,movements:[{...inventory.movements[0],id:'new'}]};
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({inventory:next})]);
+  await asUser(db,admin);
+  const saved = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(saved.inventory,next);
+  assert.deepEqual(saved.quotes,initial.quotes);
+});
+
 test('bookkeeping editors append entries but cannot reset or rewrite financial history',async (t) => {
   const db = await database();
   t.after(()=>db.close());
@@ -1121,6 +1161,51 @@ test('bookkeeping editors append entries but cannot reset or rewrite financial h
   const next = {...book,entries:[...book.entries,{...book.entries[0],id:'next-expense'}]};
   await db.query("select public.quote_studio_save_workspace(1,$1::jsonb)",[JSON.stringify({bookkeeping:next})]);
   assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.bookkeeping,next);
+  const bill = {id:'bill',type:'bill',date:'2026-01-03',createdAt:'2026-01-03T12:00:00Z',
+    accountId:'',toAccountId:'',billId:'',invoiceId:'',paymentId:'',targetId:'',party:'Vendor',description:'Original',amountCents:1000};
+  const payment = {...bill,id:'payment',type:'vendor-payment',billId:'bill',accountId:'cash',amountCents:400};
+  const withBill = {...next,entries:[...next.entries,bill,payment]};
+  await db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify({bookkeeping:withBill})]);
+  const voidBill = {...bill,id:'void-bill',type:'void',targetId:'bill',amountCents:0};
+  const voidPayment = {...voidBill,id:'void-payment',targetId:'payment'};
+  const correctedBill = {...bill,id:'corrected',amountCents:1200,sourceId:'bill-correction:bill'};
+  const repostedPayment = {...payment,id:'reposted',billId:'corrected'};
+  const corrected = {...withBill,entries:[...withBill.entries,voidBill,voidPayment,correctedBill,repostedPayment]};
+  await db.query('select public.quote_studio_save_workspace(3,$1::jsonb)',[JSON.stringify({bookkeeping:corrected})]);
+  await asUser(db,admin);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.bookkeeping,corrected);
+});
+
+test('finance editors can save invoice receipts and bookkeeping reconciliation together', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const editor = '99999999-9999-4999-8999-999999999999';
+  await db.query('insert into auth.users values ($1)',[editor]);
+  await asUser(db,admin);
+  await db.query(`select public.quote_studio_configure_role('finance','Finance','{"bookkeeping":"edit","invoices":"edit","projects":"view"}')`);
+  await db.exec('reset role');
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','finance')",[editor]);
+  const oldEntry = {id:'income',type:'income',date:'2026-01-02',createdAt:'2026-01-02T12:00:00Z',
+    accountId:'bank1',toAccountId:'',billId:'',invoiceId:'',paymentId:'',targetId:'',party:'Customer',description:'',amountCents:3200000};
+  const book = {version:1,openingDate:'2026-01-01',currency:'INR',
+    accounts:['bank1','bank2','cash'].map((id) => ({id,name:id,openingCents:0})),entries:[oldEntry]};
+  const invoice = {id:'invoice',number:'INV-1',payments:[]};
+  const projects = [{id:'project',name:'Project',sourceInvoiceId:'invoice'}];
+  await asUser(db,admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',
+    [JSON.stringify({bookkeeping:book,invoices:[invoice],projects})]);
+  const receipt = {id:'receipt',date:'2026-01-02',amount:32000,mode:'Bank Transfer',note:''};
+  const reversal = {...oldEntry,id:'reverse',type:'void',accountId:'',amountCents:0,targetId:'income',
+    invoiceId:'invoice',paymentId:'receipt',sourceId:'customer-payment-reconciliation'};
+  const allocation = {...reversal,id:'allocation',type:'allocation',accountId:'bank1',targetId:'',sourceId:''};
+  const nextBook = {...book,entries:[oldEntry,reversal,allocation]};
+  await asUser(db,editor);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',
+    [JSON.stringify({bookkeeping:nextBook,invoices:[{...invoice,payments:[receipt]}]})]);
+  const data = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data;
+  assert.deepEqual(data.bookkeeping,nextBook);
+  assert.deepEqual(data.invoices[0].payments,[receipt]);
+  assert.deepEqual(data.projects,projects);
 });
 
 test('upgrade retains legacy users, data and unrelated database objects', async (t) => {
