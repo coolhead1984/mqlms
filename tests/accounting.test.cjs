@@ -577,7 +577,7 @@ test('demo bookkeeping sample fill creates every ledger account and entry type w
   })()`, context));
   assert.equal(result.ledgers, true);
   assert.deepEqual(result.types, ['allocation', 'asset-buy', 'asset-sell', 'bill', 'day-close', 'expense', 'income', 'liability-in', 'liability-out',
-    'owner-in', 'owner-out', 'transfer', 'vendor-payment', 'void']);
+    'opening-asset', 'opening-liability', 'opening-stock', 'owner-in', 'owner-out', 'transfer', 'vendor-payment', 'void']);
   assert.equal(result.accounts, 4);
   assert.equal(result.oldDues, true);
   assert.equal(result.negative, false);
@@ -1736,8 +1736,117 @@ test('opening cash journal is not misclassified as period cash flow', () => {
       at:'', actor:'', actorEmail:'', lines:[{accountId:'cash',amountCents:100},{accountId:'equity',amountCents:-100}]
     }], []);
   `, context);
-  assert.throws(() => vm.runInContext("ledgerStatements(data,'INR','2026-01-01','2026-01-31')", context), /opening balance falls inside/i);
+  assert.equal(vm.runInContext("ledgerStatements(data,'INR','2026-01-01','2026-01-31').openingCash", context), 100);
+  assert.throws(() => vm.runInContext("ledgerStatements(data,'INR','2025-12-31','2026-01-31')", context), /opening balance falls inside/i);
   assert.equal(vm.runInContext("ledgerStatements(data,'INR','2026-01-02','2026-01-31').openingCash", context), 100);
+});
+
+test('opening stock, assets and liabilities balance without affecting opening profit or cash', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.invoices=[]; state.projects=[];
+    const opening = (type,id,fields={}) => makeEntry(type,id,{date:book.openingDate,...fields});
+    const stock=opening('opening-stock','stock',{amountCents:4000});
+    const asset=opening('opening-asset','asset',{ledgerAccountId:'computer',ledgerAccountName:'Computer',amountCents:12000,lifeMonths:12});
+    const loan=opening('opening-liability','loan',{ledgerAccountId:'loans',ledgerAccountName:'Loans',amountCents:7000,sourceId:'opening-liability:loans'});
+    const repayment=makeEntry('liability-out','repayment',{accountId:'bank1',ledgerAccountId:'loans',ledgerAccountName:'Loans',amountCents:2000});
+    state.bookkeeping=normalizeBookkeeping({...book,entries:[stock,asset,loan,repayment]});
+    const data=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
+    const html=renderBookkeepingReport('balance-sheet',period);
+    const sale=makeEntry('asset-sell','sale',{date:'2025-01-31',accountId:'bank1',assetId:'asset',amountCents:9000,ledgerAccountId:'computer',ledgerAccountName:'Computer'});
+    const sold=bookkeepingData({...state,bookkeeping:normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,sale]})},
+      {preset:'all',start:'',end:''},'2025-01-31');
+    let conflict='';
+    try { normalizeBookkeeping({...state.bookkeeping,entries:[...state.bookkeeping.entries,{...loan,id:'second'}]}); } catch (e) { conflict=e.message; }
+    return JSON.stringify({cash:data.balances.get('bank1'),stock:data.openingStockCents,
+      openingAsset:data.openingAssetsCents,openingLiability:data.openingLiabilitiesCents,liability:data.liabilitiesCents,
+      depreciation:data.depreciationCents,asset:data.assetBookCents,html,sold:sold.assetBookCents,conflict});
+  })()`, context));
+  assert.equal(result.cash, 8000);
+  assert.equal(result.stock, 4000);
+  assert.equal(result.openingAsset, 12000);
+  assert.equal(result.openingLiability, 7000);
+  assert.equal(result.liability, 5000);
+  assert.equal(result.asset, 12000 - result.depreciation);
+  assert.match(result.html, /Opening stock \(manual value\)/);
+  assert.match(result.html, /Balanced/);
+  assert.equal(result.sold, 0);
+  assert.match(result.conflict, /conflicting/);
+});
+
+test('financial opening balances post once without duplicating existing account history', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const data=hydrateState(makeDefaultState());
+    const values={date:'2025-01-01',currency:'INR',bank:'100',cash:'20',stock:'30',
+      stockAccount:'other-asset',asset:'10',assetAccount:'other-asset',liability:'40',liabilityAccount:'tax-payable'};
+    const read=(key)=>values[key] || '';
+    const journal=ledgerOpeningJournal(data,read);
+    data.ledgerJournals=normalizeLedgerJournals([journal],data.ledgerAccounts);
+    const report=ledgerStatements(data,'INR','2025-01-01','2025-01-31');
+    let duplicate='';
+    try { ledgerOpeningJournal(data,read); } catch (e) { duplicate=e.message; }
+    data.ledgerJournals=[];
+    data.invoices=[{id:'invoice',number:'INV',snapshot:{issueDate:'2024-12-01',
+      companyDetails:{currency:'INR'},presentationPackageId:'silver',discountPercent:0,taxRate:0,
+      items:[{type:'item',quantity:1,sft:1,pricingBasis:'piece',rates:{silver:100}}]},
+      payments:[{date:'2024-12-02',amount:10}]}];
+    let invoiceConflict='';
+    try { ledgerOpeningJournal(data,read); } catch (e) { invoiceConflict=e.message; }
+    return JSON.stringify({cash:report.openingCash,asset:report.assets,liability:report.liabilities,
+      equity:report.equity,profit:report.profit,closing:report.closingCash,duplicate,invoiceConflict});
+  })()`, context));
+  assert.deepEqual({cash:result.cash,asset:result.asset,liability:result.liability,equity:result.equity,profit:result.profit,closing:result.closing},
+    {cash:12000,asset:16000,liability:4000,equity:12000,profit:0,closing:12000});
+  assert.match(result.duplicate, /already has postings/);
+  assert.match(result.invoiceConflict, /already has postings/);
+});
+
+test('opening balance forms save and correct bookkeeping balances without creating cash entries', async () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values; } get(key) { return this.values[key]; } };
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    ${bookkeepingFixture}
+    state.invoices=[];state.projects=[];
+    state.bookkeeping=normalizeBookkeeping({...book,entries:[]});
+    state.settings.expenseCategories.push({id:'asset-ledger',name:'Equipment',type:'asset',active:true,updatedAt:'',lifeYears:3});
+    currentRole=()=> 'admin';roleForSettings=()=> 'admin';hasPermission=()=>true;driveHistoryReady=true;
+    showToast=()=>{};commitSharedChange=async (apply)=>{apply(state);return true;};
+    const form=(type,values)=>({dataset:{openingItemForm:type},values,reportValidity:()=>true});
+    await saveBookkeepingOpeningItem(form('opening-stock',{amount:'40'}));
+    await saveBookkeepingOpeningItem(form('opening-asset',{amount:'120',ledgerAccountId:'asset-ledger',description:'Existing machine',lifeMonths:'12'}));
+    await saveBookkeepingOpeningItem(form('opening-liability',{amount:'70',ledgerAccountId:'loans'}));
+    await saveBookkeepingOpeningItem(form('opening-liability',{amount:'50',ledgerAccountId:'loans'}));
+    const data=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
+    return JSON.stringify({stock:data.openingStockCents,asset:data.openingAssetsCents,liability:data.openingLiabilitiesCents,
+      cash:data.balances.get('bank1'),voids:state.bookkeeping.entries.filter((entry)=>entry.type==='void').length,
+      form:renderBookkeepingOpeningItems(state.bookkeeping,true,true)});
+  })()`, context));
+  assert.equal(result.stock, 4000);
+  assert.equal(result.asset, 12000);
+  assert.equal(result.liability, 5000);
+  assert.equal(result.cash, 10000);
+  assert.equal(result.voids, 1);
+  assert.match(result.form, /Existing machine/);
+  assert.match(result.form, /Stock Register movements and prices do not update/);
+});
+
+test('financial statement opening forms are reachable only for Admins from bookkeeping', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeSampleHistory(makeDefaultState());state.ledgerEnabled=true;driveHistoryReady=true;
+    currentRole=()=> 'admin';hasPermission=()=>true;bookkeepingTab='financial-statements';
+    const admin=renderBookkeeping();
+    currentRole=()=> 'designer';hasPermission=(permission)=>permission!=='*';bookkeepingTab='financial-statements';
+    const staff=renderBookkeeping();
+    return JSON.stringify({admin,staff,staffTab:bookkeepingTab});
+  })()`, context));
+  assert.match(result.admin, /data-book-tab="financial-statements"/);
+  assert.match(result.admin, /id="ledgerOpeningForm"/);
+  assert.match(result.admin, /id="ledgerAccountForm"/);
+  assert.doesNotMatch(result.staff, /id="ledgerOpeningForm"|data-book-tab="financial-statements"/);
+  assert.equal(result.staffTab, 'accounts');
 });
 
 test('journal validation rejects unbalanced lines and unclassified cash movements', () => {
@@ -1850,7 +1959,8 @@ test('both sample paths use the configured ledger accounts for expenses, income 
       const ledger = sample.bookkeeping.entries.filter((entry) => entry.ledgerAccountId);
       return {
         accounts:ledger.every((entry) => sample.settings.expenseCategories.some((account) =>
-          account.id === entry.ledgerAccountId && account.name === entry.ledgerAccountName && account.type === entry.type.split('-')[0])),
+          account.id === entry.ledgerAccountId && account.name === entry.ledgerAccountName
+          && account.type === (entry.type.startsWith('opening-') ? entry.type.slice(8) : entry.type.split('-')[0]))),
         custom:ledger.filter((entry) => !entry.sourceId?.startsWith('balance-adjustment-'))
           .every((entry) => !defaultExpenseCategories().some((account) => account.id === entry.ledgerAccountId)),
         kinds:[...new Set(ledger.map((entry) => entry.type))].sort(),
@@ -1864,8 +1974,8 @@ test('both sample paths use the configured ledger accounts for expenses, income 
     }));
   })()`, context));
   for (const result of results) assert.deepEqual(result, {
-    accounts:true,custom:true,kinds:['asset-buy','expense','income','liability-in','liability-out'],vendorProjects:true,
-    spending:1601250,otherIncome:152500,liabilities:1500000,pending:500000,unallocated:0,workSplit:true
+    accounts:true,custom:true,kinds:['asset-buy','expense','income','liability-in','liability-out','opening-asset','opening-liability'],vendorProjects:true,
+    spending:1601250,otherIncome:152500,liabilities:1800000,pending:500000,unallocated:0,workSplit:true
   });
 });
 
@@ -2640,11 +2750,12 @@ test('ledger account settings support adding, renaming and disabling Income, Exp
   assert.match(result.otherType, /Income, Expense, Liability or Asset/);
   assert.equal(result.rollback, true);
   assert.match(result.denied, /Only an Admin/);
-  assert.deepEqual(result.types, ['expense', 'expense', 'expense', 'expense', 'expense', 'income', 'income', 'income', 'liability', 'liability']);
-  assert.deepEqual(result.defaults, [['vendor-expense', 'expense'], ['office-expense', 'expense'], ['salary', 'expense'],
+  assert.deepEqual(result.types, ['expense', 'expense', 'expense', 'expense', 'expense', 'expense', 'income', 'income', 'income', 'liability', 'liability']);
+  assert.deepEqual(result.defaults, [['general-expense', 'expense'], ['vendor-expense', 'expense'], ['office-expense', 'expense'], ['salary', 'expense'],
     ['other-income', 'income'], ['loans', 'liability'], ['bank-cash-adjustment-income', 'income'], ['bank-cash-adjustment-expense', 'expense']]);
   assert.deepEqual(result.earlier, [['vendor-expense', 'expense', true], ['rent', 'expense', false], ['payroll', 'expense', true],
-    ['other-income', 'income', true], ['loans', 'liability', true], ['bank-cash-adjustment-income', 'income', true], ['bank-cash-adjustment-expense', 'expense', true]]);
+    ['other-income', 'income', true], ['loans', 'liability', true], ['bank-cash-adjustment-income', 'income', true],
+    ['general-expense', 'expense', true], ['office-expense', 'expense', true], ['salary', 'expense', true], ['bank-cash-adjustment-expense', 'expense', true]]);
   assert.match(result.html, /Rent and utilities<\/strong><\/td>[\s\S]*?status-unpaid">Disabled</);
   assert.match(result.html, /Consultation fees<\/strong><\/td><td data-mobile-label="Type">Income[\s\S]*Bank loan<\/strong><\/td><td data-mobile-label="Type">Liability/);
   assert.doesNotMatch(result.html, /Vendor payment - project required|<option value="equity"/);
@@ -2704,7 +2815,8 @@ test('ledger account sync preserves independent additions and disabled accounts 
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
     const first=makeDefaultState(),second=makeDefaultState();
-    first.settings.expenseCategories[0]={...first.settings.expenseCategories[0],active:false,updatedAt:'2025-01-02T00:00:00.000Z'};
+    first.settings.expenseCategories=first.settings.expenseCategories.map((entry)=>entry.id==='vendor-expense'
+      ? {...entry,active:false,updatedAt:'2025-01-02T00:00:00.000Z'} : entry);
     first.settings.expenseCategories.push({id:'rent',name:'Rent',type:'expense',active:true,updatedAt:'2025-01-02T00:00:00.000Z'});
     second.settings.expenseCategories.push({id:'fees',name:'Fees',type:'income',active:true,updatedAt:'2025-01-03T00:00:00.000Z'});
     second.settings.updatedAt='2025-01-04T00:00:00.000Z';
@@ -2716,15 +2828,132 @@ test('ledger account sync preserves independent additions and disabled accounts 
     const again=mergeDriveData(mergeDriveData(merged,stale),earlier);
     let conflict='';
     const changed=JSON.parse(JSON.stringify(first.settings.expenseCategories));
-    changed[0].active=true;
+    changed.find((entry)=>entry.id==='vendor-expense').active=true;
     try{mergeExpenseCategories(first.settings.expenseCategories,changed);}catch(error){conflict=error.message;}
     return JSON.stringify({categories:again.settings.expenseCategories,conflict});
   })()`, context));
   assert.deepEqual(result.categories.map((entry) => [entry.id, entry.type]).sort(), [['bank-cash-adjustment-expense', 'expense'],
-    ['bank-cash-adjustment-income', 'income'], ['fees', 'income'], ['loans', 'liability'],
+    ['bank-cash-adjustment-income', 'income'], ['fees', 'income'], ['general-expense', 'expense'], ['loans', 'liability'],
     ['office-expense', 'expense'], ['other-income', 'income'], ['rent', 'expense'], ['salary', 'expense'], ['vendor-expense', 'expense']]);
   assert.equal(result.categories.find((entry) => entry.id === 'vendor-expense').active, false);
   assert.match(result.conflict, /conflicting changes/);
+});
+
+function ledgerDeletionContext(type) {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key] ?? null; }
+  };
+  context.testType = type;
+  vm.runInContext(`(() => {
+    ${bookkeepingFixture}
+    state.settings.expenseCategories.push({id:'custom',name:'Custom ledger',type:testType,active:true,updatedAt:'',
+      ...(testType==='asset'?{lifeYears:3}:{})});
+    if (testType==='asset') state.settings.expenseCategories.push({id:'replacement-asset',name:'Other assets',type:'asset',active:true,updatedAt:'',lifeYears:0});
+    const linked = {ledgerAccountId:'custom',ledgerAccountName:'Custom ledger',accountId:'bank1',amountCents:1000};
+    if (testType==='expense') {
+      state.bookkeeping.entries.push(makeEntry('expense','custom-entry',{...linked,projectId:'project',projectName:'Project'}));
+      state.bookkeeping.entries.push(makeEntry('office-expense','legacy-entry',{accountId:'bank1',amountCents:100,
+        expenseCategoryId:'custom',expenseCategoryName:'Custom ledger'}));
+    }
+    if (testType==='income') state.bookkeeping.entries.push(makeEntry('income','custom-entry',linked));
+    if (testType==='liability') state.bookkeeping.entries.push(makeEntry('liability-in','custom-entry',linked));
+    if (testType==='asset') {
+      state.bookkeeping.entries.push(makeEntry('asset-buy','custom-entry',{...linked,lifeMonths:36}));
+      state.bookkeeping.entries.push(makeEntry('asset-sell','asset-sale',{...linked,assetId:'custom-entry',date:'2025-01-20',amountCents:500}));
+    }
+    state=hydrateState(state); driveHistoryReady=true; driveAccountEmail='admin@example.test';
+    const original=hydrateState(JSON.parse(JSON.stringify(state)));
+    let remoteData=hydrateState(JSON.parse(JSON.stringify(state))),uploads=0,lastMessage='',confirmation='';
+    const form={values:{id:'custom',replacementId:({expense:'general-expense',income:'other-income',liability:'loans',asset:'replacement-asset'})[testType]},
+      reportValidity:()=>true};
+    window.confirm=(message)=>{confirmation=message;return true;};
+    saveState=()=>true;showView=()=>{};showToast=(message)=>{lastMessage=message;};setDriveStatus=()=>{};
+    getDriveAccessToken=async()=> 'synthetic';
+    findOrCreateDriveFolder=async()=>({id:'folder'});findDriveFile=async()=>({id:'backup'});
+    loadDriveBackup=async()=>hydrateState(JSON.parse(JSON.stringify(remoteData)));
+    uploadDriveFile=async(_token,_folder,_name,contents)=>{uploads++;remoteData=JSON.parse(contents);};
+    globalThis.deleteTest={form,original,get remote(){return remoteData;},set remote(value){remoteData=value;},
+      get uploads(){return uploads;},get message(){return lastMessage;},get confirmation(){return confirmation;}};
+  })()`,context);
+  return context;
+}
+
+test('deleting user ledgers moves expense, income, liability and asset history without changing financial values', async () => {
+  for (const type of ['expense','income','liability','asset']) {
+    const context = ledgerDeletionContext(type);
+    assert.equal(await vm.runInContext('deleteExpenseCategory(deleteTest.form)',context),true,vm.runInContext('deleteTest.message',context));
+    const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+      const old=deleteTest.original, replacement=deleteTest.form.values.replacementId;
+      const source=old.bookkeeping.entries.filter((entry)=>entry.ledgerAccountId==='custom'||entry.expenseCategoryId==='custom');
+      const moved=state.bookkeeping.entries.filter((entry)=>source.some((item)=>item.id===entry.id));
+      const strip=(entry)=>{const copy={...entry};delete copy.ledgerAccountId;delete copy.ledgerAccountName;
+        delete copy.expenseCategoryId;delete copy.expenseCategoryName;return copy;};
+      const before=bookkeepingData(old,{preset:'all',start:'',end:''},'2025-01-31');
+      const after=bookkeepingData(state,{preset:'all',start:'',end:''},'2025-01-31');
+      let stale='';try{mergeDriveData(old,state);}catch(error){stale=error.message;}
+      return {source,moved,replacement,unchanged:sameJsonData(source.map(strip).sort((a,b)=>a.id.localeCompare(b.id)),
+        moved.map(strip).sort((a,b)=>a.id.localeCompare(b.id))),
+        balances:[...before.balances],afterBalances:[...after.balances],
+        totals:[before.directExpenseCents,before.otherIncomeCents,before.depreciationCents,before.assetGainCents,before.assetLossCents],
+        afterTotals:[after.directExpenseCents,after.otherIncomeCents,after.depreciationCents,after.assetGainCents,after.assetLossCents],
+        deleted:state.settings.deletedLedgerAccountIds,accounts:state.settings.expenseCategories.map((entry)=>entry.id),
+        reset:state.bookkeepingResetId,stale,uploads:deleteTest.uploads,message:deleteTest.message,confirmation:deleteTest.confirmation};
+    })())`,context));
+    assert.equal(result.unchanged,true,type);
+    assert.ok(result.moved.every((entry)=>(entry.ledgerAccountId || entry.expenseCategoryId)===result.replacement),type);
+    assert.deepEqual(result.afterBalances,result.balances,type);
+    assert.deepEqual(result.afterTotals,result.totals,type);
+    assert.deepEqual(result.deleted,['custom']);
+    assert.ok(!result.accounts.includes('custom'));
+    assert.match(result.reset,/^book-reset-/);
+    assert.match(result.stale,/Bookkeeping was reset/);
+    assert.match(result.confirmation,/Past report classifications may change/);
+    assert.equal(result.uploads,1);
+    assert.match(result.message,/deleted and history moved/);
+  }
+});
+
+test('ledger deletion protects system accounts, rejects wrong replacements and stale data, and keeps deletion history on merge', async () => {
+  const context = ledgerDeletionContext('expense');
+  const html = vm.runInContext(`ledgerDeletionForm(state.settings.expenseCategories.find((entry)=>entry.id==='custom'),state.settings.expenseCategories)`,context);
+  assert.match(html,/value="general-expense" selected/);
+  assert.match(html,/2 historical entries will move/);
+  assert.match(vm.runInContext(`ledgerDeletionForm(state.settings.expenseCategories.find((entry)=>entry.id==='general-expense'),state.settings.expenseCategories)`,context),/cannot be deleted/);
+  for (const id of ['general-expense','vendor-expense','office-expense','salary','other-income','loans','bank-cash-adjustment-income','bank-cash-adjustment-expense']) {
+    context.accountId=id;
+    await vm.runInContext("deleteTest.form.values.id=accountId;deleteExpenseCategory(deleteTest.form)",context);
+    assert.match(vm.runInContext('deleteTest.message',context),/cannot be deleted/);
+  }
+  await vm.runInContext("deleteTest.form.values.id='custom';deleteTest.form.values.replacementId='other-income';deleteExpenseCategory(deleteTest.form)",context);
+  assert.match(vm.runInContext('deleteTest.message',context),/same type/);
+  vm.runInContext("deleteTest.form.values.replacementId='general-expense';deleteTest.remote.settings.expenseCategories.find((item)=>item.id==='custom').name='Changed elsewhere'",context);
+  assert.equal(await vm.runInContext('deleteExpenseCategory(deleteTest.form)',context),false);
+  assert.equal(vm.runInContext('deleteTest.uploads',context),0);
+  assert.match(vm.runInContext('deleteTest.message',context),/changed elsewhere|conflicting changes/);
+  const fresh = ledgerDeletionContext('expense');
+  assert.equal(await vm.runInContext('deleteExpenseCategory(deleteTest.form)',fresh),true);
+  assert.equal(vm.runInContext(`(() => {
+    const stale=makeDefaultState();
+    stale.settings.expenseCategories.push({id:'custom',name:'Custom ledger',type:'expense',active:true,updatedAt:''});
+    return mergeDriveData(stale,state).settings.expenseCategories.some((item)=>item.id==='custom');
+  })()`,fresh),false);
+});
+
+test('ledger deletion allows unused custom accounts but refuses non-Admins and unconfirmed saves', async () => {
+  const context = ledgerDeletionContext('income');
+  vm.runInContext(`state.bookkeeping.entries=state.bookkeeping.entries.filter((entry)=>entry.ledgerAccountId!=='custom');
+    deleteTest.remote=hydrateState(JSON.parse(JSON.stringify(state)));
+    deleteTest.form.values.replacementId='';window.confirm=()=>false`,context);
+  await vm.runInContext('deleteExpenseCategory(deleteTest.form)',context);
+  assert.equal(vm.runInContext('deleteTest.uploads',context),0);
+  vm.runInContext("window.confirm=()=>true;roleForSettings=()=> 'designer'",context);
+  await vm.runInContext('deleteExpenseCategory(deleteTest.form)',context);
+  assert.match(vm.runInContext('deleteTest.message',context),/Only an Admin/);
+  vm.runInContext("roleForSettings=()=> 'admin'",context);
+  assert.equal(await vm.runInContext('deleteExpenseCategory(deleteTest.form)',context),true);
+  assert.equal(vm.runInContext("state.settings.expenseCategories.some((entry)=>entry.id==='custom')",context),false);
 });
 
 test('expense header settings validate assignments, disabled records and failed saves', () => {

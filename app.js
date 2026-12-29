@@ -98,6 +98,7 @@ const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability
 const ENTRY_PROJECT_NOT_NEEDED = 'Not needed for this entry';
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
 const BOOK_ASSET_TYPES = ['asset-buy', 'asset-sell'];
+const BOOK_OPENING_TYPES = ['opening-stock', 'opening-asset', 'opening-liability'];
 const BOOK_OWNER_ACCOUNT_ID = 'owner-account';
 const BOOK_OWNER_MODE = 'Owner account';
 const BOOK_OWNER_PAYMENT_TYPES = ['vendor-payment', ...LEGACY_EXPENSE_TYPES, ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'allocation'];
@@ -585,8 +586,10 @@ function permissionForInput(target) {
   if (target.closest('#projectForm') || target.closest('[data-phone-progress-form]')) return 'projects.edit';
   if (target.closest('[data-inventory-form]')) return 'inventory.edit';
   if (target.closest('[data-bank-config-form]')) return '*';
+  if (target.closest('[data-opening-item-form]')) return '*';
   if (target.closest('[data-bookkeeping-form]') || target.closest('[data-bookkeeping-asset]') || target.closest('[data-payment-inbox-form]') || target.closest('[data-payment-inbox-paste]')) return 'accounting.edit';
   if (target.closest('#ledgerAccountForm') || target.closest('[data-ledger-vendor-form]')) return 'settings.edit';
+  if (target.closest('#ledgerOpeningForm')) return '*';
   if (target.closest('#accountingForm') || target.closest('#ledgerJournalForm')) return 'accounting.edit';
   if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
   if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
@@ -595,6 +598,7 @@ function permissionForInput(target) {
   if (target.closest('#invoiceTeamSettingsForm')) return 'settings.edit';
   if (target.closest('#invoiceProcessSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
+  if (target.closest('[data-delete-ledger-form]')) return '*';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm') || target.closest('[data-phone-quick="payment"]')) return 'invoices.edit';
@@ -1000,11 +1004,20 @@ function bookkeepingAmount(value, allowZero = false) {
 }
 
 function defaultExpenseCategories() {
-  return [['vendor-expense', 'Vendor payment', 'expense'], ['office-expense', 'Office expense', 'expense'], ['salary', 'Salary expense', 'expense'],
+  return [['general-expense', 'General expense', 'expense'], ['vendor-expense', 'Vendor payment', 'expense'], ['office-expense', 'Office expense', 'expense'], ['salary', 'Salary expense', 'expense'],
     ['other-income', 'Other income', 'income'], ['loans', 'Loans and borrowings', 'liability'],
     ['bank-cash-adjustment-income', 'Bank/cash adjustment income', 'income'],
     ['bank-cash-adjustment-expense', 'Bank/cash adjustment expense', 'expense']]
     .map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: '' }));
+}
+
+function normalizeDeletedLedgerAccountIds(value) {
+  if (value === undefined) return [];
+  const protectedIds = new Set(defaultExpenseCategories().map((entry) => entry.id));
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || !id || id.length > 200 || protectedIds.has(id))) {
+    throw new Error('Ledger deletion history is invalid. Restore a valid workspace backup.');
+  }
+  return [...new Set(value)].sort();
 }
 
 function normalizeExpenseSubheads(value = []) {
@@ -1045,20 +1058,29 @@ function ledgerProjectRule(kind, ledger, heads = normalizeExpenseSubheads(state.
 }
 
 // Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense, Liability or Asset account.
-function normalizeExpenseCategories(value) {
+function normalizeExpenseCategories(value, deleted = []) {
   if (value === undefined) return defaultExpenseCategories();
   if (!Array.isArray(value)) throw new Error('Ledger accounts are invalid.');
-  let entries = value;
+  const deletedIds = new Set(normalizeDeletedLedgerAccountIds(deleted));
+  let entries = value.filter((entry) => !deletedIds.has(entry?.id));
   // Earlier versions only had expense categories typed as vendor, office or salary; they all become Expense accounts.
-  if (value.some((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type))) {
-    const used = (key) => new Set(value.map((entry) => String(entry?.[key] || '').trim().toLocaleLowerCase()));
+  if (entries.some((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type))) {
+    const used = (key) => new Set(entries.map((entry) => String(entry?.[key] || '').trim().toLocaleLowerCase()));
     const ids = used('id');
     const names = used('name');
-    entries = [...value.map((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type) ? { ...entry, type: 'expense' } : entry),
+    entries = [...entries.map((entry) => entry && LEGACY_EXPENSE_TYPES.includes(entry.type) ? { ...entry, type: 'expense' } : entry),
       ...defaultExpenseCategories().filter((entry) => entry.type !== 'expense' && !ids.has(entry.id) && !names.has(entry.name.toLocaleLowerCase()))];
   }
-  entries = [...entries,...defaultExpenseCategories().filter((account) => account.id.startsWith('bank-cash-adjustment-')
-    && !entries.some((entry) => entry?.id === account.id || String(entry?.name || '').trim().toLocaleLowerCase() === account.name.toLocaleLowerCase()))];
+  for (const account of defaultExpenseCategories()) {
+    if (entries.some((entry) => entry?.id === account.id)) continue;
+    const names = new Set(entries.map((entry) => String(entry?.name || '').trim().toLocaleLowerCase()));
+    if (account.id.startsWith('bank-cash-adjustment-') && names.has(account.name.toLocaleLowerCase())) continue;
+    let name = account.name;
+    for (let suffix = 1; names.has(name.toLocaleLowerCase()); suffix += 1) {
+      name = `${account.name} (system${suffix === 1 ? '' : ` ${suffix}`})`;
+    }
+    entries.push({ ...account, name });
+  }
   const categories = entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200
       || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80
@@ -1082,9 +1104,9 @@ function normalizeExpenseCategories(value) {
   return categories;
 }
 
-function mergeExpenseCategories(local, remote) {
+function mergeExpenseCategories(local, remote, deleted = []) {
   const categories = new Map();
-  for (const entry of [...normalizeExpenseCategories(remote), ...normalizeExpenseCategories(local)]) {
+  for (const entry of [...normalizeExpenseCategories(remote, deleted), ...normalizeExpenseCategories(local, deleted)]) {
     const previous = categories.get(entry.id);
     if (previous && (previous.type !== entry.type
       || (previous.updatedAt === entry.updatedAt && JSON.stringify(previous) !== JSON.stringify(entry)))) {
@@ -1092,7 +1114,7 @@ function mergeExpenseCategories(local, remote) {
     }
     if (!previous || entry.updatedAt > previous.updatedAt) categories.set(entry.id, entry);
   }
-  return normalizeExpenseCategories([...categories.values()]);
+  return normalizeExpenseCategories([...categories.values()], deleted);
 }
 
 function normalizeBookkeeping(value) {
@@ -1115,7 +1137,7 @@ function normalizeBookkeeping(value) {
   if (ids.has(BOOK_OWNER_ACCOUNT_ID)) throw new Error('Owner account is reserved for personal payments, not a business bank account.');
   const accountDates = new Map(accounts.map((account) => [account.id, account.openingDate || value.openingDate]));
   accountDates.set(BOOK_OWNER_ACCOUNT_ID, value.openingDate);
-  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'day-close'];
+  const types = ['bill', 'vendor-payment', ...LEGACY_EXPENSE_TYPES, 'transfer', 'owner-in', 'owner-out', 'allocation', 'void', ...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, ...BOOK_OPENING_TYPES, 'day-close'];
   const cashTypes = [...BOOK_MONEY_OUT_TYPES, ...BOOK_MONEY_IN_TYPES];
   const entries = value.entries.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || !types.includes(entry.type)
@@ -1142,7 +1164,7 @@ function normalizeBookkeeping(value) {
       links[key] = entry[key];
     }
     if (entry.lifeMonths !== undefined) {
-      if (entry.type !== 'asset-buy' || !Number.isInteger(entry.lifeMonths) || entry.lifeMonths < 0 || entry.lifeMonths > BOOK_ASSET_MAX_LIFE_YEARS * 12) invalid();
+      if (!['asset-buy', 'opening-asset'].includes(entry.type) || !Number.isInteger(entry.lifeMonths) || entry.lifeMonths < 0 || entry.lifeMonths > BOOK_ASSET_MAX_LIFE_YEARS * 12) invalid();
       links.lifeMonths = entry.lifeMonths;
     }
     if ((entry.counts !== undefined) !== (entry.type === 'day-close')) invalid();
@@ -1156,12 +1178,15 @@ function normalizeBookkeeping(value) {
     }
     if (entry.type === 'asset-buy' && (links.lifeMonths === undefined || entry.amountCents <= 0
       || (entry.date < value.openingDate ? entry.accountId !== '' : !ids.has(entry.accountId) && !ownerPayment))) invalid();
+    if (BOOK_OPENING_TYPES.includes(entry.type) && (entry.date !== value.openingDate || entry.accountId || entry.toAccountId
+      || entry.billId || entry.invoiceId || entry.paymentId || entry.targetId || entry.amountCents <= 0)) invalid();
+    if (entry.type === 'opening-asset' && links.lifeMonths === undefined) invalid();
     if (entry.type === 'asset-sell' && (!entry.assetId || (entry.amountCents > 0 ? !ids.has(entry.accountId) && !ownerPayment : entry.accountId !== ''))) invalid();
     if ((entry.assetId !== undefined) !== (entry.type === 'asset-sell')) invalid();
     if (entry.type === 'office-expense' && entry.projectId) invalid();
     if ((entry.expenseCategoryId !== undefined || entry.expenseCategoryName !== undefined) && (!entry.expenseCategoryId || !entry.expenseCategoryName
       || !LEGACY_EXPENSE_TYPES.includes(entry.type))) invalid();
-    const ledgerType = [...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES].includes(entry.type);
+    const ledgerType = [...BOOK_LEDGER_ENTRY_TYPES, ...BOOK_ASSET_TYPES, 'opening-asset', 'opening-liability'].includes(entry.type);
     if (ledgerType !== (entry.ledgerAccountId !== undefined || entry.ledgerAccountName !== undefined)
       || (ledgerType && (!entry.ledgerAccountId || !entry.ledgerAccountName))) invalid();
     return { id: entry.id, type: entry.type, date: entry.date, createdAt: entry.createdAt,
@@ -1186,7 +1211,7 @@ function normalizeBookkeeping(value) {
     if (BOOK_ASSET_TYPES.includes(entry.type) && entry.accountId && entry.date < accountDates.get(entry.accountId)) invalid();
     if (entry.type === 'asset-sell') {
       const asset = byId.get(entry.assetId);
-      if (asset?.type !== 'asset-buy' || entry.date < asset.date || asset.ledgerAccountId !== entry.ledgerAccountId
+      if (!['asset-buy', 'opening-asset'].includes(asset?.type) || entry.date < asset.date || asset.ledgerAccountId !== entry.ledgerAccountId
         || (voided.has(asset.id) && !voided.has(entry.id))) invalid();
       if (!voided.has(entry.id)) {
         if (activeSales.has(entry.assetId)) throw new Error('An asset has more than one sale or write-off. Preserve both copies and reverse one of them.');
@@ -1205,6 +1230,10 @@ function normalizeBookkeeping(value) {
     const paid = entries.filter((entry) => entry.type === 'vendor-payment' && entry.billId === bill.id && !voided.has(entry.id))
       .reduce((sum, entry) => sum + entry.amountCents, 0);
     if (!Number.isSafeInteger(paid) || paid > bill.amountCents) invalid();
+  }
+  const activeOpening = entries.filter((entry) => ['opening-stock', 'opening-liability'].includes(entry.type) && !voided.has(entry.id));
+  if (new Set(activeOpening.map((entry) => entry.type === 'opening-stock' ? entry.type : (entry.sourceId || `${entry.type}:${entry.ledgerAccountId}`))).size !== activeOpening.length) {
+    throw new Error('Opening balances have conflicting changes. Preserve both copies and resolve the conflict before syncing.');
   }
   return { version: 1, openingDate: value.openingDate, currency: value.currency, accounts, entries };
 }
@@ -1471,6 +1500,10 @@ function bookkeepingData(data, period, through) {
   receipts.push(...ownerProjectReceipts);
   const bills = entries.filter((entry) => entry.type === 'bill' && entry.date <= through);
   const liabilities = new Map();
+  for (const entry of entries.filter((item) => item.type === 'opening-liability')) {
+    const previous = liabilities.get(entry.ledgerAccountId)?.balanceCents || 0;
+    liabilities.set(entry.ledgerAccountId, { id: entry.ledgerAccountId, name: entry.ledgerAccountName, balanceCents: previous + entry.amountCents });
+  }
   for (const entry of entries) {
     if (entry.date > through || entry.date < book.openingDate) continue;
     if (BOOK_MONEY_OUT_TYPES.includes(entry.type)) change(entry.accountId, -entry.amountCents);
@@ -1508,13 +1541,14 @@ function bookkeepingData(data, period, through) {
   const oldDuesAfterOpeningCents = sum(bills.filter((bill) => bill.date >= book.openingDate && bill.projectId === OLD_DUES_PROJECT.id));
   const openingCashCents = book.accounts.reduce((total, account) => total + (through >= accountDates.get(account.id) ? account.openingCents : 0), 0);
   const sales = new Map(entries.filter((entry) => entry.type === 'asset-sell' && entry.date <= through).map((entry) => [entry.assetId, entry]));
-  const assetRows = entries.filter((entry) => entry.type === 'asset-buy' && entry.date <= through).map((asset) => {
+  const assetRows = entries.filter((entry) => ['asset-buy', 'opening-asset'].includes(entry.type) && entry.date <= through).map((asset) => {
     const sale = sales.get(asset.id) || null;
     const depreciation = (date) => bookkeepingAssetDepreciation(asset, sale?.date, date);
     const accumulatedCents = depreciation(through);
     return { ...asset, sale, accumulatedCents,
       periodDepreciationCents: accumulatedCents - depreciation(beforeIncomeStart),
-      openingValueCents: asset.date < book.openingDate ? asset.amountCents - depreciation(beforeOpening) : 0,
+      openingValueCents: asset.type === 'opening-asset' ? asset.amountCents
+        : asset.date < book.openingDate ? asset.amountCents - depreciation(beforeOpening) : 0,
       bookValueCents: sale ? 0 : asset.amountCents - accumulatedCents,
       saleResultCents: sale ? sale.amountCents - (asset.amountCents - accumulatedCents) : 0,
       saleInPeriod: Boolean(sale && sale.date >= incomeStart && dateInReportPeriod(sale.date, period)) };
@@ -1528,6 +1562,8 @@ function bookkeepingData(data, period, through) {
       ...entry, type: 'owner-out', description: entry.description || `Customer payment retained by owner: ${entry.number}`
     }))];
   const ownerProjectAdvances = sum(ownerProjectReceipts);
+  const openingStockCents = sum(entries.filter((entry) => entry.type === 'opening-stock'));
+  const openingLiabilitiesCents = sum(entries.filter((entry) => entry.type === 'opening-liability'));
   const customerAdvances = sum(customerRows, 'advanceCents') + ownerProjectAdvances;
   if (!Number.isSafeInteger(customerAdvances)) throw new Error('Customer advance totals exceed the supported precision.');
   return { book, entries, balances, receipts, receiptHistory, periodReceipts, periodEntries, spending, otherIncome, billRows, customerRows,
@@ -1539,7 +1575,7 @@ function bookkeepingData(data, period, through) {
     openingAssetsCents: sum(assetRows, 'openingValueCents'),
     assetGainCents: sum(periodSales.filter((row) => row.saleResultCents > 0), 'saleResultCents'),
     assetLossCents: -sum(periodSales.filter((row) => row.saleResultCents < 0), 'saleResultCents'),
-    openingCashCents, openingBillsCents, oldDuesAfterOpeningCents, openingCustomerNetCents,
+    openingCashCents, openingBillsCents, oldDuesAfterOpeningCents, openingCustomerNetCents, openingStockCents, openingLiabilitiesCents,
     collectionsCents: sum(periodReceipts), spendingCents: sum(spending), otherIncomeCents: sum(otherIncome),
     customerIncomeCents: sum(customerRows, 'periodEarnedCents'), liabilitiesCents: sum([...liabilities.values()], 'balanceCents'),
     receivables: sum(customerRows, 'pendingCents'), workDue: sum(customerRows, 'workDueCents'),
@@ -1800,7 +1836,7 @@ function ledgerStatements(data, currency, start, end) {
       if (journal.date >= start) period.set(line.accountId, period.get(line.accountId) + line.amountCents);
       if (account.type === 'cash') cash += line.amountCents;
     }
-    if (journal.date < start) openingCash += cash;
+    if (journal.date < start || (journal.date === start && journal.cashFlow === 'opening')) openingCash += cash;
     else if (cash) {
       if (journal.cashFlow === 'opening') throw new Error('An opening balance falls inside the report period. Choose a start date after the opening balance date.');
       if (!LEDGER_CASH_FLOWS.includes(journal.cashFlow)) throw new Error('A cash movement is missing its cash-flow classification.');
@@ -1981,7 +2017,7 @@ function mergeDriveData(local, remote) {
   const localBookReset = local.bookkeepingResetId || '';
   const remoteBookReset = remote.bookkeepingResetId || '';
   if (localBookReset !== remoteBookReset && (localBookReset || local.bookkeeping)) {
-    throw new Error('Bookkeeping was reset in another workspace session. Preserve unsaved changes and reconnect before continuing.');
+    throw new Error('Bookkeeping was reset or ledger accounts were reorganized in another workspace session. Preserve unsaved changes and reconnect before continuing.');
   }
   const ledgerAccounts = normalizeLedgerAccounts(mergeLedgerRecords(local.ledgerAccounts || [], remote.ledgerAccounts || [], 'Chart of accounts'));
   const ledgerVendors = normalizeLedgerVendors(mergeLedgerVendors(local.ledgerVendors || [], remote.ledgerVendors || []));
@@ -2000,7 +2036,10 @@ function mergeDriveData(local, remote) {
   settings.leadPipelineStages = mergeLeadPipelineStages(
     local.settings.leadPipelineStages, remote.settings.leadPipelineStages, settings.deletedLeadPipelineStageIds
   );
-  settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories);
+  settings.deletedLedgerAccountIds = normalizeDeletedLedgerAccountIds([
+    ...(local.settings.deletedLedgerAccountIds || []), ...(remote.settings.deletedLedgerAccountIds || [])
+  ]);
+  settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories, settings.deletedLedgerAccountIds);
   settings.expenseSubheads = mergeExpenseSubheads(local.settings.expenseSubheads, remote.settings.expenseSubheads);
   settings.expenseGuide = mergeVersionedInvoiceSetting(normalizeExpenseGuide(local.settings.expenseGuide),
     normalizeExpenseGuide(remote.settings.expenseGuide), 'Expense guide settings');
@@ -2333,6 +2372,7 @@ function makeDefaultState() {
       leadPipelineStages: [],
       projectMilestones: defaultProjectMilestones(),
       expenseCategories: defaultExpenseCategories(),
+      deletedLedgerAccountIds: [],
       expenseSubheads: [],
       expenseGuide: emptyExpenseGuide(),
       deletedLeadPipelineStageIds: [],
@@ -3193,7 +3233,8 @@ function hydrateState(value) {
       salesExecutives,
       leadPipelineStages,
       projectMilestones,
-      expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories),
+      expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories, value.settings.deletedLedgerAccountIds),
+      deletedLedgerAccountIds: normalizeDeletedLedgerAccountIds(value.settings.deletedLedgerAccountIds),
       expenseSubheads: normalizeExpenseSubheads(value.settings.expenseSubheads),
       expenseGuide: normalizeExpenseGuide(value.settings.expenseGuide),
       deletedLeadPipelineStageIds,
@@ -5030,6 +5071,69 @@ async function addLedgerJournal(form) {
   }, 'Journal posted and verified in Google Drive.');
 }
 
+function ledgerOpeningJournal(data, read) {
+  const date = read('date');
+  const currency = read('currency');
+  if (!validAccountingDate(date) || date > localDateString()
+    || !CURRENCY_OPTIONS.some(([code]) => code === currency)) throw new Error('Choose a valid opening date and currency.');
+  const accounts = [...LEDGER_DEFAULT_ACCOUNTS, ...data.ledgerAccounts];
+  const entries = [
+    { amount: bookkeepingAmount(read('bank'), true), accountId: 'cash', type: 'cash' },
+    { amount: bookkeepingAmount(read('cash'), true), accountId: 'cash', type: 'cash' },
+    { amount: bookkeepingAmount(read('stock'), true), accountId: read('stockAccount'), type: 'asset' },
+    { amount: bookkeepingAmount(read('asset'), true), accountId: read('assetAccount'), type: 'asset' },
+    { amount: bookkeepingAmount(read('liability'), true), accountId: read('liabilityAccount'), type: 'liability' }
+  ];
+  const totals = new Map();
+  for (const item of entries.filter((row) => row.amount)) {
+    const account = accounts.find((row) => row.id === item.accountId && row.type === item.type);
+    if (!account || ['receivable', 'payable', 'customer-advances'].includes(account.id)) {
+      throw new Error('Choose a valid account for each amount. Customer and vendor balances are handled separately.');
+    }
+    const amount = (totals.get(account.id) || 0) + (item.type === 'liability' ? -item.amount : item.amount);
+    if (!Number.isSafeInteger(amount) || Math.abs(amount) > ACCOUNTING_MAX_CENTS) throw new Error('An opening account total exceeds the supported amount.');
+    totals.set(account.id, amount);
+  }
+  if (!totals.size) throw new Error('Enter at least one opening amount.');
+  const journals = [...data.ledgerJournals.filter((journal) => journal.currency === currency),
+    ...ledgerInvoiceJournals(data.invoices, currency)];
+  if (journals.some((journal) => journal.date <= date && journal.lines.some((line) => totals.has(line.accountId)))) {
+    throw new Error('An account already has postings on or before this date. Review existing journals and invoices; use a correcting journal rather than duplicating an opening balance.');
+  }
+  const lines = [...totals].map(([accountId, amountCents]) => ({ accountId, amountCents }));
+  const difference = lines.reduce((total, line) => total + line.amountCents, 0);
+  if (!Number.isSafeInteger(difference) || Math.abs(difference) > ACCOUNTING_MAX_CENTS) throw new Error('Opening equity exceeds the supported amount.');
+  if (difference) lines.push({ accountId: 'equity', amountCents: -difference });
+  const journal = { id: makeId('ledger-opening'), date, currency, description: 'Opening balances',
+    cashFlow: 'opening', lines, at: new Date().toISOString(), ...currentActor() };
+  normalizeLedgerJournals([journal], data.ledgerAccounts);
+  return journal;
+}
+
+async function saveLedgerOpening(form) {
+  if (!(currentRole() === 'admin' && hasPermission('*')) || !driveHistoryReady || !navigator.onLine) {
+    return showToast('Only a connected Admin can record opening balances.', true);
+  }
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  let journal;
+  try {
+    if (!state.ledgerEnabled) throw new Error('Activate the financial ledger first.');
+    journal = ledgerOpeningJournal(state, read);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The opening balances are invalid.', true);
+  }
+  const equity = journal.lines.find((line) => line.accountId === 'equity')?.amountCents || 0;
+  if (!window.confirm(`Post these opening balances? This journal changes opening equity by ${money(-equity / 100, journal.currency)}. Existing invoice postings and earnings are separate.`)) return;
+  return commitSharedChange((data) => {
+    if (roleForSettings(data.settings) !== 'admin' || !data.ledgerEnabled) throw new Error('The financial ledger or your Admin role changed.');
+    ledgerOpeningJournal(data, read);
+    data.ledgerJournals = normalizeLedgerJournals([...data.ledgerJournals, journal], data.ledgerAccounts);
+  }, 'Financial statement opening balances saved and verified.', '*', 'financial opening balances',
+  (data) => [data.ledgerEnabled, data.ledgerAccounts, data.ledgerJournals, data.invoices], { requireRemoteMatch: true });
+}
+
 function ledgerVendorForm(vendor = {}) {
   return `<form data-ledger-vendor-form class="form-grid form-grid-three">
     <input type="hidden" name="id" value="${escapeHtml(vendor.id || '')}">
@@ -5099,6 +5203,29 @@ function expenseSubheadForm(entry = {}) {
   </form>`;
 }
 
+function protectedLedgerAccount(account, accounts) {
+  const defaults = defaultExpenseCategories();
+  return defaults.some((entry) => entry.id === account.id
+    || (entry.id.startsWith('bank-cash-adjustment-') && !accounts.some((item) => item.id === entry.id)
+      && account.name.toLocaleLowerCase() === entry.name.toLocaleLowerCase()));
+}
+
+function ledgerDeletionForm(entry, accounts) {
+  if (protectedLedgerAccount(entry, accounts)) return '<p class="field-help">System-generated ledger accounts cannot be deleted.</p>';
+  if (roleForSettings(state.settings) !== 'admin' || !hasPermission('*')) return '';
+  const references = (state.bookkeeping?.entries || []).filter((item) => item.ledgerAccountId === entry.id || item.expenseCategoryId === entry.id).length;
+  const replacements = accounts.filter((item) => item.id !== entry.id && item.type === entry.type && item.active);
+  return `<form data-delete-ledger-form class="record-form">
+    <input type="hidden" name="id" value="${escapeHtml(entry.id)}">
+    <p class="field-help">${references} historical ${references === 1 ? 'entry will' : 'entries will'} move to the replacement. Amounts, dates and project links stay unchanged; past report classifications will change.</p>
+    ${references ? replacements.length ? `<label class="field-group"><span class="field-label">Replacement ${escapeHtml(entry.type)} ledger account</span>
+      <select class="form-control" name="replacementId" required><option value="">Choose a replacement</option>${replacements.map((item) =>
+    `<option value="${escapeHtml(item.id)}"${item.id === 'general-expense' ? ' selected' : ''}>${escapeHtml(item.name)}</option>`).join('')}</select></label>`
+      : '<p class="field-help">Add or enable another ledger account of the same type before deleting this account.</p>' : ''}
+    <button class="button button-secondary button-small" type="submit"${references && !replacements.length ? ' disabled' : ''}>Delete ledger account</button>
+  </form>`;
+}
+
 function renderExpenseCategorySettings() {
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories);
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
@@ -5116,8 +5243,8 @@ function renderExpenseCategorySettings() {
         entry.type === 'asset' ? (entry.lifeYears ? `${entry.lifeYears} yr${entry.lifeYears === 1 ? '' : 's'}` : 'Not depreciated') : '—',
         entry.type === 'expense' ? ledgerSubheadCell(entry, heads, headNames) : '—',
         `<span class="status-pill ${entry.active ? 'status-paid' : 'status-unpaid'}">${entry.active ? 'Active' : 'Disabled'}</span>`],
-      (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}`, 'No ledger accounts yet.')}
-    <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history, and recorded entries keep the account name they were saved with.</p></div></section>`;
+      (entry) => `<p class="record-form-title">Edit <strong>${escapeHtml(entry.name)}</strong></p>${expenseCategoryForm(entry)}${ledgerDeletionForm(entry, accounts)}`, 'No ledger accounts yet.')}
+    <p class="field-help">Customer income, customer advances and vendor bills due are worked out automatically from invoices, project progress and vendor bills, so they do not need ledger accounts. Disabling an account keeps its history. Admins can delete user-created accounts and move their entries to another account of the same type; system accounts cannot be deleted.</p></div></section>`;
 }
 
 function renderExpenseGuide(mode = 'expense') {
@@ -5254,6 +5381,54 @@ function saveExpenseCategory(form) {
   showToast('Ledger accounts saved. Existing entries are unchanged; reports use current headers.');
 }
 
+async function deleteExpenseCategory(form) {
+  if (roleForSettings(state.settings) !== 'admin' || !hasPermission('*')) return showToast('Only an Admin can delete ledger accounts.', true);
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const id = String(values.get('id') || '');
+  const replacementId = String(values.get('replacementId') || '');
+  const accounts = normalizeExpenseCategories(state.settings.expenseCategories, state.settings.deletedLedgerAccountIds);
+  const account = accounts.find((item) => item.id === id);
+  if (!account) return showToast('This ledger account is unavailable. Reconnect and review Settings.', true);
+  if (protectedLedgerAccount(account, accounts)) return showToast('System-generated ledger accounts cannot be deleted.', true);
+  const book = normalizeBookkeeping(state.bookkeeping);
+  const references = (book?.entries || []).filter((entry) => entry.ledgerAccountId === id || entry.expenseCategoryId === id);
+  const replacement = accounts.find((item) => item.id === replacementId && item.id !== id && item.type === account.type && item.active);
+  if (references.length && !replacement) return showToast('Choose an active replacement ledger account of the same type.', true);
+  if (!window.confirm(`Delete ${account.name}? ${references.length ? `${references.length} historical ${references.length === 1 ? 'entry will' : 'entries will'} move to ${replacement.name}.` : 'There are no linked entries.'} Past report classifications may change. Amounts, dates, projects and asset depreciation remain unchanged. Back up the workspace and close other sessions first.`)) return;
+  return commitSharedChange((data) => {
+    const latestAccounts = normalizeExpenseCategories(data.settings.expenseCategories, data.settings.deletedLedgerAccountIds);
+    const latestAccount = latestAccounts.find((item) => item.id === id);
+    const latestReplacement = latestAccounts.find((item) => item.id === replacementId && item.id !== id && item.type === latestAccount?.type && item.active);
+    if (roleForSettings(data.settings) !== 'admin' || !latestAccount || protectedLedgerAccount(latestAccount, latestAccounts)
+      || (references.length && !latestReplacement)) throw new Error('Ledger accounts or your Admin access changed. Reconnect and review them.');
+    const latestBook = normalizeBookkeeping(data.bookkeeping);
+    if (latestBook) {
+      latestBook.entries = latestBook.entries.map((entry) => {
+        if (entry.ledgerAccountId === id) return { ...entry, ledgerAccountId: latestReplacement.id, ledgerAccountName: latestReplacement.name };
+        if (entry.expenseCategoryId === id) return { ...entry, expenseCategoryId: latestReplacement.id, expenseCategoryName: latestReplacement.name };
+        return entry;
+      });
+      data.bookkeeping = normalizeBookkeeping(latestBook);
+    }
+    data.settings.deletedLedgerAccountIds = normalizeDeletedLedgerAccountIds([...data.settings.deletedLedgerAccountIds, id]);
+    data.settings.expenseCategories = normalizeExpenseCategories(latestAccounts, data.settings.deletedLedgerAccountIds);
+    data.settings.updatedAt = new Date(Math.max(Date.now(), (Date.parse(data.settings.updatedAt) || 0) + 1)).toISOString();
+    data.bookkeepingResetId = makeId('book-reset');
+    data.activityLog = [{ id: makeId('activity'), action: 'deleted', entityType: 'ledger-account', entityId: id,
+      label: `${account.name}${replacement ? ` → ${replacement.name}; ${references.length} entries moved` : '; no entries'}`,
+      ...currentActor(), at: new Date().toISOString() }, ...data.activityLog].slice(0, 500);
+  }, 'Ledger account deleted and history moved. Other sessions must reconnect.', '*', 'ledger account',
+  (data) => {
+    const book = normalizeBookkeeping(data.bookkeeping);
+    return [normalizeExpenseCategories(data.settings.expenseCategories, data.settings.deletedLedgerAccountIds).sort((a, b) => a.id.localeCompare(b.id)),
+      normalizeDeletedLedgerAccountIds(data.settings.deletedLedgerAccountIds),
+      book ? { ...book, entries: [...book.entries].sort((a, b) => a.id.localeCompare(b.id)) } : null,
+      data.bookkeepingResetId];
+  },
+  { requireRemoteMatch: true });
+}
+
 // Admins assign any Expense account, including ones created earlier, to a header straight from the ledger list.
 function ledgerSubheadCell(entry, heads, headNames) {
   const label = entry.expenseSubheadId ? headNames.get(entry.expenseSubheadId) || 'Missing header' : 'Unassigned';
@@ -5359,6 +5534,11 @@ function renderLedger() {
     automaticRows = `<tr><td colspan="3">Automatic postings unavailable: ${escapeHtml(detail)}</td></tr>`;
   }
   const currencies = (selected) => CURRENCY_OPTIONS.map(([code, label]) => `<option value="${escapeHtml(code)}" ${selected === code ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  const openingAccounts = (type) => accounts.filter((account) => account.type === type
+    && !['receivable', 'payable', 'customer-advances'].includes(account.id))
+    .map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.name)}</option>`).join('');
+  const openingAmount = (name, label) => `<label class="field-group"><span class="field-label">${label}</span><input class="form-control" type="number" name="${name}" value="0" min="0" max="1000000000" step="0.01" required></label>`;
+  const openingAccount = (name, type, label) => `<label class="field-group"><span class="field-label">${label}</span><select class="form-control" name="${name}"><option value="">Choose account if amount is entered</option>${openingAccounts(type)}</select></label>`;
   const partyDetails = (party) => `${escapeHtml(party.type === 'customer' ? 'Customer' : 'Vendor')}: ${[party.name, party.phone, party.email, party.address].filter(Boolean).map(escapeHtml).join('<br>')}`;
   const journalRows = state.ledgerJournals.filter((entry) => entry.currency === currency)
     .slice().sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at))
@@ -5373,6 +5553,18 @@ function renderLedger() {
       </form>
     </div></section>
     ${reports}
+    ${currentRole() === 'admin' && hasPermission('*') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Financial statement opening balances</h2>
+      <p>Separate from Bookkeeping opening balances. Opening equity is calculated from these amounts.</p></div></div><div class="section-card-body">
+      <p class="report-notice">Do not repeat existing postings. This form rejects accounts with postings on or before the opening date. Invoice receivables and customer advances are automatic. Stock does not follow Stock Register movements. Financial statements combine bank and cash in one account.</p>
+      <form id="ledgerOpeningForm"><fieldset class="bookkeeping-setup-fields" ${driveHistoryReady && navigator.onLine ? '' : 'disabled'}><div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Opening date (start of day)</span><input class="form-control" type="date" name="date" value="${localDateString()}" max="${localDateString()}" required></label>
+        <label class="field-group"><span class="field-label">Currency</span><select class="form-control" name="currency">${currencies(currency)}</select></label>
+        ${openingAmount('bank', 'Bank opening balance')}${openingAmount('cash', 'Cash opening balance')}
+        ${openingAccount('stockAccount', 'asset', 'Stock asset ledger')}${openingAmount('stock', 'Stock opening balance')}
+        ${openingAccount('assetAccount', 'asset', 'Other asset ledger')}${openingAmount('asset', 'Other asset opening balance')}
+        ${openingAccount('liabilityAccount', 'liability', 'Other liability ledger')}${openingAmount('liability', 'Other liability opening balance')}
+      </div><p class="field-help">Add separate asset or liability accounts in the financial ledger chart below if needed. Other assets entered here are not linked to Bookkeeping depreciation or the asset register.</p>
+      <button class="button button-secondary" type="submit">Post opening balances</button></fieldset></form></div></section>` : ''}
     ${hasPermission('accounting.edit') ? `<section class="section-card ledger-section"><div class="section-card-heading"><div><h2>Post journal</h2><p>Enter balanced debit and credit lines. Optionally select a customer or vendor for each line. For opening cash, choose Opening balance and select a report period starting after the opening date. Use separate journals for different cash-flow activities. Correct a posted journal with a reversing journal and then the correction.</p></div></div><div class="section-card-body">
       <form id="ledgerJournalForm">
         <div class="form-grid form-grid-three">
@@ -5934,7 +6126,7 @@ function saveBookkeepingAsset(form) {
       entry = bookkeepingEntry('asset-buy', { date, accountId, party, description: description || ledger.name, amountCents: bookkeepingAmount(read('amount')),
         ledgerAccountId: ledger.id, ledgerAccountName: ledger.name, lifeMonths: (ledger.lifeYears || 0) * 12 });
     } else {
-      const asset = book.entries.find((item) => item.id === read('assetId') && item.type === 'asset-buy' && !voided.has(item.id));
+      const asset = book.entries.find((item) => item.id === read('assetId') && ['asset-buy', 'opening-asset'].includes(item.type) && !voided.has(item.id));
       if (!asset) throw new Error('This asset is unavailable.');
       if (book.entries.some((item) => item.type === 'asset-sell' && item.assetId === asset.id && !voided.has(item.id))) {
         throw new Error('This asset is already sold or written off.');
@@ -6197,6 +6389,9 @@ function voidBookkeepingEntry(id) {
       throw new Error('This bookkeeping entry is unavailable.');
     }
     if (entry.type === 'day-close') throw new Error('An Admin reopens a closed day from Bookkeeping → Accounts → Daily close.');
+    if (BOOK_OPENING_TYPES.includes(entry.type) && !(currentRole() === 'admin' && hasPermission('*'))) {
+      throw new Error('Only an Admin can reverse an opening balance.');
+    }
     if (entry.sourceId?.startsWith('balance-adjustment-') && !(currentRole() === 'admin' && hasPermission('*'))) {
       throw new Error('Only an Admin can reverse a bank or cash balance adjustment.');
     }
@@ -6204,7 +6399,7 @@ function voidBookkeepingEntry(id) {
     if (entry.type === 'bill' && book.entries.some((item) => item.type === 'vendor-payment' && item.billId === id && !voided.has(item.id))) {
       throw new Error('Reverse this bill’s payments before reversing the bill.');
     }
-    if (entry.type === 'asset-buy' && book.entries.some((item) => item.type === 'asset-sell' && item.assetId === id && !voided.has(item.id))) {
+    if (['asset-buy', 'opening-asset'].includes(entry.type) && book.entries.some((item) => item.type === 'asset-sell' && item.assetId === id && !voided.has(item.id))) {
       throw new Error('Reverse this asset’s sale or write-off before reversing the purchase.');
     }
     if (!window.confirm('Reverse this bookkeeping entry? It will be excluded from balances and reports.')) return;
@@ -6448,7 +6643,8 @@ function renderBookkeepingOpeningBalances() {
         <details class="bank-config-item"><summary>Add a bank account</summary>${accountForm(null)}</details></div>`
         : `<div class="stat-grid">${book.accounts.map((account) =>
           `<article class="stat-card"><div><div class="stat-label">${escapeHtml(account.name)}</div><div class="stat-value">${money(account.openingCents / 100, book.currency)}</div><div class="stat-detail">From ${escapeHtml(account.openingDate || book.openingDate)}</div></div></article>`).join('')}</div><p class="field-help">Only an Admin can manage accounts and opening balances.</p>`}
-      <p class="field-help">Opening balances are recorded at the start of each account's opening date. Changing one recalculates past and current balance reports. Record later movements in Bookkeeping; do not include them twice. Currency cannot be changed after setup.</p></div></section>`;
+      <p class="field-help">Opening balances are recorded at the start of each account's opening date. Changing one recalculates past and current balance reports. Record later movements in Bookkeeping; do not include them twice. Currency cannot be changed after setup.</p></div></section>
+      ${renderBookkeepingOpeningItems(book, admin, enabled)}`;
   }
   if (!hasPermission('accounting.edit')) return '<p class="report-notice">A bookkeeping editor must set up opening balances.</p>';
   const enabled = driveHistoryReady && navigator.onLine;
@@ -6461,6 +6657,82 @@ function renderBookkeepingOpeningBalances() {
           <label class="field-group"><span class="field-label">${label} opening balance (${escapeHtml(state.settings.currency)})</span><input class="form-control" name="${id}Balance" type="number" min="0" max="1000000000" step="0.01" value="0" required></label>`).join('')}
         </div><p class="field-help">Opening balances and currency cannot be changed after setup. Check them before saving.</p>
         <button class="button button-primary" type="submit">Start bookkeeping</button></fieldset></form></div></section>`;
+}
+
+function renderBookkeepingOpeningItems(book, admin, enabled) {
+  const active = book.entries.filter((entry) => !book.entries.some((item) => item.type === 'void' && item.targetId === entry.id));
+  const stock = active.find((entry) => entry.type === 'opening-stock');
+  const existing = active.filter((entry) => ['opening-asset', 'opening-liability'].includes(entry.type)
+    || (['asset-buy', 'bill'].includes(entry.type) && entry.date < book.openingDate));
+  const ledgers = normalizeExpenseCategories(state.settings.expenseCategories);
+  const options = (type) => ledgers.filter((entry) => entry.active && entry.type === type)
+    .map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('');
+  const amount = `<label class="field-group"><span class="field-label">Opening amount (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0" max="1000000000" step="0.01" required></label>`;
+  const form = (type, fields, label) => `<form data-opening-item-form="${type}"><fieldset class="bookkeeping-setup-fields" ${enabled ? '' : 'disabled'}>
+    <div class="form-grid form-grid-three">${fields}${amount}</div><button class="button button-secondary" type="submit">${label}</button></fieldset></form>`;
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Other opening balances</h2><p>Balances at the start of ${escapeHtml(book.openingDate)}.</p></div></div><div class="section-card-body">
+    <p class="field-help">Do not enter assets or liabilities already recorded in bookkeeping. Customer positions and vendor bills come from their existing records. Opening capital is calculated from the balances.</p>
+    ${existing.length ? `<p>Already recorded at opening:</p><ul>${existing.map((entry) => {
+      const isAsset = ['opening-asset', 'asset-buy'].includes(entry.type);
+      const cents = entry.type === 'asset-buy' ? entry.amountCents - bookkeepingAssetDepreciation(entry, '', previousAccountingDate(book.openingDate)) : entry.amountCents;
+      return `<li>${escapeHtml(entry.description || entry.ledgerAccountName || entry.party || 'Vendor bill')} (${isAsset ? 'asset' : 'liability'}): ${money(cents / 100, book.currency)}</li>`;
+    }).join('')}</ul>` : ''}
+    <p class="report-notice">Opening stock is a manual amount. Stock Register movements and prices do not update this balance or profit and loss.</p>
+    ${admin ? `<h3>Stock</h3>${form('opening-stock', `<p>Current opening stock: ${money((stock?.amountCents || 0) / 100, book.currency)}. Enter zero to clear it.</p>`, 'Set opening stock')}
+      <h3>Other assets</h3>${options('asset') ? form('opening-asset', `<label class="field-group"><span class="field-label">Asset ledger</span><select class="form-control" name="ledgerAccountId" required>${options('asset')}</select></label>
+      <label class="field-group"><span class="field-label">Asset description</span><input class="form-control" name="description" maxlength="500" required></label>
+      <label class="field-group"><span class="field-label">Remaining useful life (months; 0 for no depreciation)</span><input class="form-control" type="number" name="lifeMonths" min="0" max="600" step="1" value="0" required></label>`, 'Add opening asset') : '<p>Add an Asset ledger account in Settings first.</p>'}
+      <h3>Other liabilities</h3>${options('liability') ? form('opening-liability', `<label class="field-group"><span class="field-label">Liability ledger</span><select class="form-control" name="ledgerAccountId" required>${options('liability')}</select></label>`, 'Set liability opening balance') : '<p>Add a Liability ledger account in Settings first.</p>'}
+      <p class="field-help">For liabilities, enter the total for the selected ledger at opening; zero clears it. Later liability payments reduce this amount. Assets use their opening book value and remaining useful life, not their original purchase cost.</p>`
+      : '<p class="field-help">Only an Admin can change opening balances.</p>'}</div></section>`;
+}
+
+async function saveBookkeepingOpeningItem(form) {
+  if (!(currentRole() === 'admin' && hasPermission('*')) || !driveHistoryReady || !navigator.onLine) {
+    return showToast('Only a connected Admin can change opening balances.', true);
+  }
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const type = form.dataset.openingItemForm;
+  let entry, previous, cents;
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book || !BOOK_OPENING_TYPES.includes(type)) throw new Error('The opening balance is unavailable.');
+    cents = bookkeepingAmount(String(values.get('amount') || ''), type !== 'opening-asset');
+    const id = String(values.get('ledgerAccountId') || '');
+    const ledger = type === 'opening-stock' ? null : normalizeExpenseCategories(state.settings.expenseCategories)
+      .find((item) => item.id === id && item.active && item.type === (type === 'opening-asset' ? 'asset' : 'liability'));
+    if (type !== 'opening-stock' && !ledger) throw new Error('Choose an active ledger account of the correct type.');
+    const lifeText = String(values.get('lifeMonths') || '');
+    const lifeMonths = Number(lifeText);
+    const description = String(values.get('description') || '').trim();
+    if (type === 'opening-asset' && (!description || description.length > 500 || !/^\d+$/.test(lifeText)
+      || !Number.isInteger(lifeMonths) || lifeMonths > BOOK_ASSET_MAX_LIFE_YEARS * 12)) throw new Error('Enter an asset description and valid remaining useful life.');
+    const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+    previous = type === 'opening-asset' ? [] : book.entries.filter((item) => item.type === type
+      && !voided.has(item.id) && (type === 'opening-stock' || item.ledgerAccountId === id));
+    if (type !== 'opening-asset' && previous.reduce((total, item) => total + item.amountCents, 0) === cents) return showToast('The opening balance is unchanged.');
+    if (cents) entry = bookkeepingEntry(type, { date: book.openingDate, amountCents: cents, description,
+      ...(ledger ? { ledgerAccountId: ledger.id, ledgerAccountName: ledger.name } : {}),
+      ...(type === 'opening-liability' ? { sourceId: `opening-liability:${id}` } : {}),
+      ...(type === 'opening-asset' ? { lifeMonths } : {}) });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The opening balance is invalid.', true);
+  }
+  if (!window.confirm('Save this opening balance? It will restate balance sheets from the opening date. Do not duplicate existing records.')) return;
+  return commitSharedChange((data) => {
+    if (roleForSettings(data.settings) !== 'admin') throw new Error('Your Admin role changed. Reconnect before saving.');
+    const book = normalizeBookkeeping(data.bookkeeping);
+    const additions = previous.map((item) => bookkeepingEntry('void', { targetId: item.id }));
+    if (entry) additions.push(entry);
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, ...additions] });
+    const label = entry?.description || entry?.ledgerAccountName || previous[0]?.ledgerAccountName || 'Opening stock';
+    data.activityLog = [{ id: makeId('activity'), action: previous.length ? 'updated' : 'created',
+      entityType: 'bookkeeping-opening', entityId: entry?.id || previous[0].id,
+      label: `${label}: ${money(cents / 100, book.currency)}`, ...currentActor(), at: new Date().toISOString() },
+    ...data.activityLog].slice(0, 500);
+  }, 'Opening balance saved and verified.', '*', 'opening balances',
+  (data) => [data.bookkeeping, data.settings.expenseCategories], { requireRemoteMatch: true });
 }
 
 function renderVendorBillsTable(book, data) {
@@ -7390,7 +7662,7 @@ function renderBookkeepingAssets(book, data) {
     const status = asset.sale ? [asset.sale.amountCents ? `Sold ${asset.sale.date}` : `Written off ${asset.sale.date}`, 'status-paid'] : ['In use', 'status-partial'];
     const result = asset.sale ? `<div class="field-help">${asset.saleResultCents >= 0 ? 'Gain' : 'Loss'} ${amount(Math.abs(asset.saleResultCents))}</div>` : '';
     return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Purchase date">${escapeHtml(asset.date)}</td>
-      <td data-mobile-label="Asset"><strong>${escapeHtml(asset.description || asset.ledgerAccountName)}</strong>${asset.party ? `<div class="field-help">${escapeHtml(asset.party)}</div>` : ''}</td>
+      <td data-mobile-label="Asset"><strong>${escapeHtml(asset.description || asset.ledgerAccountName)}</strong>${asset.type === 'opening-asset' ? '<div class="field-help">Opening book value</div>' : ''}${asset.party ? `<div class="field-help">${escapeHtml(asset.party)}</div>` : ''}</td>
       <td data-mobile-label="Ledger">${escapeHtml(asset.ledgerAccountName)}<div class="field-help">${escapeHtml(life(asset.lifeMonths))}</div></td>
       <td data-mobile-label="Cost" class="record-money"><strong>${amount(asset.amountCents)}</strong></td>
       <td data-mobile-label="Depreciation to date" class="record-money">${amount(asset.accumulatedCents)}</td>
@@ -7399,14 +7671,14 @@ function renderBookkeepingAssets(book, data) {
       <td data-mobile-label="Status"><span class="status-pill ${status[1]}">${escapeHtml(status[0])}</span>${result}</td>
       ${canEdit ? `<td><div class="table-actions">${asset.sale
         ? `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(asset.sale.id)}">Undo sale</button>`
-        : `<button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="bookkeeping-sell-asset" data-entry-id="${escapeHtml(asset.id)}" aria-expanded="${open}">${open ? 'Close' : 'Sell / write off'}</button><button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(asset.id)}">Reverse</button>`}</div></td>` : ''}</tr>
+        : `<button class="button ${open ? 'button-secondary' : 'button-primary'} button-small" type="button" data-action="bookkeeping-sell-asset" data-entry-id="${escapeHtml(asset.id)}" aria-expanded="${open}">${open ? 'Close' : 'Sell / write off'}</button>${asset.type !== 'opening-asset' || (currentRole() === 'admin' && hasPermission('*')) ? `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(asset.id)}">Reverse</button>` : ''}`}</div></td>` : ''}</tr>
       ${open && canEdit ? sellForm(asset) : ''}`;
   }).join('');
-  return `${buyForm}<div class="stat-grid">${[['Total cost of assets in use', assets.filter((asset) => !asset.sale).reduce((sum, asset) => sum + asset.amountCents, 0)],
+  return `${buyForm}<div class="stat-grid">${[['Total cost / opening value of assets in use', assets.filter((asset) => !asset.sale).reduce((sum, asset) => sum + asset.amountCents, 0)],
     ['Depreciation since opening', total('periodDepreciationCents')], ['Book value today', total('bookValueCents')]].map(([label, cents]) =>
     `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
-    <section class="section-card"><div class="section-card-heading"><div><h2>Asset register · Book value <strong class="record-total">${amount(total('bookValueCents'))}</strong></h2><p>Depreciation is straight-line, day by day, over the useful life. Book value = cost − depreciation to date.</p></div></div><div class="section-card-body">
-    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Purchase date</th><th>Asset</th><th>Ledger</th><th class="record-money">Cost</th><th class="record-money">Depreciation to date</th><th class="record-money">Book value</th><th>Paid from</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+    <section class="section-card"><div class="section-card-heading"><div><h2>Asset register · Book value <strong class="record-total">${amount(total('bookValueCents'))}</strong></h2><p>Depreciation is straight-line, day by day, over the useful life. Opening assets start at their entered book value.</p></div></div><div class="section-card-body">
+    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Purchase / opening date</th><th>Asset</th><th>Ledger</th><th class="record-money">Cost / opening value</th><th class="record-money">Depreciation to date</th><th class="record-money">Book value</th><th>Paid from</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
     <tbody>${rows || `<tr><td colspan="${columns}">No assets yet.</td></tr>`}</tbody>
     ${assets.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${assets.length} asset${assets.length === 1 ? '' : 's'})</strong></td>
       <td data-mobile-label="Cost" class="record-money"><strong>${amount(total('amountCents'))}</strong></td>
@@ -7427,8 +7699,11 @@ function renderBookkeeping() {
   }
   if (paymentInboxSource()) void loadPaymentInbox();
   const inboxCount = paymentInboxMessages().filter((message) => message.status === 'new' && !paymentPostIsChatter(message.body) && !bookkeepingSourceEntry(book, message.sourceId)).length;
+  const canFinancialStatements = currentRole() === 'admin' && hasPermission('*');
+  if (bookkeepingTab === 'financial-statements' && !canFinancialStatements) bookkeepingTab = 'accounts';
   const tabs = [['accounts', 'Accounts'], ['entries', 'Income, expenses &amp; liabilities'], ['vendors', 'Vendor bills'], ['assets', 'Assets'], ['owners', 'Owners'],
     ['inbox', `WhatsApp payments${inboxCount ? ` <span class="tab-count">${inboxCount}</span>` : ''}`]];
+  if (canFinancialStatements) tabs.push(['financial-statements', 'Financial statements']);
   const tabBar = `<nav class="accounting-tabs" aria-label="Bookkeeping sections">${tabs.map(([id, label]) =>
     `<button class="button ${bookkeepingTab === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="bookkeeping-tab" data-book-tab="${id}" aria-pressed="${bookkeepingTab === id}">${label}</button>`
   ).join('')}</nav>`;
@@ -7518,6 +7793,8 @@ function renderBookkeeping() {
       ${recordSection('Owner transactions', data.entries.filter((entry) => ['owner-in', 'owner-out'].includes(entry.type)))}`;
   } else if (bookkeepingTab === 'inbox') {
     content = renderPaymentInbox(book, data);
+  } else if (bookkeepingTab === 'financial-statements' && canFinancialStatements) {
+    content = `${renderLedger()}${state.ledgerEnabled ? `<details><summary>Financial ledger chart of accounts</summary>${renderAccountingSettings('accounts')}</details>` : ''}`;
   }
   return `${heading}${tabBar}${warning}${closeWarning}${content}`;
 }
@@ -7730,13 +8007,14 @@ function renderBookkeepingReport(tab, period) {
       for (const row of all.assetRows.filter((item) => !item.sale)) {
         assetGroups.set(row.ledgerAccountId, { name: row.ledgerAccountName, cents: (assetGroups.get(row.ledgerAccountId)?.cents || 0) + row.bookValueCents });
       }
-      const assets = cash + all.workDue + all.assetBookCents;
+      const assets = cash + all.workDue + all.assetBookCents + all.openingStockCents;
       const liabilities = all.customerAdvances + allPayable + all.liabilitiesCents;
-      const currentAssets = cash + all.workDue;
+      const currentAssets = cash + all.workDue + all.openingStockCents;
       const currentLiabilities = all.customerAdvances + allPayable;
       const ownerIn = all.ownerContributionCents;
       const ownerOut = all.ownerWithdrawalCents;
-      const openingCapital = all.openingCashCents + all.openingCustomerNetCents - all.openingBillsCents + all.openingAssetsCents;
+      const openingCapital = all.openingCashCents + all.openingCustomerNetCents - all.openingBillsCents + all.openingAssetsCents
+        + all.openingStockCents - all.openingLiabilitiesCents;
       const profit = all.customerIncomeCents + all.otherIncomeCents + all.assetGainCents
         - all.billExpenseCents - all.directExpenseCents - all.depreciationCents - all.assetLossCents;
       const equity = openingCapital + ownerIn - ownerOut - all.oldDuesAfterOpeningCents + profit;
@@ -7747,6 +8025,7 @@ function renderBookkeepingReport(tab, period) {
       const rows = [
         section('Current assets', [...book.accounts.map((account) => line(escapeHtml(account.name), all.balances.get(account.id))),
           line('Due from customers for work done', all.workDue),
+          ...(all.openingStockCents ? [line('Opening stock (manual value)', all.openingStockCents)] : []),
           line('Total current assets', currentAssets, true)]),
         section('Non-current assets', [
           ...[...assetGroups.values()].map((group) => line(`${escapeHtml(group.name)} (book value after depreciation)`, group.cents)),
@@ -7777,7 +8056,8 @@ function renderBookkeepingReport(tab, period) {
         <article class="dashboard-chart-card"><h3>Financial position</h3><p>Totals compared</p>${renderBookChartBars([['Total assets', assets], ['Total liabilities', liabilities, 'expense'], ['Owner equity', equity, 'income']], format)}</article>
         <article class="dashboard-chart-card"><h3>What the business owes</h3><p>Liabilities by type</p>${renderBookChartBars(fundingParts.slice(0, -1).filter(([, cents]) => cents), format, 'expense')}</article>
       </div>`;
-      content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from the opening account balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
+      content = `<p>Position as of ${escapeHtml(through)} using current invoice details and recorded project work. Opening capital is worked out from opening balances, customer positions and vendor bills dated before the opening date. Amounts include tax. This is a management report, not a statutory balance sheet.</p>
+        ${all.openingStockCents ? '<p class="report-notice">Opening stock is a fixed manual amount; stock movements and prices do not update this report or profit and loss.</p>' : ''}
         <p class="field-help">Automatic report grouping: bank/cash balances and dues for completed work are current assets; Asset ledger accounts are non-current assets. Vendor dues and customer advances are current liabilities. Loans and other liabilities remain unclassified because repayment dates are not recorded; no non-current liability amount is assumed. This grouping assumes normal operating-cycle settlement and long-term use of assets; deposit maturity and restricted bank balances are not recorded. No transactions or Settings are changed.</p>
         <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; open the invoice and choose the received-in account on each payment.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
         ${charts}
@@ -7918,6 +8198,11 @@ function addSampleBookkeeping(sample) {
       { id: 'sample-bank', name: 'Sample added bank', openingCents: 300000, openingDate: localDateString(laterOpening) }
     ],
     entries: [
+      create('opening-stock', { date: localDateString(opening), amountCents: 250000, description: 'Fictional opening stock' }),
+      ...ledgerEntry('opening-liability', liability, { date: localDateString(opening), amountCents: 300000,
+        sourceId: `opening-liability:${liability.id}`, description: 'Fictional opening loan' }),
+      ...(ledgerFor('asset') ? ledgerEntry('opening-asset', ledgerFor('asset'), { date: localDateString(opening),
+        description: 'Fictional opening asset', amountCents: 100000, lifeMonths: 12 }) : []),
       ...allocations, bill,
       create('vendor-payment', { vendorId: bill.vendorId, ...projectLink, accountId: 'bank1', billId: bill.id,
         party: bill.party, description: 'Part payment for sample materials', amountCents: 1000000 }),
@@ -8030,6 +8315,10 @@ function makeSampleBooks(data, today = localDateString()) {
     return entry;
   };
   const ledger = (type, id, offset, fields) => add(type, offset, { ...fields, ledgerAccountId: ledgers.get(id).id, ledgerAccountName: ledgers.get(id).name });
+  add('opening-stock', opening, { description: 'Fictional opening stock', amountCents: 250000 });
+  ledger('opening-liability', 'loans', opening, { description: 'Fictional opening loan', amountCents: 300000,
+    sourceId: `opening-liability:${ledgers.get('loans').id}` });
+  ledger('opening-asset', 'sample-book-computers', opening, { description: 'Fictional opening asset', amountCents: 100000, lifeMonths: 12 });
   const bill = (vendorIndex, link, date, amountCents, description) =>
     add('bill', date, { vendorId: vendor(vendorIndex).id, ...link, party: vendor(vendorIndex).name, description, amountCents });
   const pay = (target, offset, accountId, amountCents, description) => add('vendor-payment', offset, { vendorId: target.vendorId,
@@ -16211,7 +16500,8 @@ function handleAction(button) {
   }
 
   if (action === 'bookkeeping-tab') {
-    if (!['accounts', 'entries', 'vendors', 'assets', 'owners', 'inbox'].includes(button.dataset.bookTab)) return showToast('This bookkeeping section is unavailable.', true);
+    if (!['accounts', 'entries', 'vendors', 'assets', 'owners', 'inbox', 'financial-statements'].includes(button.dataset.bookTab)
+      || (button.dataset.bookTab === 'financial-statements' && !(currentRole() === 'admin' && hasPermission('*')))) return showToast('This bookkeeping section is unavailable.', true);
     bookkeepingTab = button.dataset.bookTab;
     if (bookkeepingTab === 'inbox' && paymentInboxSource()) void loadPaymentInbox(true);
     return showView('bookkeeping', { syncDrive: false });
@@ -17033,6 +17323,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     return saveExpenseCategory(event.target);
   }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-delete-ledger-form')) {
+    event.preventDefault();
+    return void deleteExpenseCategory(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-expense-subhead-form')) {
     event.preventDefault();
     return saveExpenseSubhead(event.target);
@@ -17065,7 +17359,8 @@ document.addEventListener('submit', (event) => {
     } else {
       return showToast('This report period is not supported.', true);
     }
-    return showView(form.id === 'businessReportPeriodForm' ? 'reports' : form.id === 'customerStatementPeriodForm' ? 'customers' : 'accounting', { syncDrive: false });
+    return showView(form.id === 'businessReportPeriodForm' ? 'reports' : form.id === 'customerStatementPeriodForm' ? 'customers'
+      : form.id === 'ledgerReportForm' && currentView === 'bookkeeping' ? 'bookkeeping' : 'accounting', { syncDrive: false });
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'customerForm') {
     event.preventDefault();
@@ -17130,6 +17425,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     return void saveBankConfiguration(event.target);
   }
+  if (event.target instanceof HTMLFormElement && event.target.dataset.openingItemForm !== undefined) {
+    event.preventDefault();
+    return void saveBookkeepingOpeningItem(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'accountingForm') {
     event.preventDefault();
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change accounting entries.', true);
@@ -17157,6 +17456,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot post journals.', true);
     return void addLedgerJournal(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerOpeningForm') {
+    event.preventDefault();
+    return void saveLedgerOpening(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'salesExecutiveForm') {
     event.preventDefault();

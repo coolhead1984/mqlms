@@ -93,6 +93,96 @@ test('business restore is atomic, Admin-only and scoped, retaining accounts, mes
   assert.equal((await db.query('select revision from public.quote_studio_workspace')).rows[0].revision,5);
 });
 
+test('ledger deletion protects system accounts and requires Admin, same-type migration and durable history', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const staff = '44444444-4444-4444-8444-444444444444';
+  await db.query('insert into auth.users values ($1)',[staff]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','designer',true)",[staff]);
+  const categories = [
+    {id:'general-expense',name:'General expense',type:'expense',active:true,updatedAt:''},
+    {id:'custom',name:'Rent',type:'expense',active:true,updatedAt:''},
+    {id:'other-income',name:'Other income',type:'income',active:true,updatedAt:''}
+  ];
+  const old = {workspaceResetId:'',bookkeepingResetId:'',quotes:[],invoices:[],projects:[],
+    settings:{expenseCategories:categories,deletedLedgerAccountIds:[]},
+    bookkeeping:{version:1,accounts:[],entries:[
+      {id:'one',type:'expense',amountCents:100,ledgerAccountId:'custom',ledgerAccountName:'Rent'},
+      {id:'two',type:'income',amountCents:200,ledgerAccountId:'other-income',ledgerAccountName:'Other income'}
+    ]}};
+  await db.query('insert into public.quote_studio_workspace(id,revision,data) values(true,1,$1)',[JSON.stringify(old)]);
+  await asUser(db,admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"settings":"edit"}')`);
+  const save = (data) => db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify(data)]);
+  const systemRemoved = structuredClone(old);
+  systemRemoved.settings.expenseCategories = categories.filter((entry)=>entry.id!=='general-expense');
+  await assert.rejects(save(systemRemoved),/System-generated ledger accounts cannot be deleted/);
+  const migrated = structuredClone(old);
+  migrated.settings.expenseCategories = categories.filter((entry)=>entry.id!=='custom');
+  migrated.settings.deletedLedgerAccountIds = ['custom'];
+  migrated.bookkeepingResetId = 'book-reset-new';
+  migrated.bookkeeping.entries[0] = {...migrated.bookkeeping.entries[0],ledgerAccountId:'general-expense',ledgerAccountName:'General expense'};
+  const wrongType = structuredClone(migrated);
+  wrongType.bookkeeping.entries[0] = {...wrongType.bookkeeping.entries[0],ledgerAccountId:'other-income',ledgerAccountName:'Other income'};
+  await assert.rejects(save(wrongType),/same type/);
+  const damaged = structuredClone(migrated);
+  damaged.bookkeeping.entries[0].amountCents++;
+  await assert.rejects(save(damaged),/same type/);
+  const unrelated = structuredClone(migrated);
+  unrelated.bookkeeping.entries[1].amountCents++;
+  await assert.rejects(save(unrelated),/unrelated bookkeeping history/);
+  await asUser(db,staff);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',[JSON.stringify({settings:migrated.settings})]),/Only Admin/);
+  await asUser(db,admin);
+  assert.equal((await save(migrated)).rows[0].quote_studio_save_workspace,2);
+  const stale = structuredClone(migrated);
+  delete stale.settings.deletedLedgerAccountIds;
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify(stale)]),/deletion history/);
+  const resurrected = structuredClone(migrated);
+  resurrected.bookkeeping.entries.push(old.bookkeeping.entries[0]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify(resurrected)]),/deleted ledger account/);
+  const restoredCategory = structuredClone(migrated);
+  restoredCategory.settings.expenseCategories.push(categories[1]);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)',[JSON.stringify(restoredCategory)]),/deleted ledger account/);
+  await db.exec('reset role');
+  const beforeBooks = structuredClone(old);
+  delete beforeBooks.bookkeeping;
+  await db.query('update public.quote_studio_workspace set revision=1,data=$1::jsonb where id',[JSON.stringify(beforeBooks)]);
+  await asUser(db,admin);
+  const unused = {...beforeBooks,bookkeeping:null,bookkeepingResetId:'book-reset-empty',
+    settings:{...beforeBooks.settings,expenseCategories:categories.filter((entry)=>entry.id!=='custom'),deletedLedgerAccountIds:['custom']}};
+  assert.equal((await save(unused)).rows[0].quote_studio_save_workspace,2);
+});
+
+test('opening bookkeeping balances and their reversals require Admin', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const staff = '44444444-4444-4444-8444-444444444444';
+  await db.query('insert into auth.users values ($1)', [staff]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','designer',true)", [staff]);
+  const base = {quotes:[], invoices:[], projects:[], settings:{}, ledgerJournals:[],
+    bookkeeping:{version:1,openingDate:'2025-01-01',currency:'INR',accounts:[],entries:[]}};
+  await db.query('insert into public.quote_studio_workspace(id,revision,data) values(true,1,$1)', [JSON.stringify(base)]);
+  await asUser(db,admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"bookkeeping":"edit","invoices":"view"}')`);
+  const opening = {id:'opening',type:'opening-stock',amountCents:1000};
+  const journal = {id:'ledger-opening-test',date:'2025-01-01',lines:[]};
+  const changed = {...base,ledgerJournals:[journal],bookkeeping:{...base.bookkeeping,entries:[opening]}};
+  await asUser(db,staff);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({bookkeeping:changed.bookkeeping})]),
+    /Only Admin can record or reverse opening balances/);
+  await asUser(db,admin);
+  assert.equal((await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify(changed)])).rows[0].quote_studio_save_workspace, 2);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify(base)]),
+    /Opening balance history cannot be removed/);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({...changed,ledgerJournals:[]})]),
+    /Financial opening journal history cannot be removed/);
+  await asUser(db,staff);
+  const reversal = {...changed.bookkeeping,entries:[opening,{id:'reverse',type:'void',targetId:'opening'}]};
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(2,$1::jsonb)', [JSON.stringify({bookkeeping:reversal})]),
+    /Only Admin can record or reverse opening balances/);
+});
+
 test('user deletion is workspace-scoped, protects the actor, revokes access and retains business history', async (t) => {
   const db = await database();
   t.after(() => db.close());

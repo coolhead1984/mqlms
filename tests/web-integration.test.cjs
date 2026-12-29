@@ -478,6 +478,74 @@ test('bookkeeping setup and entries persist through the web workspace and reload
   assert.equal(result, 7975);
 });
 
+test('cloud ledger deletion persists migrated entries and reconnects stale sessions safely', async (t) => {
+  const {PGlite} = require('@electric-sql/pglite');
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.query('select 1');
+  const {context,handlers,remote} = harness();
+  remote.transformData = async (data) => (await db.query('select $1::jsonb as data',[JSON.stringify(data)])).rows[0].data;
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`
+    submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
+      openingDate:'2025-01-01',bank1Name:'Bank A',bank1Balance:'100',
+      bank2Name:'Bank B',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}});
+    state.settings.expenseCategories.push({id:'rent',name:'Rent',type:'expense',active:true,updatedAt:''});
+    submitBookkeeping({dataset:{bookkeepingForm:'entry'},reportValidity:()=>true,values:{
+      entryKind:'expense',ledgerAccountId:'rent',date:'2025-01-10',accountId:'bank1',amount:'20'}});
+  `,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  const stale = structuredClone(remote.data);
+  const deleted = await vm.runInContext(`deleteExpenseCategory({reportValidity:()=>true,
+    values:{id:'rent',replacementId:'general-expense'}})`,context);
+  assert.equal(deleted,true,vm.runInContext('toast.textContent',context));
+  assert.deepEqual(remote.data.settings.deletedLedgerAccountIds,['rent']);
+  assert.equal(remote.data.bookkeeping.entries[0].ledgerAccountId,'general-expense');
+  assert.equal(remote.data.bookkeeping.entries[0].amountCents,2000);
+  assert.match(remote.data.bookkeepingResetId,/^book-reset-/);
+  context.stale=stale;
+  assert.throws(()=>vm.runInContext('mergeDriveData(hydrateState(stale),state)',context),/Bookkeeping was reset/);
+  const reopened = harness(storage(),true,'https://project.example','real',remote);
+  reopened.handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(()=>vm.runInContext('driveHistoryReady',reopened.context));
+  assert.equal(vm.runInContext("state.settings.expenseCategories.some((entry)=>entry.id==='rent')",reopened.context),false);
+  assert.equal(vm.runInContext('state.bookkeeping.entries[0].ledgerAccountName',reopened.context),'General expense');
+});
+
+test('opening balances persist through the cloud bridge for both accounting views', async () => {
+  const {context,handlers,remote} = harness();
+  context.confirm = () => true;
+  handlers.submit.find((entry) => entry.capture).handler({
+    target:{id:'webSignInForm',values:{email:'admin@example.test',password:'password'},querySelector:()=>({disabled:false})},
+    preventDefault(){}
+  });
+  await waitFor(() => vm.runInContext('driveHistoryReady',context));
+  vm.runInContext(`submitBookkeeping({dataset:{bookkeepingForm:'setup'},reportValidity:()=>true,values:{
+    openingDate:'2025-01-01',bank1Name:'Bank',bank1Balance:'100',bank2Name:'Bank 2',bank2Balance:'0',cashName:'Cash',cashBalance:'0'}})`,context);
+  await vm.runInContext('persistDriveHistory()',context);
+  assert.equal(await vm.runInContext(`saveBookkeepingOpeningItem({dataset:{openingItemForm:'opening-stock'},
+    reportValidity:()=>true,values:{amount:'12.50'}})`,context),true);
+  assert.equal(await vm.runInContext(`saveBookkeepingOpeningItem({dataset:{openingItemForm:'opening-liability'},
+    reportValidity:()=>true,values:{amount:'5',ledgerAccountId:'loans'}})`,context),true);
+  assert.equal(remote.data.bookkeeping.entries.find((entry)=>entry.type==='opening-stock').amountCents,1250);
+  assert.equal(remote.data.bookkeeping.entries.find((entry)=>entry.type==='opening-liability').amountCents,500);
+  await vm.runInContext('activateLedger()',context);
+  assert.equal(await vm.runInContext(`saveLedgerOpening({reportValidity:()=>true,values:{
+    date:'2025-01-01',currency:'INR',bank:'10',cash:'5',stock:'20',stockAccount:'other-asset',
+    asset:'0',assetAccount:'',liability:'0',liabilityAccount:''}})`,context),true);
+  assert.equal(remote.data.ledgerJournals.length,1);
+  assert.equal(remote.data.ledgerJournals[0].lines.find((entry)=>entry.accountId==='cash').amountCents,1500);
+  assert.match(vm.runInContext('toast.textContent',context),/saved and verified/);
+});
+
 test('Admin bank configuration is verified in cloud and preserves existing transactions', async () => {
   const {context,handlers,remote} = harness();
   context.confirm = () => true;

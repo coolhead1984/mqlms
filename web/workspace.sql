@@ -437,7 +437,7 @@ as $$ select
         or (access ? 'catalog' and key = any(array['packages','items']))
         or (access ? 'invoices' and key = any(array['invoiceTeam','invoiceProcess']))
         or (access ? 'projects' and key = 'projectMilestones')
-        or (access ? 'bookkeeping' and key = any(array['expenseCategories','expenseSubheads','expenseGuide']))
+        or (access ? 'bookkeeping' and key = any(array['expenseCategories','deletedLedgerAccountIds','expenseSubheads','expenseGuide']))
         or (access ? 'leads' and key = any(array['salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds']))
       ))); $$;
 revoke all on function public.quote_studio_project_workspace(jsonb,jsonb) from public, anon, authenticated;
@@ -527,7 +527,7 @@ begin
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
-      'expenseCategories','expenseSubheads','expenseGuide','packages','items'] else array['items'] end;
+      'expenseCategories','deletedLedgerAccountIds','expenseSubheads','expenseGuide','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then
       raise exception 'The role cannot change these settings' using errcode = '42501';
@@ -591,6 +591,13 @@ begin
         and (coalesce(entry->>'sourceId','') like 'balance-adjustment-%' or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') target
           where target->>'id'=entry->>'targetId' and coalesce(target->>'sourceId','') like 'balance-adjustment-%')))) then
       raise exception 'Only Admin can record or reverse bank/cash balance adjustments' using errcode='42501';
+    end if;
+    if exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') entry
+      where not exists(select 1 from jsonb_array_elements(coalesce(previous->'bookkeeping'->'entries','[]')) old where old=entry)
+        and (entry->>'type'=any(array['opening-stock','opening-asset','opening-liability'])
+          or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(patch->'bookkeeping'->'entries') target
+            where target->>'id'=entry->>'targetId' and target->>'type'=any(array['opening-stock','opening-asset','opening-liability']))))) then
+      raise exception 'Only Admin can record or reverse opening balances' using errcode='42501';
     end if;
   end if;
   if previous->'ledgerEnabled' = 'true'::jsonb and patch ?| array['invoices','deletedInvoiceIds']
@@ -772,7 +779,8 @@ create or replace function public.quote_studio_save_workspace_internal(expected_
 returns bigint language plpgsql security definer set search_path = ''
 as $$
 declare saved_revision bigint; ctx text; old_data jsonb; scoped_data jsonb; provision_invoices boolean := false;
-  deletion jsonb; approved_quote jsonb;
+  deletion jsonb; approved_quote jsonb; old_ledger_deletions jsonb; new_ledger_deletions jsonb;
+  old_ledger jsonb; removed_id text;
 begin
   ctx := public.quote_studio_context();
   perform pg_catalog.pg_advisory_xact_lock(190014, case when ctx = 'demo' then 2 else 1 end);
@@ -812,6 +820,119 @@ begin
     and old_data->'settings' ? 'expenseGuide' and not workspace_data->'settings' ? 'expenseGuide' then
     workspace_data := jsonb_set(workspace_data,'{settings}',coalesce(workspace_data->'settings','{}'::jsonb)
       || jsonb_build_object('expenseGuide',old_data->'settings'->'expenseGuide'));
+  end if;
+  if old_data is not null and coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','') then
+    if coalesce(old_data->>'bookkeepingResetId','') = coalesce(workspace_data->>'bookkeepingResetId','')
+      and exists(select 1 from jsonb_array_elements(coalesce(old_data->'bookkeeping'->'entries','[]'::jsonb)) entry
+        where (entry->>'type'=any(array['opening-stock','opening-asset','opening-liability'])
+          or (entry->>'type'='void' and exists(select 1 from jsonb_array_elements(coalesce(old_data->'bookkeeping'->'entries','[]'::jsonb)) target
+            where target->>'id'=entry->>'targetId' and target->>'type'=any(array['opening-stock','opening-asset','opening-liability']))))
+          and not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'bookkeeping'->'entries','[]'::jsonb)) saved where saved=entry)) then
+      raise exception 'Opening balance history cannot be removed or changed; reconnect and review before saving' using errcode='42501';
+    end if;
+    if exists(select 1 from jsonb_array_elements(case when jsonb_typeof(old_data->'ledgerJournals')='array'
+        then old_data->'ledgerJournals' else '[]'::jsonb end) entry
+      where entry->>'id' like 'ledger-opening-%'
+        and not exists(select 1 from jsonb_array_elements(case when jsonb_typeof(workspace_data->'ledgerJournals')='array'
+          then workspace_data->'ledgerJournals' else '[]'::jsonb end) saved where saved=entry)) then
+      raise exception 'Financial opening journal history cannot be removed or changed; reconnect and review before saving' using errcode='42501';
+    end if;
+    old_ledger_deletions := coalesce(old_data->'settings'->'deletedLedgerAccountIds','[]'::jsonb);
+    new_ledger_deletions := coalesce(workspace_data->'settings'->'deletedLedgerAccountIds','[]'::jsonb);
+    if jsonb_typeof(old_ledger_deletions) is distinct from 'array' or jsonb_typeof(new_ledger_deletions) is distinct from 'array' then
+      raise exception 'Ledger deletion history is invalid' using errcode='22023';
+    end if;
+    if exists(select 1 from jsonb_array_elements(new_ledger_deletions) entry
+        where jsonb_typeof(entry) is distinct from 'string' or length(entry#>>'{}') not between 1 and 200)
+      or (select count(*)<>count(distinct entry) from jsonb_array_elements(new_ledger_deletions) entry)
+      or exists(select 1 from jsonb_array_elements(old_ledger_deletions) entry where not new_ledger_deletions @> jsonb_build_array(entry)) then
+      raise exception 'Ledger deletion history cannot be removed or invalid' using errcode='42501';
+    end if;
+    if new_ledger_deletions is distinct from old_ledger_deletions and not public.quote_studio_is_admin() then
+      raise exception 'Only Admin can delete ledger accounts' using errcode='42501';
+    end if;
+    if new_ledger_deletions is distinct from old_ledger_deletions and (
+      jsonb_array_length(new_ledger_deletions) <> jsonb_array_length(old_ledger_deletions) + 1
+      or (coalesce(nullif(old_data->'bookkeeping','null'::jsonb),'{}'::jsonb) - 'entries')
+        is distinct from (coalesce(nullif(workspace_data->'bookkeeping','null'::jsonb),'{}'::jsonb) - 'entries')
+      or jsonb_array_length(coalesce(old_data->'bookkeeping'->'entries','[]'::jsonb))
+        <> jsonb_array_length(coalesce(workspace_data->'bookkeeping'->'entries','[]'::jsonb))
+      or exists(select 1 from jsonb_array_elements(coalesce(old_data->'bookkeeping'->'entries','[]'::jsonb)) entry
+        where not new_ledger_deletions @> jsonb_build_array(entry->>'ledgerAccountId')
+          and not new_ledger_deletions @> jsonb_build_array(entry->>'expenseCategoryId')
+          and not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'bookkeeping'->'entries','[]'::jsonb)) saved where saved=entry))) then
+      raise exception 'Ledger deletion cannot change unrelated bookkeeping history' using errcode='42501';
+    end if;
+    if old_data->'settings'->'expenseCategories' is distinct from workspace_data->'settings'->'expenseCategories' then
+      if jsonb_typeof(old_data->'settings'->'expenseCategories') = 'array'
+        and jsonb_typeof(workspace_data->'settings'->'expenseCategories') is distinct from 'array' then
+        raise exception 'Ledger accounts cannot be removed from settings' using errcode='42501';
+      end if;
+      if exists(select 1 from jsonb_array_elements(coalesce(old_data->'settings'->'expenseCategories','[]'::jsonb)) account
+        where account->>'id'=any(array['general-expense','vendor-expense','office-expense','salary','other-income','loans',
+          'bank-cash-adjustment-income','bank-cash-adjustment-expense'])
+          and not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'settings'->'expenseCategories','[]'::jsonb)) item
+            where item->>'id'=account->>'id'
+              and (case when item->>'type'=any(array['vendor-expense','office-expense','salary']) then 'expense' else item->>'type' end)
+                = (case when account->>'type'=any(array['vendor-expense','office-expense','salary']) then 'expense' else account->>'type' end))) then
+        raise exception 'System-generated ledger accounts cannot be deleted' using errcode='42501';
+      end if;
+    end if;
+    for removed_id in select value from jsonb_array_elements_text(new_ledger_deletions)
+      where not old_ledger_deletions @> jsonb_build_array(value) loop
+      select item into old_ledger from jsonb_array_elements(coalesce(old_data->'settings'->'expenseCategories','[]'::jsonb)) item
+        where item->>'id'=removed_id;
+      if old_ledger is null or removed_id=any(array['general-expense','vendor-expense','office-expense','salary','other-income','loans',
+          'bank-cash-adjustment-income','bank-cash-adjustment-expense'])
+        or (lower(old_ledger->>'name')=any(array['bank/cash adjustment income','bank/cash adjustment expense'])
+          and not exists(select 1 from jsonb_array_elements(coalesce(old_data->'settings'->'expenseCategories','[]'::jsonb)) item
+            where item->>'id'=('bank-cash-adjustment-' || (old_ledger->>'type'))))
+        or exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'settings'->'expenseCategories','[]'::jsonb)) item
+          where item->>'id'=removed_id) then
+        raise exception 'Only user-created ledger accounts can be deleted' using errcode='42501';
+      end if;
+      if coalesce(workspace_data->>'bookkeepingResetId','') = coalesce(old_data->>'bookkeepingResetId','')
+        or coalesce(workspace_data->>'bookkeepingResetId','') not like 'book-reset-%' then
+        raise exception 'Ledger deletion requires a new bookkeeping revision' using errcode='42501';
+      end if;
+      if exists(select 1 from jsonb_array_elements(coalesce(old_data->'bookkeeping'->'entries','[]'::jsonb)) old
+        where (old->>'ledgerAccountId'=removed_id or old->>'expenseCategoryId'=removed_id)
+          and not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'bookkeeping'->'entries','[]'::jsonb)) entry
+            join jsonb_array_elements(coalesce(workspace_data->'settings'->'expenseCategories','[]'::jsonb)) replacement
+              on replacement->>'id'=coalesce(entry->>'ledgerAccountId',entry->>'expenseCategoryId')
+            where entry->>'id'=old->>'id' and replacement->>'type'=
+              case when old_ledger->>'type'=any(array['vendor-expense','office-expense','salary']) then 'expense' else old_ledger->>'type' end
+              and replacement->>'active'='true'
+              and (entry ? 'ledgerAccountId') = (old ? 'ledgerAccountId')
+              and (entry ? 'expenseCategoryId') = (old ? 'expenseCategoryId')
+              and coalesce(entry->>'ledgerAccountName',entry->>'expenseCategoryName')=replacement->>'name'
+              and (entry - array['ledgerAccountId','ledgerAccountName','expenseCategoryId','expenseCategoryName'])
+                = (old - array['ledgerAccountId','ledgerAccountName','expenseCategoryId','expenseCategoryName']))) then
+        raise exception 'Ledger entries must move unchanged to an active account of the same type' using errcode='42501';
+      end if;
+    end loop;
+    if old_data->'settings'->'expenseCategories' is distinct from workspace_data->'settings'->'expenseCategories'
+      and exists(select 1 from jsonb_array_elements(coalesce(old_data->'settings'->'expenseCategories','[]'::jsonb)) account
+      where not exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'settings'->'expenseCategories','[]'::jsonb)) item
+        where item->>'id'=account->>'id' or item=account)
+      and not new_ledger_deletions @> jsonb_build_array(account->>'id')) then
+      raise exception 'Ledger removal requires deletion history' using errcode='42501';
+    end if;
+    if new_ledger_deletions <> '[]'::jsonb
+      and (old_ledger_deletions is distinct from new_ledger_deletions
+        or old_data->'settings'->'expenseCategories' is distinct from workspace_data->'settings'->'expenseCategories')
+      and exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'settings'->'expenseCategories','[]'::jsonb)) item
+      where new_ledger_deletions @> jsonb_build_array(item->>'id')) then
+      raise exception 'A deleted ledger account cannot be restored by a stale session' using errcode='42501';
+    end if;
+    if new_ledger_deletions <> '[]'::jsonb
+      and (old_ledger_deletions is distinct from new_ledger_deletions
+        or old_data->'bookkeeping' is distinct from workspace_data->'bookkeeping')
+      and exists(select 1 from jsonb_array_elements(coalesce(workspace_data->'bookkeeping'->'entries','[]'::jsonb)) entry
+      where new_ledger_deletions @> jsonb_build_array(entry->>'ledgerAccountId')
+        or new_ledger_deletions @> jsonb_build_array(entry->>'expenseCategoryId')) then
+      raise exception 'Bookkeeping entries cannot use a deleted ledger account' using errcode='42501';
+    end if;
   end if;
   if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','') then
     if old_data ? 'approvedQuoteDeletions' and not workspace_data ? 'approvedQuoteDeletions' then
