@@ -806,6 +806,7 @@ test('a cloud invoice saves its project before requesting its Drive folder', asy
     validateForPrint = () => true;
     window.confirm = () => true;
     pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? {value:state.quotes[0].packageId}
+      : selector === '[data-invoice-location]' ? {value:'https://maps.app.goo.gl/cloud'}
       : selector === '[data-project-cost-estimate]' ? {value:'125000.50'} : null;
     createInvoiceFromQuote(state.quotes[0].id);
   `, context);

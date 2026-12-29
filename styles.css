@@ -8604,6 +8604,15 @@ td > span.field-help,
 .agreement-signature > span { color: #5f584c; font-size: 10px; }
 .agreement-signature .document-signature-space { border-bottom: 1px solid #292720; }
 .agreement-clauses-input { font-family: inherit; line-height: 1.5; }
+.agreement-site-link { color: inherit; overflow-wrap: anywhere; }
+.invoice-site-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+.agreement-template { display: grid; gap: 10px; }
+.agreement-template-block { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #e9e3d8; border-radius: 8px; }
+.agreement-template-locked { background: #f6f3ee; border-style: dashed; color: #5f584c; }
+.agreement-template-locked strong { display: flex; align-items: center; gap: 6px; font-size: .9em; }
+.agreement-template-locked strong::before { content: "\1F512"; font-size: .85em; }
+.agreement-template-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.agreement-template-chips span { padding: 2px 8px; border-radius: 999px; background: #ebe4d6; font-size: .8em; }
 
 /* Single-package quotations and invoices: wide item column, finish and totals side by side. */
 .single-package-paper .quote-items-table th:first-child { width: 46%; }

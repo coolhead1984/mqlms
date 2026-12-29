@@ -150,6 +150,16 @@ const DEFAULT_AGREEMENT_CLAUSES = [
   'Taxes: GST and other applicable taxes are charged as shown in the quotation or invoice and are payable by the Client.',
   'Disputes: The parties will first try to resolve any dispute through discussion. Unresolved disputes are subject to the jurisdiction of the courts where the Company\'s office is located.'
 ];
+// Editable wording of the client agreement template: [key, label, max length, standard text]. Party, invoice, customer,
+// site, amount and schedule details are filled from the invoice or quotation and are never part of the editable template.
+const AGREEMENT_TEMPLATE_FIELDS = [
+  ['title', 'Document title', 80, 'INTERIOR DESIGN AGREEMENT'],
+  ['scheduleHeading', 'Payment schedule heading', 80, 'Payment schedule'],
+  ['paymentNote', 'Note below the payment schedule', 600, 'The Client agrees to pay each instalment when its milestone is reached. Percentages apply to the agreement value including tax.'],
+  ['termsHeading', 'Terms and conditions heading', 80, 'General terms and conditions'],
+  ['closing', 'Closing statement', 600, 'Both parties have read and agree to the terms above.'],
+  ['footer', 'Footer', 300, 'This agreement is signed in two copies, one for each party.']
+];
 const WATERMARK_POSITIONS = [
   ['top-left', 'Top left', 'left', 'top'], ['top', 'Top center', 'center', 'top'], ['top-right', 'Top right', 'right', 'top'],
   ['left', 'Middle left', 'left', 'center'], ['center', 'Center', 'center', 'center'], ['right', 'Middle right', 'right', 'center'],
@@ -586,11 +596,13 @@ function permissionForInput(target) {
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
   if (target.closest('#invoiceEditorForm') || target.closest('#invoicePaymentForm') || target.closest('[data-phone-quick="payment"]')) return 'invoices.edit';
-  if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined) return 'invoices.edit';
+  if (target.dataset.invoicePackage !== undefined || target.dataset.invoiceTax !== undefined
+    || target.dataset.invoiceAddress !== undefined || target.dataset.invoiceLocation !== undefined) return 'invoices.edit';
   if (target.closest('#roleAssignmentForm') || target.closest('#salesExecutiveForm') || target.closest('#leadStageForm') || target.closest('[data-document-template-form]') || target.closest('[data-watermark-form]')
     || target.closest('#termsEditor')
     || target.dataset.termsColor !== undefined
     || target.dataset.settingField
+    || target.dataset.agreementTemplateField
     || target.dataset.packageField
     || target.dataset.packageFinishOptionName !== undefined
     || target.dataset.packageFinishOptionDescription !== undefined
@@ -2281,6 +2293,7 @@ function makeDefaultState() {
       companyAddress: window.quoteStudioWebEnabled ? '' : 'Bengaluru, Karnataka 560091',
       companyGstin: '',
       agreementClauses: DEFAULT_AGREEMENT_CLAUSES.join('\n'),
+      agreementTemplate: normalizeAgreementTemplate({}),
       currency: 'INR',
       defaultValidity: 30,
       defaultTax: 0,
@@ -2526,6 +2539,7 @@ function normalizeInvoiceSnapshot(snapshot, invoiceNumber, packages, defaultTerm
     clientPhone: String(raw.clientPhone || ''),
     clientEmail: String(raw.clientEmail || ''),
     clientAddress: String(raw.clientAddress || ''),
+    ...(googleMapsUrl(raw.siteLocation) ? { siteLocation: googleMapsUrl(raw.siteLocation) } : {}),
     projectName: String(raw.projectName || ''),
     ...(raw.signatureImage === '2' ? { signatureImage: '2' } : {}),
     ...(escalation.length ? { escalation } : {}),
@@ -2628,6 +2642,7 @@ let customerStatementPeriod = { preset: 'all', start: '', end: '' };
 let settingsPage = 'studio';
 let selectedAgreementSource = '';
 let quoteSearch = '';
+let invoiceSearch = '';
 let sidebarCollapsed = true;
 let utilityNavigationOpen = false;
 let editingCatalogItemId = '';
@@ -3107,6 +3122,7 @@ function hydrateState(value) {
       companyAddress: String(value.settings.companyAddress || ''),
       companyGstin: normalizeGstin(value.settings.companyGstin),
       agreementClauses: String(value.settings.agreementClauses ?? defaults.settings.agreementClauses).slice(0, AGREEMENT_CLAUSES_LIMIT),
+      agreementTemplate: normalizeAgreementTemplate(value.settings.agreementTemplate),
       currency: CURRENCY_OPTIONS.some(([code]) => code === value.settings.currency)
         ? value.settings.currency
         : 'INR',
@@ -3965,6 +3981,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     invoiceVersionCustomerId = '';
   }
   if (!preserveSearch && currentView !== 'quotes') quoteSearch = '';
+  if (!preserveSearch && currentView !== 'invoices') invoiceSearch = '';
   if (currentView !== 'customers') {
     currentCustomerId = '';
     editingCustomerId = '';
@@ -7837,7 +7854,7 @@ function makeSampleHistory(base) {
     const invoiceId = makeId('sample-invoice');
     const number = `DEMO-INV-${suffix}`;
     const snapshot = normalizeInvoiceSnapshot({
-      ...quote, id: invoiceId, issueDate: invoiceDate, escalation,
+      ...quote, id: invoiceId, issueDate: invoiceDate, escalation, siteLocation: customer.googleLocation,
       ...(process.milestones.length ? { invoiceProcess: normalizeInvoiceProcessContent(process) } : {}),
       packageDefinitions: packages, companyDetails: base.settings
     }, number, packages, base.settings.terms, base.settings);
@@ -8294,7 +8311,8 @@ function updatePhoneListFolds(root = pageContent) {
   const phone = isPhoneScreen();
   root?.querySelectorAll('details[data-phone-fold]').forEach((details) => {
     const key = details.dataset.phoneFold;
-    details.open = !phone || phoneListOpen[key] !== false || Boolean(key === 'quotes' && quoteSearch.trim());
+    details.open = !phone || phoneListOpen[key] !== false
+      || Boolean(key === 'quotes' && quoteSearch.trim()) || Boolean(key === 'invoices' && invoiceSearch.trim());
     details.ontoggle = () => {
       if (isPhoneScreen()) phoneListOpen[key] = details.open;
     };
@@ -8987,13 +9005,21 @@ function renderQuotes() {
 }
 
 function renderInvoices() {
-  const invoices = [...state.invoices].sort((first, second) => second.issueDate.localeCompare(first.issueDate));
+  const query = invoiceSearch.trim().toLowerCase();
+  const invoices = [...state.invoices]
+    .filter((invoice) => !query || [invoice.number, invoice.clientName, invoice.projectName, invoice.quoteNumber,
+      invoice.snapshot?.clientPhone, invoice.agreement?.number].join(' ').toLowerCase().includes(query))
+    .sort((first, second) => second.issueDate.localeCompare(first.issueDate));
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales documents</p><h1>Invoices</h1><p>Invoices are saved snapshots of their source quotations.</p></div>
     </div>
+    <div class="toolbar">
+      <label class="search-field"><span class="field-label" hidden>Search invoices</span><input class="form-control" id="invoiceSearch" type="search" placeholder="Search a client, invoice or quotation…" value="${escapeHtml(invoiceSearch)}" aria-label="Search invoices" autocomplete="off"></label>
+      <span class="field-help" id="invoiceResultCount">${invoices.length} ${invoices.length === 1 ? 'invoice' : 'invoices'}</span>
+    </div>
     ${phoneListFold('invoices', `${invoices.length} ${invoices.length === 1 ? 'invoice' : 'invoices'}`, `${renderBulkToolbar('invoices')}
-    <section class="panel">
+    <section class="panel" id="invoiceListTable">
       ${invoices.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th data-required-permission="invoices.edit"><input type="checkbox" data-bulk-select-all="invoices" aria-label="Select all eligible visible invoices"></th><th>Invoice</th><th>Client / Project</th><th>Source quote</th><th>Date</th><th>Package</th><th class="text-right">Total</th><th>Paid / Due</th><th></th></tr></thead><tbody>${invoices.map((invoice) => {
         const snapshot = invoice.snapshot;
         const packageEntry = state.settings.packages.find((entry) => entry.id === snapshot.presentationPackageId);
@@ -9009,7 +9035,7 @@ function renderInvoices() {
           <td>${money(totals.received, snapshot.companyDetails.currency)} paid<span class="field-help">${money(totals.due, snapshot.companyDetails.currency)} due</span></td>
           <td><div class="table-actions"><button class="table-action" type="button" data-action="open-invoice" data-invoice-id="${escapeHtml(invoice.id)}">Open</button></div></td>
         </tr>`;
-      }).join('')}</tbody></table></div>` : '<div class="search-empty">No invoices yet. Open a quotation and choose Create invoice to get started.</div>'}
+      }).join('')}</tbody></table></div>` : `<div class="search-empty">${state.invoices.length ? 'No invoices match that search.' : 'No invoices yet. Open a quotation and choose Create invoice to get started.'}</div>`}
     </section>`)}
   `;
 }
@@ -9041,6 +9067,9 @@ function renderInvoiceConversion(quote) {
   };
   const total = packageEntry ? packageQuoteTotals(invoicePreview, packageEntry.id).grandTotal : 0;
   const projectEstimate = pageContent.querySelector('[data-project-cost-estimate]')?.value || '';
+  const siteDefaults = invoiceSiteDefaults(quote);
+  const siteAddress = pageContent.querySelector('[data-invoice-address]')?.value ?? siteDefaults.address;
+  const siteLocation = pageContent.querySelector('[data-invoice-location]')?.value ?? siteDefaults.location;
   return `
     <div class="page-heading">
       <div><p class="eyebrow">Sales · Quotation ${escapeHtml(quote.number)}</p><h1>Create invoice</h1><p>Choose the package to bill. The invoice keeps a snapshot of the quotation details at conversion.</p></div>
@@ -9050,6 +9079,12 @@ function renderInvoiceConversion(quote) {
       <div class="section-card-body">
         ${approvalStatus !== 'Final / Approved' ? `<p class="report-notice">This quotation is ${escapeHtml(approvalStatus)}; it is not the selected final quotation. Confirm carefully before creating an invoice.</p>` : ''}
         <p class="field-help">The invoice uses the customer and contact details from this quotation.</p>
+        <div class="field-grid invoice-site-fields">
+          <label class="field-group"><span class="field-label">Site address *</span><textarea class="form-control" rows="2" maxlength="500" required data-invoice-address>${escapeHtml(siteAddress)}</textarea></label>
+          <label class="field-group"><span class="field-label">Site Google Maps location *</span><input class="form-control" type="url" required data-invoice-location value="${escapeHtml(siteLocation)}" placeholder="https://maps.app.goo.gl/…" inputmode="url" autocomplete="off">
+            ${googleMapsUrl(siteLocation) ? `<a class="field-help" href="${escapeHtml(googleMapsUrl(siteLocation))}" target="_blank" rel="noopener noreferrer">View on Google Maps</a>` : ''}</label>
+        </div>
+        <p class="field-help">Both are required and are printed on the client agreement generated with the invoice. In Google Maps, choose Share › Copy link and paste it here.</p>
         <div class="invoice-conversion-controls">
           <label class="field-group"><span class="field-label">Package to invoice</span><select class="form-control" data-invoice-package>${packages.map((entry) =>
             `<option value="${escapeHtml(entry.id)}" ${entry.id === packageId ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`
@@ -10123,11 +10158,20 @@ function agreementClauseList(settings = state.settings) {
   return clauses.length ? clauses : [...DEFAULT_AGREEMENT_CLAUSES];
 }
 
+function normalizeAgreementTemplate(value) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return Object.fromEntries(AGREEMENT_TEMPLATE_FIELDS.map(([key, , limit, standard]) => {
+    const text = typeof raw[key] === 'string' ? raw[key].trim().slice(0, limit) : '';
+    return [key, text || standard];
+  }));
+}
+
 // Converting a quotation to an invoice generates its agreement record, freezing the number, date, GSTIN and
 // clauses used at conversion; later Settings changes do not alter an agreement that was already generated.
 function invoiceAgreementRecord(invoiceNumber, settings = state.settings, date = localDateString()) {
   return { number: `AGR-${invoiceNumber}`, date, generatedAt: new Date().toISOString(), ...currentActor(),
-    companyGstin: normalizeGstin(settings.companyGstin), clauses: agreementClauseList(settings) };
+    companyGstin: normalizeGstin(settings.companyGstin), clauses: agreementClauseList(settings),
+    template: normalizeAgreementTemplate(settings.agreementTemplate) };
 }
 
 function normalizeInvoiceAgreement(value, invoiceNumber) {
@@ -10141,10 +10185,14 @@ function normalizeInvoiceAgreement(value, invoiceNumber) {
     || (value.companyGstin !== undefined && (typeof value.companyGstin !== 'string' || (value.companyGstin && normalizeGstin(value.companyGstin) !== value.companyGstin)))
     || !Array.isArray(clauses) || !clauses.length || clauses.length > 200
     || clauses.some((clause) => typeof clause !== 'string' || !clause.trim())
-    || clauses.join('\n').length > AGREEMENT_CLAUSES_LIMIT) fail();
+    || clauses.join('\n').length > AGREEMENT_CLAUSES_LIMIT
+    || (value.template !== undefined && (!value.template || typeof value.template !== 'object' || Array.isArray(value.template)
+      || AGREEMENT_TEMPLATE_FIELDS.some(([key, , limit]) => value.template[key] !== undefined
+        && (typeof value.template[key] !== 'string' || value.template[key].length > limit))))) fail();
   return { number: value.number, date: value.date, generatedAt: value.generatedAt,
     actor: String(value.actor || ''), actorEmail: String(value.actorEmail || ''),
-    companyGstin: value.companyGstin || '', clauses: clauses.map((clause) => clause.trim()) };
+    companyGstin: value.companyGstin || '', clauses: clauses.map((clause) => clause.trim()),
+    ...(value.template ? { template: normalizeAgreementTemplate(value.template) } : {}) };
 }
 
 function generateInvoiceAgreement(invoiceId) {
@@ -10174,7 +10222,7 @@ function agreementSource(key) {
     if (!invoice) return null;
     const document = invoice.snapshot;
     return { key, kind, label: 'Invoice', number: invoice.number, date: invoice.issueDate, document, invoiceId: invoice.id,
-      record: invoice.agreement || null,
+      record: invoice.agreement || null, siteLocation: googleMapsUrl(document.siteLocation),
       packageId: document.presentationPackageId, process: document.invoiceProcess?.milestones?.length ? document.invoiceProcess : null,
       signatureImage: document.signatureImage || '1' };
   }
@@ -10185,7 +10233,8 @@ function agreementSource(key) {
     const packages = document.packageDefinitions || state.settings.packages;
     const packageId = [document.presentationPackageId, document.packageId].find((candidate) => packages.some((entry) => entry.id === candidate))
       || packages[0]?.id;
-    return { key, kind, label: 'Quotation', number: quote.number, date: document.issueDate, document, packageId, process: null, signatureImage: '1' };
+    return { key, kind, label: 'Quotation', number: quote.number, date: document.issueDate, document, packageId, process: null, signatureImage: '1',
+      siteLocation: invoiceSiteDefaults(document).location };
   }
   return null;
 }
@@ -10223,17 +10272,19 @@ function renderAgreementDocument(source) {
   const agreementDate = formatDate(source.record?.date || localDateString());
   const agreementNumber = source.record?.number || `AGR-${source.number}`;
   const clauses = source.record?.clauses || agreementClauseList();
-  return `<article class="project-invoice-paper agreement-paper" aria-label="Interior design agreement">
+  const template = source.record ? normalizeAgreementTemplate(source.record.template) : normalizeAgreementTemplate(settings.agreementTemplate);
+  const siteLink = source.siteLocation ? `<a class="agreement-site-link" href="${escapeHtml(source.siteLocation)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.siteLocation)}</a>` : '';
+  return `<article class="project-invoice-paper agreement-paper" aria-label="${escapeHtml(template.title)}">
     ${renderDocumentWatermark('agreement')}
     <header class="project-invoice-header">
       <img src="assets/la-casa-logo.png" alt="La Casa Interiors">
       <div class="project-invoice-company"><strong>${escapeHtml(company.name)}</strong><span>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</span><span>${escapeHtml(company.address || '')}</span>${company.gstin ? `<span>GSTIN: ${escapeHtml(company.gstin)}</span>` : ''}</div>
-      <div class="project-invoice-title"><strong>INTERIOR DESIGN AGREEMENT</strong><span>Agreement ${escapeHtml(agreementNumber)}</span><span>Dated ${agreementDate}</span></div>
+      <div class="project-invoice-title"><strong>${escapeHtml(template.title)}</strong><span>Agreement ${escapeHtml(agreementNumber)}</span><span>Dated ${agreementDate}</span></div>
     </header>
-    <p class="agreement-intro">This agreement is made on <strong>${agreementDate}</strong> between <strong>${escapeHtml(company.name)}</strong>${company.gstin ? ` (GSTIN ${escapeHtml(company.gstin)})` : ''}${company.address ? `, ${escapeHtml(company.address)}` : ''} (“the Company”) and <strong>${escapeHtml(clientName)}</strong>${document.clientAddress ? `, ${escapeHtml(document.clientAddress)}` : ''} (“the Client”) for the interior works at ${escapeHtml(property)}, as described in ${escapeHtml(source.label.toLowerCase())} <strong>${escapeHtml(source.number)}</strong>.</p>
+    <p class="agreement-intro">This agreement is made on <strong>${agreementDate}</strong> between <strong>${escapeHtml(company.name)}</strong>${company.gstin ? ` (GSTIN ${escapeHtml(company.gstin)})` : ''}${company.address ? `, ${escapeHtml(company.address)}` : ''} (“the Company”) and <strong>${escapeHtml(clientName)}</strong>${document.clientAddress ? `, ${escapeHtml(document.clientAddress)}` : ''} (“the Client”) for the interior works at ${escapeHtml(property)}${siteLink ? ` (site location: ${siteLink})` : ''}, as described in ${escapeHtml(source.label.toLowerCase())} <strong>${escapeHtml(source.number)}</strong>.</p>
     <section class="agreement-parties" aria-label="Parties">
       <div><span>THE COMPANY</span><strong>${escapeHtml(company.name)}</strong>${company.gstin ? `<em>GSTIN ${escapeHtml(company.gstin)}</em>` : ''}${company.address ? `<em>${escapeHtml(company.address)}</em>` : ''}${company.phone || company.email ? `<em>${escapeHtml([company.phone, company.email].filter(Boolean).join(' · '))}</em>` : ''}</div>
-      <div><span>THE CLIENT</span><strong>${escapeHtml(clientName)}</strong>${document.clientPhone ? `<em>${escapeHtml(document.clientPhone)}</em>` : ''}${document.clientAddress ? `<em>${escapeHtml(document.clientAddress)}</em>` : ''}</div>
+      <div><span>THE CLIENT</span><strong>${escapeHtml(clientName)}</strong>${document.clientPhone ? `<em>${escapeHtml(document.clientPhone)}</em>` : ''}${document.clientAddress ? `<em>${escapeHtml(document.clientAddress)}</em>` : ''}${siteLink ? `<em>Site location: ${siteLink}</em>` : ''}</div>
     </section>
     <section class="project-invoice-client">
       <div><span>${escapeHtml(source.label.toUpperCase())}</span><strong>${escapeHtml(source.number)}</strong></div>
@@ -10244,19 +10295,19 @@ function renderAgreementDocument(source) {
     <section class="project-invoice-totals" aria-label="Agreement value">
       <div class="project-invoice-due"><span>Agreement value${document.taxRate > 0 ? ` (incl. ${escapeHtml(document.taxRate)}% tax)` : ''}</span><strong>${money(totals.grandTotal, currency)}</strong></div>
     </section>
-    <h2>Payment schedule</h2>
+    <h2>${escapeHtml(template.scheduleHeading)}</h2>
     <div class="agreement-schedule">
       ${schedule.rows.length ? `<table class="invoice-process-table" aria-label="${escapeHtml(schedule.title)}">
         <thead><tr><th>Milestone</th><th>Stage</th><th>Payment %</th><th>Amount</th></tr></thead>
         <tbody>${schedule.rows.map((entry) => `<tr><td>${escapeHtml(entry.code)}</td><td>${escapeHtml(entry.description)}</td><td>${entry.basisPoints / 100}%</td><td>${money(entry.cents / 100, currency)}</td></tr>`).join('')}</tbody>
         <tfoot><tr><td colspan="3">Total</td><td>${money(scheduleTotal, currency)}</td></tr></tfoot>
       </table>
-      <p class="invoice-process-note">The Client agrees to pay each instalment when its milestone is reached. Percentages apply to the agreement value including tax.</p>`
+      <p class="invoice-process-note">${escapeHtml(template.paymentNote)}</p>`
     : '<p class="invoice-process-note">Payments are due as agreed in writing. Set up the payment schedule in Settings › Invoice.</p>'}
     </div>
-    <h2>General terms and conditions</h2>
+    <h2>${escapeHtml(template.termsHeading)}</h2>
     <ol class="agreement-clauses">${clauses.map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
-    <p class="agreement-intro">Both parties have read and agree to the terms above. The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
+    <p class="agreement-intro">${escapeHtml(template.closing)} The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
     <section class="agreement-signatures" aria-label="Signatures">
       <div class="agreement-signature">
         <strong>For the Company</strong>
@@ -10271,7 +10322,7 @@ function renderAgreementDocument(source) {
         <span>Date: ____________ Place: ____________</span>
       </div>
     </section>
-    <footer class="project-invoice-footer">This agreement is signed in two copies, one for each party.</footer>
+    <footer class="project-invoice-footer">${escapeHtml(template.footer)}</footer>
   </article>`;
 }
 
@@ -10310,7 +10361,8 @@ function renderAgreements() {
       ${invoices.length ? `<optgroup label="Invoices (generated on conversion)">${invoices.map(option).join('')}</optgroup>` : ''}
       ${quotes.length ? `<optgroup label="Quotations">${quotes.map(option).join('')}</optgroup>` : ''}
     </select></label>` : ''}
-    ${source?.record ? `<p class="field-help">Generated ${escapeHtml(formatDate(source.record.date))}${source.record.actor ? ` by ${escapeHtml(source.record.actor)}` : ''} when ${escapeHtml(source.number)} was created. Its date, GSTIN and clauses stay as generated; amounts and the payment schedule follow the invoice.</p>` : ''}
+    ${source?.record ? `<p class="field-help">Generated ${escapeHtml(formatDate(source.record.date))}${source.record.actor ? ` by ${escapeHtml(source.record.actor)}` : ''} when ${escapeHtml(source.number)} was created. Its date, GSTIN, template wording and clauses stay as generated; amounts, client details and the payment schedule follow the invoice and cannot be edited here.</p>` : ''}
+    ${source && (!source.document.clientAddress || !source.siteLocation) ? `<p class="report-notice">The site ${!source.document.clientAddress ? 'address' : ''}${!source.document.clientAddress && !source.siteLocation ? ' and ' : ''}${!source.siteLocation ? 'Google Maps location' : ''} ${!source.document.clientAddress && !source.siteLocation ? 'are' : 'is'} missing from this ${escapeHtml(source.label.toLowerCase())}${source.kind === 'quote' ? ' and its customer' : ''}. New invoices require both at conversion.</p>` : ''}
     ${legacyInvoice ? '<p class="field-help">This invoice was created before agreements were generated on conversion. The preview uses the current Settings; use Generate agreement to save it to the invoice.</p>' : ''}
     ${!source?.record && !state.settings.companyGstin ? '<p class="field-help">Add your GST number in Settings › Studio to print it on agreements.</p>' : ''}
     ${source?.kind === 'quote' && !source.document.presentationPackageId ? '<p class="field-help">This quotation has several packages; the agreement uses its selected package. Convert it to a single-package quotation for a fixed scope.</p>' : ''}
@@ -12115,11 +12167,33 @@ function renderSettings() {
         </section>
 
         <section class="section-card" data-settings-panel ${settingsPage === 'agreement' ? '' : 'hidden'}>
-          <div class="section-card-heading"><div><h2>Client agreement</h2><p>General clauses printed on every agreement in Utilities › Agreements.</p></div></div>
-          <div class="section-card-body">
-            <label class="field-group"><span class="field-label">General clauses (one clause per line)</span><textarea class="form-control agreement-clauses-input" data-setting-field="agreementClauses" rows="16" maxlength="${AGREEMENT_CLAUSES_LIMIT}">${escapeHtml(settings.agreementClauses)}</textarea></label>
-            <p class="field-help">Each line becomes a numbered clause. Leave it empty to use the standard interior design clauses. The company GSTIN is set on the Studio page; the payment schedule comes from the invoice or Settings › Invoice.</p>
-            <button class="button button-secondary button-small" type="button" data-action="reset-agreement-clauses" data-required-permission="settings.edit">Restore standard clauses</button>
+          <div class="section-card-heading"><div><h2>Client agreement template</h2><p>The wording and terms printed on every agreement in Utilities › Agreements, in document order. Locked sections are filled from the invoice or quotation, the customer and Settings › Studio and cannot be changed here.</p></div></div>
+          <div class="section-card-body agreement-template">
+            ${(() => {
+              const template = normalizeAgreementTemplate(settings.agreementTemplate);
+              const field = (key) => {
+                const [, label, limit] = AGREEMENT_TEMPLATE_FIELDS.find(([entry]) => entry === key);
+                const input = limit > 100
+                  ? `<textarea class="form-control" rows="3" maxlength="${limit}" data-agreement-template-field="${key}">${escapeHtml(template[key])}</textarea>`
+                  : `<input class="form-control" maxlength="${limit}" data-agreement-template-field="${key}" value="${escapeHtml(template[key])}">`;
+                return `<label class="field-group agreement-template-block"><span class="field-label">${escapeHtml(label)}</span>${input}</label>`;
+              };
+              const locked = (title, fields) => `<div class="agreement-template-block agreement-template-locked"><strong>${escapeHtml(title)}</strong><div class="agreement-template-chips">${fields.map((entry) => `<span>${escapeHtml(entry)}</span>`).join('')}</div></div>`;
+              return `${locked('Header', ['Company logo, name, phone, email, address', 'Company GSTIN (Settings › Studio)', 'Agreement number', 'Agreement date'])}
+                ${field('title')}
+                ${locked('Parties and project — filled automatically', ['Client name', 'Client phone', 'Site address', 'Site Google Maps location', 'Invoice / quotation number and date', 'Project name', 'Package', 'Agreement value and tax'])}
+                ${field('scheduleHeading')}
+                ${locked('Payment schedule table', ['Milestones and stages', 'Payment % and amounts from the invoice'])}
+                ${field('paymentNote')}
+                ${field('termsHeading')}
+                <label class="field-group agreement-template-block"><span class="field-label">Terms and conditions (one clause per line)</span><textarea class="form-control agreement-clauses-input" data-setting-field="agreementClauses" rows="16" maxlength="${AGREEMENT_CLAUSES_LIMIT}">${escapeHtml(settings.agreementClauses)}</textarea><span class="field-help">Each line becomes a numbered clause. Leave it empty to use the standard interior design clauses.</span></label>
+                ${field('closing')}
+                ${locked('Reference sentence', ['“The detailed scope, specifications and terms in invoice … form part of this agreement.”'])}
+                ${locked('Signatures', ['Company authorized signature', 'Client name and signature line'])}
+                ${field('footer')}`;
+            })()}
+            <p class="field-help">Empty wording fields use the standard text. Invoices keep the template and clauses in force when they were converted; quotation agreements always use the current template.</p>
+            <button class="button button-secondary button-small" type="button" data-action="reset-agreement-clauses" data-required-permission="settings.edit">Restore standard template and clauses</button>
           </div>
         </section>
 
@@ -12799,11 +12873,44 @@ function readInvoiceProjectCostEstimate() {
   return estimate;
 }
 
+function invoiceSiteDefaults(source) {
+  const customer = state.customers.find((entry) => entry.id === source?.customerId);
+  return {
+    address: String(source?.clientAddress || customer?.address || ''),
+    location: googleMapsUrl(source?.siteLocation) || googleMapsUrl(customer?.googleLocation) || ''
+  };
+}
+
+// The site address and Google Maps location are required on every new invoice so its client agreement is complete.
+function readInvoiceSiteDetails(source) {
+  const defaults = invoiceSiteDefaults(source);
+  const addressInput = pageContent.querySelector('[data-invoice-address]');
+  const locationInput = pageContent.querySelector('[data-invoice-location]');
+  const address = String(addressInput ? addressInput.value : defaults.address).trim();
+  const rawLocation = String(locationInput ? locationInput.value : defaults.location).trim();
+  if (!address) {
+    showToast('Enter the site address before creating the invoice. It is printed on the client agreement.', true);
+    addressInput?.focus();
+    return null;
+  }
+  const location = googleMapsUrl(rawLocation);
+  if (!location) {
+    showToast(rawLocation
+      ? 'Enter a valid Google Maps link (https://maps.app.goo.gl/… or https://www.google.com/maps/…) for the site location.'
+      : 'Add the site Google Maps location before creating the invoice. It is printed on the client agreement.', true);
+    locationInput?.focus();
+    return null;
+  }
+  return { address, location };
+}
+
 function openInvoiceAssignmentDialog(quoteId) {
   if (!hasPermission('invoices.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
     return showToast('Reconnect and wait for the workspace to finish saving before creating an invoice.', true);
   }
   if (window.quoteStudioInvoiceProjectEnabled?.() && readInvoiceProjectCostEstimate() === null) return;
+  const sourceQuote = state.quotes.find((entry) => entry.id === quoteId);
+  if (sourceQuote && !readInvoiceSiteDetails(approvedQuoteSnapshot(sourceQuote) || sourceQuote)) return;
   const team = state.settings.invoiceTeam;
   if (!team.roles.length) return createInvoiceFromQuote(quoteId, []);
   const workspace = state;
@@ -12891,8 +12998,12 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
     showToast('Set a tax rate greater than 0% on this quotation or in Settings before including tax.', true);
     return;
   }
+  const site = readInvoiceSiteDetails(source);
+  if (!site) return;
 
   const snapshot = JSON.parse(JSON.stringify(source));
+  snapshot.clientAddress = site.address;
+  snapshot.siteLocation = site.location;
   delete snapshot.escalation;
   delete snapshot.invoiceProcess;
   const team = state.settings.invoiceTeam;
@@ -12990,7 +13101,7 @@ function createInvoiceFromQuote(quoteId, assignments = []) {
       name: automaticInvoiceProjectName(normalizedSnapshot, invoiceNumber),
       clientName: normalizedSnapshot.clientName.trim(), phone: normalizedSnapshot.clientPhone,
       email: normalizedSnapshot.clientEmail, address: normalizedSnapshot.clientAddress,
-      googleLocation: '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
+      googleLocation: normalizedSnapshot.siteLocation || '', salesperson: '', status: 'planning', startDate: '', targetDate: '',
       budget: 0, internalCostEstimate: estimatedCost, progress: { history: [], deletedIds: [] }, amountPaid: 0, payments: [], notes: '', tasks: [],
       createdAt: now, updatedAt: now
     }];
@@ -13316,6 +13427,10 @@ function saveInvoiceEdits() {
     || item.rates[invoice.snapshot.presentationPackageId] <= 0);
   if (invalidItem) {
     showToast('Enter a name, valid quantity and rate for each invoice item.', true);
+    return;
+  }
+  if (invoice.snapshot.siteLocation && !draft.clientAddress.trim()) {
+    showToast('Enter the site address. It is required for the client agreement.', true);
     return;
   }
 
@@ -15660,8 +15775,9 @@ function handleAction(button) {
   if (action === 'export-agreement-pdf') return exportAgreementPdf(button.dataset.agreementSource);
   if (action === 'generate-invoice-agreement') return generateInvoiceAgreement(button.dataset.invoiceId);
   if (action === 'reset-agreement-clauses') {
-    if (!window.confirm('Replace the agreement clauses with the standard interior design clauses?')) return;
+    if (!window.confirm('Replace the agreement wording and clauses with the standard interior design template?')) return;
     state.settings.agreementClauses = DEFAULT_AGREEMENT_CLAUSES.join('\n');
+    state.settings.agreementTemplate = normalizeAgreementTemplate({});
     state.settings.updatedAt = new Date().toISOString();
     saveState();
     return showView('settings', { syncDrive: false });
@@ -16875,30 +16991,35 @@ document.addEventListener('input', (event) => {
     return;
   }
 
-  if (target.id === 'quoteSearch') {
-    quoteSearch = target.value;
-    const list = document.getElementById('quoteListTable');
+  if (target.id === 'quoteSearch' || target.id === 'invoiceSearch') {
+    const isQuote = target.id === 'quoteSearch';
+    if (isQuote) quoteSearch = target.value;
+    else invoiceSearch = target.value;
+    const key = isQuote ? 'quotes' : 'invoices';
+    const prefix = isQuote ? 'quote' : 'invoice';
+    const searchText = isQuote ? quoteSearch : invoiceSearch;
+    const list = document.getElementById(`${prefix}ListTable`);
     if (list) {
-      const markup = renderQuotes();
+      const markup = isQuote ? renderQuotes() : renderInvoices();
       const template = document.createElement('div');
       template.innerHTML = markup;
-      const replacement = template.querySelector('#quoteListTable');
+      const replacement = template.querySelector(`#${prefix}ListTable`);
       if (replacement) list.replaceWith(replacement);
       applyRoleUi();
-      refreshBulkSelection('quotes');
-      const count = document.getElementById('quoteResultCount');
-      const updatedCount = template.querySelector('#quoteResultCount');
+      refreshBulkSelection(key);
+      const count = document.getElementById(`${prefix}ResultCount`);
+      const updatedCount = template.querySelector(`#${prefix}ResultCount`);
       if (count && updatedCount) count.textContent = updatedCount.textContent;
-      const fold = document.querySelector('[data-phone-fold="quotes"]');
-      if (fold && quoteSearch.trim()) fold.open = true;
+      const fold = document.querySelector(`[data-phone-fold="${key}"]`);
+      if (fold && searchText.trim()) fold.open = true;
       const foldCount = fold?.querySelector('[data-phone-fold-count]');
       const updatedFoldCount = template.querySelector('[data-phone-fold-count]');
       if (foldCount && updatedFoldCount) foldCount.textContent = updatedFoldCount.textContent;
     }
-    const refreshedSearch = document.getElementById('quoteSearch');
+    const refreshedSearch = document.getElementById(target.id);
     if (refreshedSearch) {
       refreshedSearch.focus();
-      refreshedSearch.setSelectionRange(quoteSearch.length, quoteSearch.length);
+      refreshedSearch.setSelectionRange(searchText.length, searchText.length);
     }
     return;
   }
@@ -17020,6 +17141,17 @@ document.addEventListener('input', (event) => {
     target.min = String(rateStepBase(entry.rates[target.dataset.packageId]));
     entry.updatedAt = new Date().toISOString();
     state.settings.updatedAt = entry.updatedAt;
+    saveState();
+    return;
+  }
+
+  const agreementTemplateField = target.dataset.agreementTemplateField;
+  if (agreementTemplateField) {
+    const definition = AGREEMENT_TEMPLATE_FIELDS.find(([key]) => key === agreementTemplateField);
+    if (!definition) return;
+    state.settings.agreementTemplate = { ...normalizeAgreementTemplate(state.settings.agreementTemplate),
+      [agreementTemplateField]: target.value.trim().slice(0, definition[2]) || definition[3] };
+    state.settings.updatedAt = new Date().toISOString();
     saveState();
     return;
   }
@@ -17263,7 +17395,7 @@ document.addEventListener('change', (event) => {
   }
 
   if ((target instanceof HTMLSelectElement && target.dataset.invoicePackage !== undefined)
-    || (target instanceof HTMLInputElement && target.dataset.invoiceTax !== undefined)) {
+    || (target instanceof HTMLInputElement && (target.dataset.invoiceTax !== undefined || target.dataset.invoiceLocation !== undefined))) {
     return showView('invoice-conversion');
   }
 
