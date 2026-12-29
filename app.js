@@ -4964,15 +4964,17 @@ function renderVendorSettings() {
 
 function expenseCategoryForm(entry = {}) {
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const newType = BOOK_ACCOUNT_TYPES[0][0];
+  const typeOnly = (type) => entry.id || newType === type ? '' : ' disabled';
   return `<form data-expense-category-form class="form-grid form-grid-three">
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Ledger account name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Account type</span>${entry.id
       ? `<input type="hidden" name="type" value="${escapeHtml(entry.type)}"><input class="form-control" readonly value="${escapeHtml(BOOK_ACCOUNT_TYPES.find(([type]) => type === entry.type)[1])}">`
-      : `<select class="form-control" name="type">${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}">${label}</option>`).join('')}</select>`}</label>
-    ${!entry.id || entry.type === 'expense' ? `<label class="field-group"><span class="field-label">Expense sub-head${entry.id ? '' : ' (Expense accounts only)'}</span><select class="form-control" name="expenseSubheadId"><option value="">Unassigned</option>${entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId) ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — reconnect or choose another</option>` : ''}${heads.filter((head) => head.active || head.id === entry.expenseSubheadId).map((head) =>
+      : `<select class="form-control" name="type" data-ledger-type-select>${BOOK_ACCOUNT_TYPES.map(([type, label]) => `<option value="${type}"${type === newType ? ' selected' : ''}>${label}</option>`).join('')}</select>`}</label>
+    ${!entry.id || entry.type === 'expense' ? `<label class="field-group"><span class="field-label">Expense sub-head${entry.id ? '' : ' (Expense accounts only)'}</span><select class="form-control" name="expenseSubheadId" data-ledger-type-only="expense"${typeOnly('expense')}><option value="">Unassigned</option>${entry.expenseSubheadId && !heads.some((head) => head.id === entry.expenseSubheadId) ? `<option value="${escapeHtml(entry.expenseSubheadId)}" selected>Missing sub-head — reconnect or choose another</option>` : ''}${heads.filter((head) => head.active || head.id === entry.expenseSubheadId).map((head) =>
     `<option value="${escapeHtml(head.id)}" ${head.id === entry.expenseSubheadId ? 'selected' : ''}>${escapeHtml(head.name)}${head.active ? '' : ' (disabled)'}</option>`).join('')}</select></label>` : ''}
-    ${!entry.id || entry.type === 'asset' ? `<label class="field-group"><span class="field-label">Useful life in years${entry.id ? '' : ' (Asset accounts only)'}</span><input class="form-control" type="number" name="lifeYears" min="0" max="${BOOK_ASSET_MAX_LIFE_YEARS}" step="1" value="${entry.lifeYears ?? 0}"><span class="field-help">Cost is depreciated evenly over this many years. Use 0 for deposits or land, which do not lose value. Changes apply to new purchases.</span></label>` : ''}
+    ${!entry.id || entry.type === 'asset' ? `<label class="field-group"><span class="field-label">Useful life in years${entry.id ? '' : ' (Asset accounts only)'}</span><input class="form-control" type="number" name="lifeYears" min="0" max="${BOOK_ASSET_MAX_LIFE_YEARS}" step="1" value="${entry.lifeYears ?? 0}" data-ledger-type-only="asset"${typeOnly('asset')}><span class="field-help">Cost is depreciated evenly over this many years. Use 0 for deposits or land, which do not lose value. Changes apply to new purchases.</span></label>` : ''}
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for new entries</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save ledger account' : 'Add ledger account'}</button>
   </form>`;
@@ -16083,6 +16085,12 @@ function refreshProjectList() {
 document.addEventListener('change', (event) => {
   const target = event.target;
   if (target?.dataset?.ledgerSubhead !== undefined) return assignLedgerSubhead(target.dataset.ledgerSubhead, target.value);
+  if (target?.dataset?.ledgerTypeSelect !== undefined && target.form) {
+    target.form.querySelectorAll('[data-ledger-type-only]').forEach((field) => {
+      field.disabled = field.dataset.ledgerTypeOnly !== target.value;
+    });
+    return;
+  }
   const phoneProgress = typeof target?.closest === 'function' ? target.closest('[data-phone-progress-form]') : null;
   if (phoneProgress?.dataset?.phoneProgressForm !== undefined
     && (target.dataset?.phoneProgressProject !== undefined || target.name === 'progressMilestone')) {

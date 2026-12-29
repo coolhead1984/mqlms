@@ -2475,6 +2475,20 @@ test('an existing Expense account can be assigned to a sub-head from the ledger 
   assert.equal(result.cleared.expenseSubheadId, undefined);
 });
 
+test('a new ledger account enables useful life only for Asset and sub-head only for Expense', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state=makeDefaultState();
+    const asset={id:'computers',name:'Computers',type:'asset',lifeYears:3,active:true};
+    return JSON.stringify({fresh:expenseCategoryForm(), existing:expenseCategoryForm(asset)});
+  })()`, context));
+  assert.match(result.fresh, /<select[^>]*name="type" data-ledger-type-select>/);
+  assert.match(result.fresh, /name="lifeYears"[^>]*data-ledger-type-only="asset" disabled>/);
+  assert.match(result.fresh, /name="expenseSubheadId" data-ledger-type-only="expense">/);
+  assert.match(result.existing, /name="lifeYears"[^>]*value="3"/);
+  assert.doesNotMatch(result.existing, /name="lifeYears"[^>]*disabled/);
+});
+
 test('profit and loss uses current expense sub-heads without changing historical names or totals', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

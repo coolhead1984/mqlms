@@ -173,7 +173,7 @@ Only Admins can close or reopen days; the cloud workspace also enforces this on 
 
 ### Assets and depreciation
 
-Things the business buys to use for more than a year, such as computers, furniture, vehicles or a rent deposit, are **assets**, not expenses. An Admin adds an **Asset** ledger account with a useful life in whole years, for example **Computers and IT equipment** (3 years), **Office furniture** (10 years) or **Security deposits** (0 years, meaning no depreciation). Record each purchase in **Bookkeeping > Assets > Add asset purchase**, with the bank or cash account it was paid from. For something owned before the bookkeeping opening date, choose **Owned before … (no payment)**; its value is part of opening capital.
+Things the business buys to use for more than a year, such as computers, furniture, vehicles or a rent deposit, are **assets**, not expenses. An Admin adds an **Asset** ledger account with a useful life in whole years, for example **Computers and IT equipment** (3 years), **Office furniture** (10 years) or **Security deposits** (0 years, meaning no depreciation). In the new-account form the useful-life field is enabled only when **Asset** is selected, and the expense sub-head only when **Expense** is selected. Record each purchase in **Bookkeeping > Assets > Add asset purchase**, with the bank or cash account it was paid from. For something owned before the bookkeeping opening date, choose **Owned before … (no payment)**; its value is part of opening capital.
 
 With **Owned before … (no payment)**, enter the original purchase date before the bookkeeping opening date. No bank or cash account is required; the purchase date field restricts this selection to earlier dates. Selecting a paid account restores the normal date limit.
 
