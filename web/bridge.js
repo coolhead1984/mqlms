@@ -89,7 +89,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
   hasPermissionForSettings = (_settings,permission) => webPermissions.includes('*') || webPermissions.includes(permission);
   renderCloudAccess = () => `
     <div class="cloud-gate"><div class="cloud-gate-card">
-      <p class="eyebrow">La Casa · Quote Studio</p>
+      <p class="eyebrow">NEXORA</p>
       <h1>Sign in to your workspace</h1>
       <p class="cloud-intro">Sign in with your assigned real or demo workspace account.</p>
       ${driveConnectionError ? `<div class="drive-connection-error" role="alert">${escapeHtml(driveConnectionError)}</div>` : ''}
@@ -455,7 +455,7 @@ window.installQuoteStudioWeb = function installQuoteStudioWeb() {
       const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'quote-studio-local-recovery.json';
+      link.download = 'NEXORA-local-recovery.json';
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       return;

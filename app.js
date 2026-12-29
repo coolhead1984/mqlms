@@ -2743,7 +2743,7 @@ let replacingHistory = false;
 
 function hydrateState(value) {
   if (!value || value.version !== 1 || !value.settings || !Array.isArray(value.quotes)) {
-    throw new Error('This backup is not a compatible Quote Studio data file.');
+    throw new Error('This backup is not a compatible NEXORA data file.');
   }
 
   const defaults = makeDefaultState();
@@ -3402,7 +3402,7 @@ function saveState({ syncDrive = true } = {}) {
     } catch (clearError) {
       const clearDetail = clearError instanceof Error ? clearError.message : 'Local data could not be cleared.';
       setDriveStatus('Could not clear local history', true);
-      showToast(`${storageCopy('Google Drive has the history, but local history could not be cleared.', 'The cloud workspace has the history, but local history could not be cleared.', 'Demo data could not be cleared in this tab.')} Quote Studio remains locked until local storage is available. ${clearDetail}`, true);
+      showToast(`${storageCopy('Google Drive has the history, but local history could not be cleared.', 'The cloud workspace has the history, but local history could not be cleared.', 'Demo data could not be cleared in this tab.')} NEXORA remains locked until local storage is available. ${clearDetail}`, true);
       return false;
     }
   }
@@ -4379,7 +4379,7 @@ function renderCloudAccess() {
         <div class="cloud-welcome-mark" aria-hidden="true">
           <span class="cloud-welcome-line"></span><span class="cloud-welcome-symbol">✦</span><span class="cloud-welcome-line"></span>
         </div>
-        <p class="eyebrow">La Casa · Quote Studio</p>
+        <p class="eyebrow">NEXORA</p>
         <h1>${offline ? 'Let’s get you back online' : reconnecting ? 'Welcome back' : 'Welcome to your workspace'}</h1>
         <p class="cloud-intro">${offline ? 'Connect to the internet to open your workspace.' : reconnecting ? 'Reconnecting to your Google Drive. Your workspace will be ready shortly.' : 'From the first idea to the finished space, keep your work together in one place.'}</p>
         <div class="cloud-feature-list" aria-label="Your workspace">
@@ -4392,7 +4392,7 @@ function renderCloudAccess() {
         ${pendingCount ? `<p class="cloud-migration-note">${pendingCount} existing record${pendingCount === 1 ? '' : 's'} will be merged into Drive when you connect. Local history is removed only after the Drive save succeeds.</p>` : ''}
         ${driveConnectionError ? `<div class="drive-connection-error" role="alert"><strong>Google Drive connection failed</strong><p>${escapeHtml(driveConnectionError)}</p></div>` : ''}
         <button class="button button-primary cloud-connect-button" type="button" data-action="sync-drive" ${offline || reconnecting ? 'disabled' : ''}>${offline ? 'Internet connection required' : reconnecting ? 'Reconnecting…' : 'Continue with Google Drive'} <span aria-hidden="true">→</span></button>
-        <p class="cloud-privacy-note">Sign in with Google. Never enter your Google account password in Quote Studio.</p>
+        <p class="cloud-privacy-note">Sign in with Google. Never enter your Google account password in NEXORA.</p>
         <details class="cloud-setup" id="cloudSetup" ${setupOpen ? 'open' : ''}>
           <summary>First-time setup or connection help</summary>
           <p>Each computer needs a Google OAuth client ID before its first connection. Ask your administrator for it if you do not have one.</p>
@@ -6351,7 +6351,7 @@ function bookkeepingLedgerEntryForm(book) {
   const optional = (name, label, items) => `<label class="field-group"><span class="field-label">${label} (optional)</span>
     <select class="form-control" name="${name}" ${selected !== 'expense' ? 'disabled' : ''}><option value="">None</option>${items.map((entry) =>
       `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
-  return `<details class="section-card bookkeeping-entry-choice"><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expense, other income or liability</strong><small>Record other money in or out</small></span></summary><div class="section-card-body">
+  return `<details class="section-card bookkeeping-entry-choice" open><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expense, other income or liability</strong><small>Record other money in or out</small></span></summary><div class="section-card-body">
     ${renderExpenseGuide()}
     <form data-bookkeeping-form="entry"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="entryKind" data-entry-kind>
@@ -8801,7 +8801,7 @@ function renderPhoneMoreMenu() {
     .map((button) => `<button class="phone-action${button.dataset.nav === currentView ? ' is-active' : ''}" type="button" data-nav="${escapeHtml(button.dataset.nav)}"><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[icons[button.dataset.nav] || 'files']}</svg></span><span>${escapeHtml(button.title || button.textContent.trim())}</span></button>`);
   const signOut = document.getElementById('webSignOutAction');
   if (signOut && !signOut.hidden) links.push(`<button class="phone-action phone-sign-out" type="button" data-web-sign-out><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.signout}</svg></span><span>Sign out</span></button>`);
-  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>More</h2></header>
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>NEXORA · More</h2></header>
     <div class="phone-menu-grid">${links.join('')}</div>
     <p class="phone-more-note">Settings, libraries, ledgers and user management open on a laptop or tablet.</p>`;
 }
@@ -12607,7 +12607,7 @@ function renderSettings() {
             <p class="field-help">${driveHistoryReady && driveAccountEmail
               ? `Connected as ${escapeHtml(driveAccountEmail)}. Changes are saved to Drive automatically.`
               : hasDesktopGoogleDriveAuth
-                ? 'After your first authorization, Quote Studio reconnects to Google Drive automatically when it launches.'
+                ? 'After your first authorization, NEXORA reconnects to Google Drive automatically when it launches.'
                 : 'Connect to Google Drive after launch. Google can reuse your previously authorized account.'}</p>
             ${driveConnectionError ? `<div class="drive-connection-error" role="alert"><strong>Google Drive connection failed</strong><p>${escapeHtml(driveConnectionError)}</p></div>` : ''}
             <div class="editor-add-actions editor-add-actions-tight field-grid-gap">
@@ -12677,7 +12677,7 @@ function renderSettings() {
           <div class="section-card-heading"><div><h2>Replace history with sample data</h2><p>Admin only · destructive workspace-wide operation</p></div></div>
           <div class="section-card-body">
             <p>${window.quoteStudioCloudDemo ? 'This replaces the demo workspace, including settings and the line item library, with fictional examples. The real workspace is not affected.' : 'This replaces all customers, quotations, invoices, invoice versions and payments, cashbook entries, the financial ledger and its accounts, vendors and journals, leads, projects and activity with fictional examples for 10 customers. Settings and the line item library are kept.'} ${storageCopy('Existing exported PDFs and Drive file versions are not deleted.', 'Existing exported PDFs are not deleted.', '')}</p>
-            <p>${storageCopy('First close Quote Studio on every other computer and update all installations before reconnecting them. Do not edit the workspace concurrently. Older versions can restore removed records; this operation cannot prevent concurrent Drive writes.', 'Back up your workspace and close other sessions before continuing.', '')}</p>
+            <p>${storageCopy('First close NEXORA on every other computer and update all installations before reconnecting them. Do not edit the workspace concurrently. Older versions can restore removed records; this operation cannot prevent concurrent Drive writes.', 'Back up your workspace and close other sessions before continuing.', '')}</p>
             ${driveHistoryReady && navigator.onLine && hasPermission('settings.edit') ? '<button class="button button-secondary" type="button" data-action="replace-with-sample-data">Replace history with sample data</button>' : `<p class="field-help">${storageCopy('Connect to Google Drive as an Admin to replace history.', 'Connect as an Admin to replace history.', '')}</p>`}
           </div>
         </section>` : ''}` : ''}
@@ -13100,7 +13100,7 @@ function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
 
 async function exportDesktopPdf(paper, details, watermark) {
   if (typeof window.html2pdf !== 'function') {
-    throw new Error('The PDF export component did not load. Restart Quote Studio and try again.');
+    throw new Error('The PDF export component did not load. Restart NEXORA and try again.');
   }
   const pdf = await createBrowserPdf(paper, 'document.pdf', watermark).outputPdf('arraybuffer');
   return window.quoteStudio.exportPdf(details, pdf);
@@ -13133,7 +13133,7 @@ async function exportQuotePdf(quote, forPrint = false) {
     }
 
     if (typeof window.html2pdf !== 'function') {
-      throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+      throw new Error('The PDF export component did not load. Refresh NEXORA and try again.');
     }
     const safePart = (value) => value
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
@@ -14067,7 +14067,7 @@ async function exportSalesInvoicePdf(invoice, forPrint = false) {
     }
 
     if (typeof window.html2pdf !== 'function') {
-      throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+      throw new Error('The PDF export component did not load. Refresh NEXORA and try again.');
     }
     fileName = invoicePdfFileName(invoice);
     await createBrowserPdf(paper, fileName, state.settings.watermarks.invoice).save();
@@ -14087,7 +14087,7 @@ async function prepareInvoiceShare(invoice, button) {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+    if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh NEXORA and try again.');
     const paper = document.getElementById('salesInvoicePaper');
     await prepareInvoicePortal(invoice, paper);
     const fingerprint = JSON.stringify([invoice, state.settings]);
@@ -14174,7 +14174,7 @@ function pdfSafePart(value) {
 }
 
 async function whatsAppPdfBlob(paper, fileName, watermark) {
-  if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+  if (typeof window.html2pdf !== 'function') throw new Error('The PDF export component did not load. Refresh NEXORA and try again.');
   await preparePdfImages(paper);
   const blob = await createBrowserPdf(paper, fileName, watermark).outputPdf('blob');
   if (!(blob instanceof Blob) || !blob.size) throw new Error('The PDF could not be generated. Try exporting it instead.');
@@ -14333,7 +14333,7 @@ async function exportPaymentStatementPdf(markup, documentType, number, clientNam
     }
 
     if (typeof window.html2pdf !== 'function') {
-      throw new Error('The PDF export component did not load. Refresh Quote Studio and try again.');
+      throw new Error('The PDF export component did not load. Refresh NEXORA and try again.');
     }
     const safePart = (value) => String(value || '')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
@@ -14976,7 +14976,7 @@ async function getDriveAccessToken(forceAccountChooser = false, allowInteractive
   }
 
   if (!window.google?.accounts?.oauth2) {
-    throw new Error('Google sign-in is not available. Connect to the internet and restart Quote Studio, then try again.');
+    throw new Error('Google sign-in is not available. Connect to the internet and restart NEXORA, then try again.');
   }
 
   return new Promise((resolve, reject) => {
@@ -17888,7 +17888,7 @@ if (!window.quoteStudioWebEnabled && 'serviceWorker' in navigator && location.pr
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch((error) => {
       const detail = error instanceof Error ? error.message : 'The offline application cache could not be enabled.';
-      showToast(`Quote Studio is running, but offline app installation is unavailable. ${detail}`, true);
+      showToast(`NEXORA is running, but offline app installation is unavailable. ${detail}`, true);
     });
   });
 }

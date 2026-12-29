@@ -803,8 +803,8 @@ test('bookkeeping lists invoice receipts once with project and category without 
     return JSON.stringify({html, before, after:JSON.stringify(state.bookkeeping)});
   })()`, context));
   assert.equal(result.before,result.after);
-  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice"><summary[^>]*>[^]*?<strong>Customer payment<\/strong>/);
-  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice"><summary[^>]*>[^]*?<strong>Expense, other income or liability<\/strong>/);
+  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice"><summary[^>]*><span><strong>Customer payment<\/strong>/);
+  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice" open><summary[^>]*><span><strong>Expense, other income or liability<\/strong>/);
   assert.match(result.html,/<th class="record-project-heading">Project<\/th><th>Income \/ expense<\/th>/);
   assert.match(result.html,/data-mobile-label="Project">Test project<\/td><td data-mobile-label="Income \/ expense">Customer payment<\/td>\s*<td data-mobile-label="Details">Invoice INV-PRIVATE/);
   assert.match(result.html,/Not allocated/);

@@ -57,6 +57,7 @@ async function savedFile(h) {
 test('dated business backups restore exactly after a separately confirmed pre-restore download', async () => {
   const h = harness();
   const file = await savedFile(h);
+  assert.match(h.downloads[0],/^NEXORA-backup-/);
   const backup = JSON.parse(await file.text());
   assert.equal(backup.workspace,'real');
   assert.equal(backup.revision,3);
@@ -74,7 +75,7 @@ test('dated business backups restore exactly after a separately confirmed pre-re
   assert.equal(await vm.runInContext('api.restoreBackup(form)',h.context),false);
   assert.equal(vm.runInContext('writes',h.context),0);
   assert.equal(await vm.runInContext('api.downloadBeforeRestore()',h.context),true);
-  assert.match(h.downloads[1],/^MQLMS-before-restore-/);
+  assert.match(h.downloads[1],/^NEXORA-before-restore-/);
   assert.equal(JSON.parse(await h.blobs[1].text()).data.customers.length,backup.data.customers.length+1);
   assert.equal(await vm.runInContext('api.restoreBackup(form)',h.context),true,vm.runInContext('lastMessage',h.context));
   assert.equal(vm.runInContext('record.data.customers.length',h.context),backup.data.customers.length);

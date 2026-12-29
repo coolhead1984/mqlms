@@ -1139,7 +1139,7 @@ test('scoped login normalization does not accept corrupt workspace or incomplete
     });
     await waitFor(()=>vm.runInContext('driveHistoryReady || driveConnectionError',context));
     assert.equal(vm.runInContext('driveHistoryReady',context),false);
-    assert.match(vm.runInContext('driveConnectionError',context),/not a compatible Quote Studio data file/);
+    assert.match(vm.runInContext('driveConnectionError',context),/not a compatible NEXORA data file/);
     assert.equal(remote.calls.some((url)=>url.endsWith('/quote_studio_save_workspace')),false);
   }
 });

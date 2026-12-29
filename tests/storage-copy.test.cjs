@@ -46,6 +46,20 @@ function contextFor(mode) {
   return { context, elements };
 }
 
+test('NEXORA branding is shown on desktop, mobile and installed app without changing the logo', () => {
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  assert.match(shell, /<title>NEXORA<\/title>/);
+  assert.match(shell, /name="apple-mobile-web-app-title" content="NEXORA"/);
+  assert.match(shell, /class="brand-logo" src="assets\/la-casa-logo\.png"/);
+  assert.match(shell, /class="brand-caption">NEXORA</);
+  assert.equal(manifest.name, 'NEXORA');
+  assert.equal(manifest.short_name, 'NEXORA');
+  const { context } = contextFor('desktop');
+  assert.match(vm.runInContext('renderCloudAccess()', context), /class="eyebrow">NEXORA</);
+  assert.match(vm.runInContext('renderPhoneMoreMenu()', context), /NEXORA · More/);
+});
+
 test('settings and ledger copy describe the actual storage mode without changing user data', () => {
   for (const mode of ['desktop', 'web', 'demo']) {
     const { context } = contextFor(mode);
@@ -129,7 +143,9 @@ test('web build produces cloud and isolated demo shells without Drive claims', (
   });
   for (const name of ['index.html', 'demo.html']) {
     assert.doesNotMatch(writes.get(name), /Google Drive|GOOGLE DRIVE/);
+    assert.match(writes.get(name), /<title>NEXORA<\/title>/);
   }
+  assert.equal(JSON.parse(writes.get('manifest.json')).name, 'NEXORA');
   assert.match(writes.get('index.html'), /Sign in required/);
   assert.match(writes.get('index.html'), /web\/bridge\.js[\s\S]*web\/demo\.js[\s\S]*app\.js/);
   assert.match(writes.get('index.html'), /data-nav="site-work"/);

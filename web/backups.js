@@ -44,7 +44,7 @@ window.installQuoteStudioBackups = ({client,userId,workspace,sessionVersion,isAd
       project:client.url,workspace:workspace(),revision:record.revision,data:businessData(record.data)};
     return {...payload,checksum:await digest(payload)};
   };
-  const download = (backup, prefix = 'MQLMS-backup') => {
+  const download = (backup, prefix = 'NEXORA-backup') => {
     const contents = JSON.stringify(backup,null,2);
     const blob = new Blob([contents],{type:'application/json'});
     if (blob.size > maxBytes) throw new Error('The backup exceeds the 100 MB download limit. Use a database backup.');
@@ -142,7 +142,7 @@ window.installQuoteStudioBackups = ({client,userId,workspace,sessionVersion,isAd
       pending = null;
       throw new Error('The workspace changed. Select the backup again to create a current pre-restore copy.');
     }
-    download(pending.before,'MQLMS-before-restore');
+    download(pending.before,'NEXORA-before-restore');
     pending.downloaded = true;
     showToast('Pre-restore download started. Confirm the file is actually saved before restoring.');
     return true;

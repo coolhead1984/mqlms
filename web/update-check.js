@@ -39,7 +39,7 @@
     banner.id = 'appUpdateBanner';
     banner.className = 'app-update-banner';
     banner.setAttribute('role', 'status');
-    banner.textContent = 'A new version of Quote Studio is available. ';
+    banner.textContent = 'A new version of NEXORA is available. ';
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'button button-primary button-small';
