@@ -390,6 +390,45 @@ test('new cloud invoices atomically create one project, customer link and Design
   await assert.rejects(invoiceLink(), /permission denied/);
 });
 
+test('invoice escalation employees linked to logins are assigned to the invoice project in Site work', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const engineer = '66666666-6666-4666-8666-666666666666';
+  const designer = '77777777-7777-4777-8777-777777777777';
+  const inactive = '88888888-8888-4888-8888-888888888888';
+  for (const id of [engineer, designer, inactive]) await db.query('insert into auth.users values ($1)', [id]);
+  await db.query("insert into public.quote_studio_members values ($1,'real','site_engineer',true),($2,'real','designer',true),($3,'real','site_engineer',false)",
+    [engineer, designer, inactive]);
+  const invoiceTeam = {revision:'team',ancestors:[],roles:[{id:'r1',name:'Site Engineer'},{id:'r2',name:'3D Designer'}],employees:[
+    {id:'e1',name:'Engineer',phone:'1234567890',userId:engineer},{id:'e2',name:'Designer',phone:'1234567891',userId:designer},
+    {id:'e3',name:'Gone',phone:'1234567892',userId:inactive},{id:'e4',name:'Unlinked',phone:'1234567893',userId:'not-a-login'}]};
+  await asUser(db, admin);
+  let projects = [];
+  const save = (revision, invoices) => db.query('select public.quote_studio_save_workspace($1,$2::jsonb)', [revision, JSON.stringify(
+    {settings:{companyName:'Studio',currency:'INR',invoiceTeam},quotes:[],invoices,projects,deletedProjectIds:[]})]);
+  await save(0, []);
+  const contact = (roleId, employeeId) => ({roleId,role:'Role',employeeId,name:'Person',phone:'1234567890'});
+  const invoice = {id:'invoice-1',quoteId:'quote-1',number:'INV-0001',portalProjectId:'project-team-1',createdAt:'2026-01-01T10:00:00Z',
+    snapshot:{clientName:'Customer',clientPhone:'9876543210',escalation:[contact('r1','e1'),contact('r2','e3'),contact('r3','e4')]}};
+  const assigned = async () => {
+    await db.exec('reset role');
+    const rows = (await db.query("select user_id::text from public.quote_studio_portal_assignments where project_id='project-team-1' order by user_id")).rows;
+    projects = (await db.query('select data from public.quote_studio_workspace')).rows[0].data.projects;
+    await asUser(db, admin);
+    return rows.map((row) => row.user_id);
+  };
+  await save(1, [invoice]);
+  assert.deepEqual(await assigned(), [engineer]);
+  await db.query("select public.quote_studio_portal_save('project-team-1',1,'{}'::uuid[],true,'',0,'')");
+  await save(2, [{...invoice,number:'INV-0001A'}]);
+  assert.deepEqual(await assigned(), [], 'unchanged escalation keeps manual Site work removals');
+  const edited = {...invoice,snapshot:{...invoice.snapshot,escalation:[contact('r1','e1'),contact('r2','e2')]}};
+  await save(3, [edited]);
+  assert.deepEqual(await assigned(), [engineer, designer]);
+  await asUser(db, engineer);
+  assert.deepEqual((await db.query('select public.quote_studio_portal_projects_list() as value')).rows[0].value.map((entry) => entry.id), ['project-team-1']);
+});
+
 test('cloud saves name submitted new projects from invoice snapshots without changing legacy projects', async (t) => {
   const db = await database();
   t.after(() => db.close());

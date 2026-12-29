@@ -92,6 +92,7 @@ const PROJECT_STAGES = [
   ['on_hold', 'On hold']
 ];
 const BOOK_ACCOUNT_TYPES = [['expense', 'Expense'], ['income', 'Income'], ['liability', 'Liability'], ['asset', 'Asset']];
+const INVOICE_TEAM_LOGIN_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
 const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
@@ -2309,11 +2310,13 @@ function normalizeInvoiceTeam(value) {
       throw new Error('Every invoice employee needs a name and a 10-digit phone number.');
     }
     if ((entry.roleId !== undefined && typeof entry.roleId !== 'string')
-      || (entry.photo !== undefined && !validDocumentImage(entry.photo))) {
-      throw new Error('An invoice employee role or photo is invalid.');
+      || (entry.photo !== undefined && !validDocumentImage(entry.photo))
+      || (entry.userId !== undefined && entry.userId !== '' && !INVOICE_TEAM_LOGIN_PATTERN.test(entry.userId))) {
+      throw new Error('An invoice employee role, login or photo is invalid.');
     }
     return { id: entry.id, name: entry.name.trim(), phone: entry.phone,
-      ...(entry.roleId ? { roleId: entry.roleId } : {}), ...(entry.photo ? { photo: entry.photo } : {}) };
+      ...(entry.roleId ? { roleId: entry.roleId } : {}), ...(entry.userId ? { userId: entry.userId.toLowerCase() } : {}),
+      ...(entry.photo ? { photo: entry.photo } : {}) };
   });
   const roles = value.roles.map((entry) => {
     if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string'
@@ -10104,11 +10107,38 @@ function renderInvoiceTeamRoleOptions(roles, selected = '') {
     `<option value="${escapeHtml(role.id)}" ${role.id === selected ? 'selected' : ''}>${escapeHtml(role.name || '(Enter role name)')}</option>`).join('')}`;
 }
 
+function invoiceTeamLogins(refresh = false) {
+  return typeof window.quoteStudioTeamLogins === 'function' ? window.quoteStudioTeamLogins(refresh) : null;
+}
+
+function renderInvoiceTeamLoginOptions(logins, selected = '') {
+  const people = logins?.list || [];
+  const missing = selected && !people.some((person) => person.userId === selected);
+  return `<option value="">Not linked</option>${missing
+    ? `<option value="${escapeHtml(selected)}" selected>${logins?.loaded ? 'Inactive or removed login' : 'Loading logins…'}</option>` : ''}${people.map((person) =>
+    `<option value="${escapeHtml(person.userId)}" ${person.userId === selected ? 'selected' : ''}>${escapeHtml(person.username)} · ${person.role === 'designer' ? 'Designer' : 'Site Engineer'}</option>`).join('')}`;
+}
+
+function renderInvoiceTeamLoginField(entry) {
+  const logins = invoiceTeamLogins();
+  if (!logins) return `<input type="hidden" name="userId" value="${escapeHtml(entry.userId || '')}">`;
+  return `<label class="field-group"><span class="field-label">Site work login</span><select class="form-control" name="userId" data-team-login>${renderInvoiceTeamLoginOptions(logins, entry.userId || '')}</select></label>`;
+}
+
+function refreshInvoiceTeamLoginOptions() {
+  const logins = invoiceTeamLogins();
+  if (!logins) return;
+  document.querySelectorAll('#invoiceTeamSettingsForm select[data-team-login]').forEach((select) => {
+    select.innerHTML = renderInvoiceTeamLoginOptions(logins, select.value);
+  });
+}
+
 function renderInvoiceTeamEmployee(entry = { id: '', name: '', phone: '' }, roles = state.settings.invoiceTeam.roles) {
   return `<div class="invoice-team-row" data-team-employee="${escapeHtml(entry.id)}">
     <label class="field-group"><span class="field-label">Employee name</span><input class="form-control" name="name" maxlength="120" required value="${escapeHtml(entry.name)}"></label>
     <label class="field-group"><span class="field-label">Phone number</span><input class="form-control" name="phone" type="tel" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" title="Enter exactly 10 digits" required value="${escapeHtml(entry.phone)}"></label>
     <label class="field-group"><span class="field-label">Default role</span><select class="form-control" name="roleId">${renderInvoiceTeamRoleOptions(roles, entry.roleId)}</select></label>
+    ${renderInvoiceTeamLoginField(entry)}
     <div class="field-group invoice-team-photo-field"><span class="field-label">Employee photo</span>
       <div data-team-photo-preview>${entry.photo ? `<img class="invoice-team-photo-preview" src="${escapeHtml(entry.photo)}" alt="Employee photo">` : '<span class="field-help">No photo uploaded.</span>'}</div>
       <input type="hidden" name="photo" value="${escapeHtml(entry.photo || '')}">
@@ -10133,7 +10163,7 @@ function renderInvoiceTeamSettings() {
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice employees and escalation</h2>
     <p>Configure employees and the ordered escalation roles used when creating invoices.</p></div></div>
     <form id="invoiceTeamSettingsForm" class="section-card-body">
-      <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required. Assign at most one default employee per role. Photos are optional PNG, JPEG or WebP files up to 512 KB.</p>
+      <h3>Employees</h3><p class="field-help">Name and a 10-digit phone number are required. Assign at most one default employee per role. Photos are optional PNG, JPEG or WebP files up to 512 KB.${invoiceTeamLogins(true) ? ' Link an employee to their Designer or Site Engineer login: when an invoice is created or its escalation contacts change, linked people are assigned to that project in Site work automatically.' : ''}</p>
       <div id="invoiceTeamEmployees">${team.employees.map((entry) => renderInvoiceTeamEmployee(entry, team.roles)).join('')}</div>
       <button class="button button-secondary" type="button" data-action="add-team-employee">+ Add employee</button>
       <h3>Escalation roles, in order</h3><p class="field-help">For example: Site Engineer, 3D Designer, Project Manager. Select an employee for each included role when creating an invoice; you can remove roles for that invoice. Leave this list empty to create invoices without a matrix.</p>
@@ -10208,6 +10238,7 @@ function saveInvoiceTeamSettings(form) {
         name: row.querySelector('[name="name"]').value.trim(),
         phone: row.querySelector('[name="phone"]').value.trim(),
         roleId: row.querySelector('[name="roleId"]').value,
+        userId: row.querySelector('[name="userId"]')?.value || '',
         photo: row.querySelector('[name="photo"]').value
       })),
       roles: [...form.querySelectorAll('[data-team-role]')].map((row) => ({
@@ -16081,6 +16112,8 @@ function refreshProjectList() {
   const count = document.getElementById('projectResultCount');
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'project' : 'projects'}`;
 }
+
+document.addEventListener('quote-studio-team-logins', refreshInvoiceTeamLoginOptions);
 
 document.addEventListener('change', (event) => {
   const target = event.target;

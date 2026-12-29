@@ -1227,6 +1227,27 @@ test('invoice conversion validates included roles and snapshots them in configur
   assert.match(vm.runInContext('renderQuotationPaper(restored.invoices[0].snapshot, true)', context), /Escalation matrix[\s\S]*Site Engineer[\s\S]*Alex[\s\S]*Project Manager[\s\S]*Blair/);
 });
 
+test('invoice employees can be linked to a Site work login', () => {
+  const context = appContext();
+  const login = '66666666-6666-4666-8666-666666666666';
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const team = (userId) => normalizeInvoiceTeam({revision:'t',ancestors:[],roles:[],employees:[{id:'e1',name:'Alex',phone:'1234567890',userId}]});
+    let invalid = '';
+    try { team('not-a-login'); } catch (error) { invalid = error.message; }
+    const offline = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'${login}'}, []);
+    window.quoteStudioTeamLogins = () => ({loaded:true,list:[{userId:'${login}',username:'ravi',role:'site_engineer'}]});
+    const linked = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'${login.toUpperCase()}'.toLowerCase()}, []);
+    const removed = renderInvoiceTeamEmployee({id:'e1',name:'Alex',phone:'1234567890',userId:'77777777-7777-4777-8777-777777777777'}, []);
+    return JSON.stringify({saved:team('${login.toUpperCase()}').employees[0].userId, none:'userId' in team('').employees[0], invalid, offline, linked, removed});
+  })()`, context));
+  assert.equal(result.saved, login);
+  assert.equal(result.none, false);
+  assert.match(result.invalid, /login/);
+  assert.match(result.offline, new RegExp(`type="hidden" name="userId" value="${login}"`));
+  assert.match(result.linked, new RegExp(`<option value="${login}" selected>ravi · Site Engineer`));
+  assert.match(result.removed, /selected>Inactive or removed login/);
+});
+
 test('invoice conversion can omit all roles without changing shared settings', () => {
   const context = appContext();
   vm.runInContext(`

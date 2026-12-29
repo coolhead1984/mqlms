@@ -1243,6 +1243,27 @@ begin
       insert into public.quote_studio_portal_assignments(project_id, user_id) values (project_id, auth.uid());
     end if;
   end loop;
+  -- Linked invoice employees (Settings > Invoice) on a new or changed escalation matrix get Site work access.
+  insert into public.quote_studio_portal_assignments(project_id, user_id)
+  select distinct linked.project_id, linked.user_id from (
+    select inv.value->>'portalProjectId' as project_id,
+      case when emp.value->>'userId' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+        then (emp.value->>'userId')::uuid end as user_id
+    from jsonb_array_elements(new_invoices) as inv(value)
+    cross join lateral jsonb_array_elements(case when jsonb_typeof(inv.value->'snapshot'->'escalation') = 'array'
+      then inv.value->'snapshot'->'escalation' else '[]'::jsonb end) as esc(value)
+    join jsonb_array_elements(case when jsonb_typeof(saved->'settings'->'invoiceTeam'->'employees') = 'array'
+      then saved->'settings'->'invoiceTeam'->'employees' else '[]'::jsonb end) as emp(value)
+      on emp.value->>'id' = esc.value->>'employeeId'
+    where inv.value ? 'portalProjectId'
+      and inv.value->'snapshot'->'escalation' is distinct from (select old_invoice.value->'snapshot'->'escalation'
+        from jsonb_array_elements(old_invoices) as old_invoice(value) where old_invoice.value->>'id' = inv.value->>'id' limit 1)
+  ) linked
+  where linked.user_id is not null
+    and exists (select 1 from public.quote_studio_portal_projects p where p.project_id = linked.project_id)
+    and exists (select 1 from public.quote_studio_identity_for_user(linked.user_id) i
+      where i.workspace = 'real' and i.role in ('designer', 'site_engineer'))
+  on conflict do nothing;
 end; $$;
 revoke all on function public.quote_studio_prepare_invoice_projects(jsonb,jsonb),
   public.quote_studio_register_invoice_projects(jsonb,jsonb) from public, anon, authenticated;
