@@ -127,6 +127,9 @@ test('quick expense saves a bookkeeping expense and remembers the paid-from acco
     ${sampleSetup}
     hasPermission = () => true;
     const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.active && entry.type === 'expense');
+    state.settings.expenseSubheads = [{id:'project-expense',name:'Project expense',active:true,updatedAt:''}];
+    state.settings.expenseCategories = state.settings.expenseCategories.map((entry) =>
+      entry.id === ledger.id ? {...entry,expenseSubheadId:'project-expense'} : entry);
     state.bookkeeping = normalizeBookkeeping({version:1, openingDate:'2025-01-01', currency:state.settings.currency,
       accounts:[{id:'bank1',name:'Bank 1',openingCents:10000},{id:'bank2',name:'Bank 2',openingCents:0},{id:'cash',name:'Cash',openingCents:5000}], entries:[]});
     saveState = () => true;
@@ -144,7 +147,7 @@ test('quick expense saves a bookkeeping expense and remembers the paid-from acco
   assert.equal(result.saved, true);
   assert.deepEqual([result.type, result.amount, result.account, result.ledger, result.project], ['expense', 1250, 'cash', true, true]);
   assert.equal(result.remembered, 'cash');
-  assert.match(result.html, /data-bookkeeping-form="entry"[^]*name="entryKind" value="expense"[^]*data-entry-project[^]*name="projectId" required[^]*More details/);
+  assert.match(result.html, /data-bookkeeping-form="entry"[^]*name="entryKind" value="expense"[^]*data-entry-project[^]*name="projectId" disabled[^]*More details/);
 });
 
 test('quick lead update changes status, follow-up and notes, opens from Today rows and keeps Sales to status and follow-up', () => {
@@ -299,13 +302,13 @@ test('the + menu offers page add actions and hides only the matching duplicate h
     const html = renderPhoneQuickForm('income');
     return submitPhoneQuickForm(form).then((saved) => {
       const entry = state.bookkeeping.entries.at(-1);
-      return JSON.stringify({home, html, saved, entry: [entry.type, entry.amountCents, entry.accountId, entry.ledgerAccountId === ledger.id]});
+      return JSON.stringify({home, html, saved, entry: [entry.type, entry.amountCents, entry.accountId, entry.ledgerAccountId === ledger.id, entry.projectId]});
     });
   })()`, context));
   assert.deepEqual(result.home, ['quote', 'invoice', 'payment', 'income', 'expense', 'lead']);
-  assert.match(result.html, /name="entryKind" value="income"[^]*Income head[^]*name="projectId" required[^]*Received in/);
+  assert.match(result.html, /name="entryKind" value="income"[^]*Income head[^]*name="projectId" disabled[^]*Received in/);
   assert.equal(result.saved, true);
-  assert.deepEqual(result.entry, ['income', 9900, 'bank1', true]);
+  assert.deepEqual(result.entry, ['income', 9900, 'bank1', true, null]);
 });
 
 test('quick quotation builds library lines for a new customer and quick invoice offers only uninvoiced quotations', async () => {

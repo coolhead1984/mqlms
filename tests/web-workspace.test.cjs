@@ -1176,7 +1176,7 @@ test('bookkeeping editors append entries but cannot reset or rewrite financial h
   assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.bookkeeping,corrected);
 });
 
-test('finance editors can save invoice receipts and bookkeeping reconciliation together', async (t) => {
+test('finance editors can save invoice receipts and bookkeeping allocations together', async (t) => {
   const db = await database();
   t.after(() => db.close());
   const editor = '99999999-9999-4999-8999-999999999999';
@@ -1195,10 +1195,8 @@ test('finance editors can save invoice receipts and bookkeeping reconciliation t
   await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)',
     [JSON.stringify({bookkeeping:book,invoices:[invoice],projects})]);
   const receipt = {id:'receipt',date:'2026-01-02',amount:32000,mode:'Bank Transfer',note:''};
-  const reversal = {...oldEntry,id:'reverse',type:'void',accountId:'',amountCents:0,targetId:'income',
-    invoiceId:'invoice',paymentId:'receipt',sourceId:'customer-payment-reconciliation'};
-  const allocation = {...reversal,id:'allocation',type:'allocation',accountId:'bank1',targetId:'',sourceId:''};
-  const nextBook = {...book,entries:[oldEntry,reversal,allocation]};
+  const allocation = {...oldEntry,id:'allocation',type:'allocation',amountCents:0,invoiceId:'invoice',paymentId:'receipt'};
+  const nextBook = {...book,entries:[oldEntry,allocation]};
   await asUser(db,editor);
   await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)',
     [JSON.stringify({bookkeeping:nextBook,invoices:[{...invoice,payments:[receipt]}]})]);

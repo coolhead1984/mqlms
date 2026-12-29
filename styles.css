@@ -1621,6 +1621,40 @@ td > span.field-help,
   padding: 13px 14px;
 }
 
+.bookkeeping-entry-summary {
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+}
+
+.bookkeeping-entry-summary::-webkit-details-marker {
+  display: none;
+}
+
+.bookkeeping-entry-summary span {
+  display: grid;
+  gap: 4px;
+}
+
+.bookkeeping-entry-summary strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.bookkeeping-entry-summary small {
+  color: var(--muted);
+}
+
+.bookkeeping-entry-summary::after {
+  content: '+';
+  color: var(--muted);
+  font-size: 20px;
+}
+
+.bookkeeping-entry-choice[open] > .bookkeeping-entry-summary::after {
+  content: '-';
+}
+
 .section-card-body[hidden],
 .section-card-heading .button[hidden] {
   display: none;

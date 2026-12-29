@@ -95,7 +95,7 @@ const BOOK_ACCOUNT_TYPES = [['expense', 'Expense'], ['income', 'Income'], ['liab
 const INVOICE_TEAM_LOGIN_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const LEGACY_EXPENSE_TYPES = ['vendor-expense', 'office-expense', 'salary'];
 const BOOK_LEDGER_ENTRY_TYPES = ['expense', 'income', 'liability-in', 'liability-out'];
-const ENTRY_PROJECT_NOT_NEEDED = 'Not needed – General header';
+const ENTRY_PROJECT_NOT_NEEDED = 'Not needed for this entry';
 // Asset purchases and sales/write-offs move money but are not income or expenses; depreciation is derived.
 const BOOK_ASSET_TYPES = ['asset-buy', 'asset-sell'];
 const BOOK_OWNER_ACCOUNT_ID = 'owner-account';
@@ -1017,7 +1017,6 @@ function normalizeExpenseSubheads(value = []) {
       || (entry.updatedAt && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(entry.updatedAt) || !Number.isFinite(Date.parse(entry.updatedAt))))) {
       throw new Error('Enter a valid expense header name and availability.');
     }
-    // General headers (office, admin) never link entries to a project; every other expense needs one.
     return { id: entry.id, name: entry.name.trim(), active: entry.active, ...(entry.general ? { general: true } : {}), updatedAt: entry.updatedAt };
   });
   if (new Set(heads.map((entry) => entry.id)).size !== heads.length
@@ -1039,11 +1038,10 @@ function mergeExpenseSubheads(local, remote) {
   return normalizeExpenseSubheads([...heads.values()]);
 }
 
-// Income and expense entries must name a project, except expenses whose ledger sits under a General header.
 function ledgerProjectRule(kind, ledger, heads = normalizeExpenseSubheads(state.settings.expenseSubheads)) {
-  if (kind === 'income') return 'required';
   if (kind !== 'expense') return 'none';
-  return heads.find((head) => head.id === ledger?.expenseSubheadId)?.general ? 'none' : 'required';
+  const head = heads.find((entry) => entry.id === ledger?.expenseSubheadId);
+  return head && !head.general ? 'required' : 'none';
 }
 
 // Ledger accounts are stored under settings.expenseCategories; each is an Income, Expense, Liability or Asset account.
@@ -5096,7 +5094,7 @@ function expenseSubheadForm(entry = {}) {
     <input type="hidden" name="id" value="${escapeHtml(entry.id || '')}">
     <label class="field-group"><span class="field-label">Expense header name</span><input class="form-control" name="name" maxlength="80" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Availability</span><span><input type="checkbox" name="active" ${entry.active !== false ? 'checked' : ''}> Available for assignment</span></label>
-        <label class="field-group"><span class="field-label">Project link</span><span><input type="checkbox" name="general" ${entry.general ? 'checked' : ''}> General expense – no project</span></label>
+    <label class="field-group"><span class="field-label">Project link</span><span><input type="checkbox" name="projectExpense" ${entry.id && !entry.general ? 'checked' : ''}> Project expense</span></label>
     <button class="button button-secondary" type="submit">${entry.id ? 'Save header' : 'Add header'}</button>
   </form>`;
 }
@@ -5106,10 +5104,10 @@ function renderExpenseCategorySettings() {
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
   const headNames = new Map(heads.map((head) => [head.id, head.name]));
   return `<section class="section-card"><div class="section-card-heading"><div><h2>Ledger accounts</h2><p>Every ledger account is an Income, Expense, Liability or Asset account. Use your own names, such as Office rent (Expense), Consultation fees (Income), Bank loan (Liability) or Computers (Asset, 3 years). Asset accounts are for things the business owns and uses for years; their cost is depreciated over the useful life instead of being an expense. The type cannot change after the account is created.</p></div></div>
-    <div class="section-card-body"><h3>Expense headers</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled headers retain their existing assignments. Tick <strong>General expense – no project</strong> for office costs; entries under those ledgers cannot pick a project, while all other income and expenses must name one.</p>
+    <div class="section-card-body"><h3>Expense headers</h3><p>Group Expense accounts in Profit &amp; loss. Changing an assignment or name also changes past reports; recorded entries and totals do not change. Disabled headers retain their existing assignments. Tick <strong>Project expense</strong> to require a project for expenses under that header. Other expenses cannot select a project.</p>
     ${expenseSubheadForm()}
     ${settingsRecordTable('expense-subhead', ['Header', 'Project', 'Status'], [...heads].sort((a, b) => a.name.localeCompare(b.name)),
-      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, head.general ? 'General – no project' : 'Required', `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
+      (head) => [`<strong>${escapeHtml(head.name)}</strong>`, head.general ? 'No project' : 'Project required', `<span class="status-pill ${head.active ? 'status-paid' : 'status-unpaid'}">${head.active ? 'Active' : 'Disabled'}</span>`],
       (head) => `<p class="record-form-title">Edit <strong>${escapeHtml(head.name)}</strong></p>${expenseSubheadForm(head)}`, 'No expense headers yet.')}
     <h3>Add a ledger account</h3>${expenseCategoryForm()}
     ${settingsRecordTable('ledger', ['Ledger account', 'Type', 'Useful life', 'Header', 'Status'],
@@ -5136,7 +5134,7 @@ function renderExpenseGuide(mode = 'expense') {
       <div class="expense-guide-accounts"><strong>Available expense accounts</strong>${accounts.length ? accounts.map((account) => {
     const head = heads.get(account.expenseSubheadId);
     return `<div class="expense-guide-account"><strong>${escapeHtml(account.name)}</strong>
-      <span>${escapeHtml(head?.name || 'Unassigned header')} · ${head?.general ? 'No project' : 'Project required'}</span>
+      <span>${escapeHtml(head?.name || 'Unassigned header')} · ${ledgerProjectRule('expense', account, [...heads.values()]) === 'required' ? 'Project required' : 'No project'}</span>
       ${guide.examples[account.id] ? `<span>${escapeHtml(guide.examples[account.id])}</span>` : ''}</div>`;
   }).join('') : '<span>No active expense accounts. Ask an Admin to add them in Settings.</span>'}</div>
     </div></details>`;
@@ -5197,7 +5195,7 @@ function saveExpenseSubhead(form) {
     const existing = current.find((head) => head.id === id);
     if (id && !existing) throw new Error('This expense header is unavailable. Reconnect and review Settings.');
     const entry = { id: id || makeId('expense-subhead'), name: String(values.get('name') || '').trim(),
-      active: values.get('active') === 'on', ...(values.get('general') === 'on' ? { general: true } : {}),
+      active: values.get('active') === 'on', ...(values.get('projectExpense') === 'on' ? {} : { general: true }),
       updatedAt: new Date(Math.max(Date.now(), existing?.updatedAt ? Date.parse(existing.updatedAt) + 1 : 0)).toISOString() };
     heads = normalizeExpenseSubheads([...current.filter((head) => head.id !== entry.id), entry]);
   } catch (error) {
@@ -6045,8 +6043,7 @@ function bookkeepingEntryFromValues(book, type, read) {
     const project = projectRule === 'required' ? state.projects.find((item) => item.id === read('projectId')) : null;
     if (kind === 'expense' && read('vendorId') && !vendor) throw new Error('The selected vendor is unavailable.');
     if (projectRule === 'required' && !project) {
-      throw new Error(kind === 'income' ? 'Choose the project this income belongs to.'
-        : 'Choose the project for this expense. Office costs go under a ledger whose header is marked General in Settings.');
+      throw new Error('Choose the project for this expense.');
     }
     entry = bookkeepingEntry(kind, { date, amountCents, accountId, party: party || vendor?.name || '', description,
       ledgerAccountId: ledger.id, ledgerAccountName: ledger.name,
@@ -6245,78 +6242,37 @@ async function saveBookkeepingCustomerPayment(form) {
   if (!form.reportValidity()) return;
   const values = new FormData(form);
   const read = (key) => String(values.get(key) || '').trim();
-  const reconcile = form.dataset.bookkeepingForm === 'reconcile-income';
-  let project, invoice, payment, accountId, original, previousAllocation;
+  let project, invoice, payment, accountId;
   try {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) throw new Error('Set up opening balances first.');
-    const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
-    if (reconcile) {
-      original = book.entries.find((entry) => entry.id === read('entryId') && entry.type === 'income' && !voided.has(entry.id));
-      if (!original?.projectId) throw new Error('This project income entry is unavailable. Reconnect and review it.');
-      if (original.sourceId?.startsWith('balance-adjustment-')) throw new Error('A balance adjustment cannot be linked as a customer payment.');
-    }
-    ({ project, invoice } = bookkeepingCustomerInvoice(state, reconcile ? original.projectId : read('projectId'), book));
-    accountId = reconcile ? original.accountId : read('mode') === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId');
+    ({ project, invoice } = bookkeepingCustomerInvoice(state, read('projectId'), book));
+    accountId = read('mode') === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId');
     const account = bookkeepingPaymentAccount(book, accountId);
-    const date = reconcile ? original.date : read('date');
-    const amountCents = reconcile ? original.amountCents : bookkeepingAmount(read('amount'));
+    const date = read('date');
+    const amountCents = bookkeepingAmount(read('amount'));
     if (!account || !validAccountingDate(date) || date < book.openingDate || date < (account.openingDate || book.openingDate)) {
       throw new Error('Choose a valid account and date on or after its opening date.');
     }
-    const selected = reconcile ? read('paymentId') : 'new';
-    if (selected !== 'new') {
-      payment = invoice.payments.find((item) => item.id === selected);
-      if (!payment || payment.date !== date || invoicePaymentCents(invoice, payment) !== amountCents) {
-        throw new Error('Choose an existing invoice payment with the same amount and date, or create a new one.');
-      }
-      if (book.entries.some((entry) => entry.type === 'void' && entry.sourceId === 'customer-payment-reconciliation'
-        && entry.invoiceId === invoice.id && entry.paymentId === payment.id)) {
-        throw new Error('This invoice payment has already been linked to another income entry.');
-      }
-      previousAllocation = book.entries.find((entry) => entry.type === 'allocation' && !voided.has(entry.id)
-        && entry.invoiceId === invoice.id && entry.paymentId === payment.id);
-      const currentAccount = payment.mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : previousAllocation?.accountId || '';
-      if (currentAccount && currentAccount !== accountId) throw new Error('The existing receipt uses a different account. Correct it on the invoice first.');
-      if (payment.mode !== BOOK_OWNER_MODE && accountId === BOOK_OWNER_ACCOUNT_ID) throw new Error('The existing receipt does not use Owner account.');
-      if (previousAllocation?.sourceId && original.sourceId && previousAllocation.sourceId !== original.sourceId) {
-        throw new Error('Both records are linked to different source messages. Review them before reconciling.');
-      }
-    } else {
-      const mode = read('mode');
-      const note = reconcile ? original.description : read('description');
-      if (!PAYMENT_INVOICE_MODES.includes(mode) || (mode === BOOK_OWNER_MODE) !== (accountId === BOOK_OWNER_ACCOUNT_ID)
-        || note.length > 2000) throw new Error('Choose a payment mode matching the selected account and a valid note.');
-      payment = { id: makeId('payment'), amount: amountCents / 100, date, mode, note };
-    }
+    const mode = read('mode');
+    const note = read('description');
+    if (!PAYMENT_INVOICE_MODES.includes(mode) || (mode === BOOK_OWNER_MODE) !== (accountId === BOOK_OWNER_ACCOUNT_ID)
+      || note.length > 2000) throw new Error('Choose a payment mode matching the selected account and a valid note.');
+    payment = { id: makeId('payment'), amount: amountCents / 100, date, mode, note };
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The customer payment could not be validated.', true);
   }
-  if (reconcile && !window.confirm(`Link this income entry to ${invoice.number}? The original income entry will be reversed and retained. Customer payments are recognized as income as project work is completed, so past P&L, liabilities and balances may change. Check for an existing receipt before creating a new one.`)) return;
-  const actor = currentActor().actor.slice(0, 160);
   return commitSharedChange((data) => {
     if (!hasPermissionForSettings(data.settings, 'invoices.edit') || !hasPermissionForSettings(data.settings, 'view.projects')) {
       throw new Error('Your invoice or project permission changed. Reconnect before saving.');
     }
     const book = normalizeBookkeeping(data.bookkeeping);
     const latest = bookkeepingCustomerInvoice(data, project.id, book).invoice;
-    const additions = [];
-    if (original) additions.push(bookkeepingEntry('void', {
-      targetId: original.id, invoiceId: latest.id, paymentId: payment.id,
-      sourceId: 'customer-payment-reconciliation', party: actor,
-      description: `Linked income entry to customer payment on ${latest.number}`
-    }));
-    if (!reconcile || read('paymentId') === 'new') {
-      latest.payments.push(payment);
-      latest.updatedAt = new Date(Math.max(Date.now(), (Date.parse(latest.updatedAt) || 0) + 1)).toISOString();
-    }
-    const sourceId = original?.sourceId || previousAllocation?.sourceId || '';
-    if (!previousAllocation || (sourceId && sourceId !== previousAllocation.sourceId)) {
-      if (previousAllocation) additions.push(bookkeepingEntry('void', { targetId: previousAllocation.id }));
-      additions.push(bookkeepingEntry('allocation', { accountId, invoiceId: latest.id, paymentId: payment.id, sourceId }));
-    }
-    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, ...additions] });
-  }, reconcile ? 'Income entry linked to the customer payment and verified.' : 'Customer payment recorded and verified.',
+    latest.payments.push(payment);
+    latest.updatedAt = new Date(Math.max(Date.now(), (Date.parse(latest.updatedAt) || 0) + 1)).toISOString();
+    const allocation = bookkeepingEntry('allocation', { accountId, invoiceId: latest.id, paymentId: payment.id });
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, allocation] });
+  }, 'Customer payment recorded and verified.',
   'accounting.edit', 'customer payment', (data) => customerPaymentBaseline(data, project.id, invoice.id), { requireRemoteMatch: true });
 }
 
@@ -6336,11 +6292,11 @@ function bookkeepingEntryForm(book, type, title, options = {}) {
       <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form></div></section>`;
 }
 
-function entryProjectField(kind, ledger, className = 'field-group') {
+function entryProjectField(kind, ledger, className = 'field-group', selected = '') {
   const required = ledgerProjectRule(kind, ledger) === 'required';
   return `<label class="${className}" data-entry-project ${['expense', 'income'].includes(kind) ? '' : 'hidden'}><span class="field-label">Project</span>
     <select class="form-control" name="projectId" ${required ? 'required' : 'disabled'}><option value="">${required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${state.projects.map((entry) =>
-      `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
+      `<option value="${escapeHtml(entry.id)}" ${required && entry.id === selected ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
 }
 
 function syncEntryProject(form) {
@@ -6348,7 +6304,7 @@ function syncEntryProject(form) {
   const select = field?.querySelector('select[name="projectId"]');
   if (!select) return;
   const values = new FormData(form);
-  const kind = String(values.get('entryKind') || '');
+  const kind = String(values.get('entryKind') || (values.get('kind') === 'exp' ? 'expense' : ''));
   const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === values.get('ledgerAccountId'));
   const required = ledgerProjectRule(kind, ledger) === 'required';
   field.hidden = !['expense', 'income'].includes(kind);
@@ -6366,8 +6322,9 @@ function bookkeepingCustomerPaymentForm(book) {
   const projects = state.projects.filter((project) => project.sourceInvoiceId
     && state.projects.filter((item) => item.sourceInvoiceId === project.sourceInvoiceId).length === 1
     && state.invoices.some((invoice) => invoice.id === project.sourceInvoiceId && invoice.snapshot.companyDetails.currency === book.currency));
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Customer payment</h2>
-    <p>Record a customer receipt against its project invoice. It appears on the invoice, in this history and in reports once.</p></div></div><div class="section-card-body">
+  return `<details class="section-card bookkeeping-entry-choice"><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Customer payment</strong>
+    <small>Money received from a customer</small></span></summary><div class="section-card-body">
+    <p class="field-help">The receipt appears on the project invoice, in this history and in reports once.</p>
     ${projects.length ? `<form data-bookkeeping-form="customer-payment"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Project / invoice</span><select class="form-control" name="projectId" required><option value="">Choose project</option>
         ${projects.map((project) => {
@@ -6379,31 +6336,7 @@ function bookkeepingCustomerPaymentForm(book) {
       ${bookkeepingFormFields(book)}
       </div><button class="button button-primary" type="submit">Record customer payment</button></form>`
     : '<p class="field-help">Create or link an invoice to a project before recording its customer payment here.</p>'}
-    <p class="field-help">Amounts received ahead of completed work are customer advances, not yet earned income. Use Other income below for money that is not a customer payment.</p></div></section>`;
-}
-
-function bookkeepingReconcileForm(entry, book) {
-  if (entry.type !== 'income' || !entry.projectId || !hasPermission('invoices.edit') || !hasPermission('view.projects')
-    || entry.sourceId?.startsWith('balance-adjustment-')) return '';
-  const project = state.projects.find((item) => item.id === entry.projectId);
-  const invoice = state.invoices.find((item) => item.id === project?.sourceInvoiceId && item.snapshot.companyDetails.currency === book.currency);
-  if (!invoice || state.projects.filter((item) => item.sourceInvoiceId === invoice.id).length !== 1) return '';
-  const candidates = invoice.payments.filter((payment) => payment.date === entry.date && invoicePaymentCents(invoice, payment) === entry.amountCents);
-  return `<details><summary>Link as customer payment</summary><form data-bookkeeping-form="reconcile-income">
-    <input type="hidden" name="entryId" value="${escapeHtml(entry.id)}">
-    <p class="field-help">Check ${escapeHtml(invoice.number)} for the same receipt before creating a new one.</p>
-    <label class="field-group"><span class="field-label">Invoice payment</span><select class="form-control" name="paymentId" required>
-      <option value="">Choose an existing payment or create one</option>
-      ${candidates.map((payment) => {
-    const accountId = payment.mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : invoicePaymentAccountId(book, invoice.id, payment.id);
-    const account = bookkeepingPaymentAccount(book, accountId)?.name || 'Not allocated';
-    const note = payment.note ? ` · ${payment.note.slice(0, 100)}` : '';
-    return `<option value="${escapeHtml(payment.id)}">${escapeHtml(`${payment.date} · ${payment.mode || 'Mode not recorded'} · ${account} · ${money(payment.amount, book.currency)}${note}`)}</option>`;
-  }).join('')}
-      <option value="new">Create a new invoice payment</option></select></label>
-    <label class="field-group"><span class="field-label">Payment mode (for a new payment)</span><select class="form-control" name="mode">
-      <option value="">Choose mode when creating</option>${PAYMENT_INVOICE_MODES.map((mode) => `<option value="${escapeHtml(mode)}" ${entry.accountId === BOOK_OWNER_ACCOUNT_ID && mode === BOOK_OWNER_MODE ? 'selected' : ''}>${escapeHtml(mode)}</option>`).join('')}</select></label>
-    <button class="button button-secondary" type="submit">Review and link</button></form></details>`;
+    <p class="field-help">Amounts received ahead of completed work are customer advances, not yet earned income. Use Other income below for money that is not a customer payment.</p></div></details>`;
 }
 
 function bookkeepingLedgerEntryForm(book) {
@@ -6418,7 +6351,7 @@ function bookkeepingLedgerEntryForm(book) {
   const optional = (name, label, items) => `<label class="field-group"><span class="field-label">${label} (optional)</span>
     <select class="form-control" name="${name}" ${selected !== 'expense' ? 'disabled' : ''}><option value="">None</option>${items.map((entry) =>
       `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select></label>`;
-  return `<section class="section-card"><div class="section-card-heading"><div><h2>Add entry</h2><p>Record any expense, income or liability. Choose the type, its ledger account and the bank or cash account the money moved through.</p></div></div><div class="section-card-body">
+  return `<details class="section-card bookkeeping-entry-choice"><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expense, other income or liability</strong><small>Record other money in or out</small></span></summary><div class="section-card-body">
     ${renderExpenseGuide()}
     <form data-bookkeeping-form="entry"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="entryKind" data-entry-kind>
@@ -6433,7 +6366,7 @@ function bookkeepingLedgerEntryForm(book) {
       <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
         ${optional('vendorId', 'Vendor', state.ledgerVendors)}</div>
     </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
-    <p class="field-help">Other income and expenses need a project, except expenses under a header marked General in Settings. For customer payments, use the Customer payment form or the invoice instead. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></section>`;
+    <p class="field-help">A project is required only for expenses under a Project expense header. For customer payments, use the Customer payment form or the invoice instead. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></details>`;
 }
 
 function bookkeepingLedgerName(entry) {
@@ -6868,7 +6801,9 @@ function parsePaymentPost(body, { date = localDateString(), book, data, kind: fo
     draft.party = vendor?.name || '';
     if (!draft.ledgerAccountId) draft.problems.push('Choose the expense ledger account (for example Office expense).');
     else if (!draft.projectId && ledgerProjectRule('expense', ledger || fallback) === 'required') {
-      draft.problems.push('Project not found. Write the project name, or use a ledger whose header is General.');
+      draft.problems.push('Project not found. Write the project name for this project expense.');
+    } else if (project && ledgerProjectRule('expense', ledger || fallback) !== 'required') {
+      draft.problems.push('This account is not marked Project expense; the mentioned project will not be linked.');
     }
   } else if (draft.kind === 'recd') {
     const currency = book?.currency;
@@ -7345,7 +7280,7 @@ function renderPaymentInbox(book, data) {
     } else if (kind === 'exp') {
       const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
       specific = field('Expense ledger account', `<select class="form-control" name="ledgerAccountId" required>${options(ledgers.map((item) => [item.id, item.name]), draft.ledgerAccountId, 'account')}</select>`)
-        + field('Project (not needed for General headers)', `<select class="form-control" name="projectId">${options(state.projects.map((item) => [item.id, item.name]), draft.projectId, '', 'None')}</select>`)
+        + entryProjectField('expense', ledgers.find((item) => item.id === draft.ledgerAccountId), 'field-group', draft.projectId)
         + field('Vendor (optional)', `<select class="form-control" name="vendorId">${options(state.ledgerVendors.map((item) => [item.id, item.name]), draft.vendorId, '', 'None')}</select>`)
         + field('Paid to (optional)', `<input class="form-control" name="party" maxlength="160" value="${escapeHtml(draft.party)}">`);
     } else if (kind === 'recd') {
@@ -7530,7 +7465,7 @@ function renderBookkeeping() {
         <td data-mobile-label="Details">${escapeHtml(receipt ? (showInvoice ? `Invoice ${item.number}` : 'Customer payment') : item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : transfer ? 'Transfer' : '—'))}${!ledger && (item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type)) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td>
         <td data-mobile-label="${transfer ? 'From → To' : 'Account'}">${escapeHtml(account)}</td>
         ${transfer ? moneyCell('Amount', item.amountCents) : `${moneyCell('Money in', moneyIn ? item.amountCents : 0, 'record-in')}${moneyCell('Money out', moneyIn ? 0 : item.amountCents, 'record-due')}`}
-        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>`}</div>${ledger ? bookkeepingReconcileForm(item, book) : ''}</td>` : ''}</tr>`;
+        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>`}</div></td>` : ''}</tr>`;
     }).join('');
     const headingTotals = transfer
       ? ` · Total moved <strong class="record-total">${amount(sum(() => true))}</strong>`
@@ -7556,7 +7491,7 @@ function renderBookkeeping() {
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
   } else if (bookkeepingTab === 'entries') {
-    content = `${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}
+    content = `<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}
       <p class="field-help">Customer payments are shown from invoices, not posted a second time. Payments received ahead of work may be customer advances, not earned income. Edit them on the invoice. The history includes receipts before bookkeeping opened, future-dated receipts and receipts without dates; those are not necessarily included in current balances.</p>
       ${recordSection('Income, expenses and liabilities', [
         ...data.entries.filter((entry) => ledgerTypes.includes(entry.type)),
@@ -17018,7 +16953,8 @@ document.addEventListener('change', (event) => {
     syncEntryProject(target.closest('form'));
     return;
   }
-  if (target?.name === 'ledgerAccountId' && typeof target.closest === 'function' && target.closest('[data-bookkeeping-form="entry"]')) {
+  if (target?.name === 'ledgerAccountId' && typeof target.closest === 'function'
+    && target.closest('[data-bookkeeping-form="entry"], [data-payment-inbox-form]')) {
     syncEntryProject(target.closest('form'));
     return;
   }
@@ -17183,7 +17119,7 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (event.target.dataset.bookkeepingForm === 'bill') return saveVendorBill(event.target);
     if (event.target.dataset.bookkeepingForm === 'bill-correction') return void correctVendorBill(event.target);
-    if (['customer-payment', 'reconcile-income'].includes(event.target.dataset.bookkeepingForm)) return void saveBookkeepingCustomerPayment(event.target);
+    if (event.target.dataset.bookkeepingForm === 'customer-payment') return void saveBookkeepingCustomerPayment(event.target);
     return submitBookkeeping(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.dataset.bookkeepingAsset !== undefined) {
