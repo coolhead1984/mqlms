@@ -7863,6 +7863,52 @@ function renderBookkeepingAssets(book, data) {
       <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
+function bookkeepingLedgerRecords(data) {
+  const ledgerTypes = [...BOOK_EXPENSE_TYPES, 'income', 'liability-in', 'liability-out'];
+  const showInvoice = hasPermission('view.invoices');
+  return [
+    ...data.entries.filter((entry) => ledgerTypes.includes(entry.type)),
+    ...data.receiptHistory.map((receipt) => ({ ...receipt, type: 'invoice-receipt',
+      party: showInvoice ? receipt.party : '', projectName: hasPermission('view.projects') ? receipt.projectName : '' }))
+  ].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}
+
+function exportBookkeepingEntriesToExcel() {
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (!book) return showToast('Set up bookkeeping before exporting entries.', true);
+  let data;
+  try {
+    data = bookkeepingData(state, { preset: 'all', start: '', end: '' }, localDateString());
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Bookkeeping could not be calculated.', true);
+  }
+  const records = bookkeepingLedgerRecords(data);
+  if (!records.length) return showToast('There are no entries to export.', true);
+  const showInvoice = hasPermission('view.invoices');
+  const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
+  accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
+  const ledgers = new Map(normalizeExpenseCategories(state.settings.expenseCategories).map((ledger) => [ledger.id, ledger]));
+  const heads = new Map(normalizeExpenseSubheads(state.settings.expenseSubheads).map((head) => [head.id, head.name]));
+  const isMoneyIn = (item) => item.type === 'invoice-receipt' || BOOK_MONEY_IN_TYPES.includes(item.type);
+  const receipt = (item) => item.type === 'invoice-receipt';
+  const columns = [
+    ['Date', (item) => item.date || 'Not recorded'],
+    ['Name', (item) => item.party],
+    ['Project', (item) => item.projectName],
+    ['Type', (item) => receipt(item) ? 'Customer payment' : bookkeepingEntryKind(item)],
+    ['Ledger account', (item) => receipt(item) ? '' : bookkeepingLedgerName(item)],
+    ['Header', (item) => heads.get(ledgers.get(item.ledgerAccountId || item.expenseCategoryId)?.expenseSubheadId) || ''],
+    ['Details', (item) => receipt(item) ? (showInvoice ? `Invoice ${item.number}` : 'Customer payment') : item.description],
+    ['Account', (item) => accountNames.get(item.accountId) || (receipt(item) ? 'Not allocated' : '')],
+    [`Money in (${book.currency})`, (item) => isMoneyIn(item) ? item.amountCents / 100 : ''],
+    [`Money out (${book.currency})`, (item) => isMoneyIn(item) ? '' : item.amountCents / 100]
+  ];
+  const total = (moneyIn) => records.filter((item) => isMoneyIn(item) === moneyIn).reduce((sum, item) => sum + item.amountCents, 0) / 100;
+  downloadExcelTable(columns, records, `Income-expenses-liabilities-${localDateString()}.xls`,
+    [`Total (${records.length} ${records.length === 1 ? 'entry' : 'entries'})`, '', '', '', '', '', '', '', total(true), total(false)]);
+  showToast(`${records.length} ${records.length === 1 ? 'entry' : 'entries'} exported to Excel.`);
+}
+
 function renderBookkeeping() {
   const book = normalizeBookkeeping(state.bookkeeping);
   const heading = `<div class="page-heading"><div><p class="eyebrow">Money in and out</p><h1>Bookkeeping</h1><p>Record income, expenses, liabilities, bank movements and owner transactions.</p></div></div>`;
@@ -7937,7 +7983,7 @@ function renderBookkeeping() {
     return history.length ? `<details><summary>Edit history (${history.length})</summary><ul>${history.join('')}</ul></details>` : '';
   };
   // Transfers show one Amount column; other lists split Money in / Money out so their totals mean something.
-  const recordSection = (title, items, { transfer = false, ledger = false } = {}) => {
+  const recordSection = (title, items, { transfer = false, ledger = false, exportAction = '' } = {}) => {
     const sorted = [...items].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     const sum = (filter) => sorted.filter(filter).reduce((total, item) => total + item.amountCents, 0);
     const isMoneyIn = (item) => item.type === 'invoice-receipt' || BOOK_MONEY_IN_TYPES.includes(item.type);
@@ -7962,7 +8008,7 @@ function renderBookkeeping() {
     const headingTotals = transfer
       ? ` · Total moved <strong class="record-total">${amount(sum(() => true))}</strong>`
       : ` · In <strong class="record-in">${amount(totalIn)}</strong> · Out <strong class="record-due">${amount(totalOut)}</strong>`;
-    return `<section class="section-card"><div class="section-card-heading"><div><h2>${title}${headingTotals}</h2></div></div><div class="section-card-body">
+    return `<section class="section-card"><div class="section-card-heading"><div><h2>${title}${headingTotals}</h2></div>${exportAction && sorted.length ? `<button class="button button-secondary button-small" type="button" data-action="${exportAction}">Export to Excel (.xls)</button>` : ''}</div><div class="section-card-body">
       <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Name</th>${ledger ? '<th class="record-project-heading">Project</th><th>Income / expense</th>' : ''}<th>Details</th><th>${transfer ? 'From → To' : 'Account'}</th>${transfer ? '<th class="record-money">Amount</th>' : '<th class="record-money">Money in</th><th class="record-money">Money out</th>'}${canEdit ? '<th></th>' : ''}</tr></thead>
       <tbody>${rows || `<tr><td colspan="${columns}">No entries yet.</td></tr>`}</tbody>
       ${sorted.length ? `<tfoot><tr class="record-total-row"><td colspan="${ledger ? 6 : 4}"><strong>Total (${plural(sorted.length, 'entry', 'entries')})</strong></td>
@@ -7985,12 +8031,7 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'entries') {
     content = `<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}
       <p class="field-help">Customer payments are shown from invoices, not posted a second time. Payments received ahead of work may be customer advances, not earned income. Edit them on the invoice. The history includes receipts before bookkeeping opened, future-dated receipts and receipts without dates; those are not necessarily included in current balances.</p>
-      ${recordSection('Income, expenses and liabilities', [
-        ...data.entries.filter((entry) => ledgerTypes.includes(entry.type)),
-        ...data.receiptHistory
-          .map((receipt) => ({ ...receipt, type: 'invoice-receipt',
-            party: showInvoice ? receipt.party : '', projectName: hasPermission('view.projects') ? receipt.projectName : '' }))
-      ], { ledger: true })}`;
+      ${recordSection('Income, expenses and liabilities', bookkeepingLedgerRecords(data), { ledger: true, exportAction: 'bookkeeping-export-entries' })}`;
   } else if (bookkeepingTab === 'vendors') {
     content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
@@ -10798,24 +10839,30 @@ function exportLeadsToExcel(includeAll = false) {
     ['Created', (lead) => formatActivityDate(lead.createdAt)],
     ['Last updated', (lead) => formatActivityDate(lead.updatedAt)]
   ];
+  downloadExcelTable(columns, leads, `Leads-${currentMonthYear()}.xls`);
+  showToast(`${leads.length} lead${leads.length === 1 ? '' : 's'} exported to Excel.`);
+}
+
+function downloadExcelTable(columns, records, filename, footer = null) {
   const cell = (value) => {
+    if (typeof value === 'number') return `<td style="mso-number-format:'0\\.00'">${value.toFixed(2)}</td>`;
     const text = String(value ?? '');
     return `<td>${escapeHtml(/^\s*[=+\-@]/.test(text) ? `'${text}` : text)}</td>`;
   };
-  const table = `<table><thead><tr>${columns.map(([label]) => `<th>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody>${leads.map((lead) =>
-    `<tr>${columns.map(([, getValue]) => cell(getValue(lead))).join('')}</tr>`
-  ).join('')}</tbody></table>`;
+  const table = `<table><thead><tr>${columns.map(([label]) => `<th>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody>${records.map((record) =>
+    `<tr>${columns.map(([, getValue]) => cell(getValue(record))).join('')}</tr>`
+  ).join('')}</tbody>${footer ? `<tfoot><tr>${footer.map((value) => cell(value).replace(/^<td/, '<th')
+    .replace(/<\/td>$/, '</th>')).join('')}</tr></tfoot>` : ''}</table>`;
   const workbook = `\ufeff<html><head><meta charset="UTF-8"></head><body>${table}</body></html>`;
   const file = new Blob([workbook], { type: 'application/vnd.ms-excel;charset=utf-8' });
   const downloadUrl = URL.createObjectURL(file);
   const downloadLink = document.createElement('a');
   downloadLink.href = downloadUrl;
-  downloadLink.download = `Leads-${currentMonthYear()}.xls`;
+  downloadLink.download = filename;
   document.body.append(downloadLink);
   downloadLink.click();
   downloadLink.remove();
   window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-  showToast(`${leads.length} lead${leads.length === 1 ? '' : 's'} exported to Excel.`);
 }
 
 function renderLeadPipeline(leads = filterLeads({ignoreStage:true})) {
@@ -16978,6 +17025,7 @@ function handleAction(button) {
     showView('bookkeeping', { syncDrive: false });
     return request;
   }
+  if (action === 'bookkeeping-export-entries') return exportBookkeepingEntriesToExcel();
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
   if (action === 'bookkeeping-reopen-day') return reopenBookkeepingDay(button.dataset.entryId);
   if (action === 'settings-edit-record') {
