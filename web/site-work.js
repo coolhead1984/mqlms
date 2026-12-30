@@ -73,8 +73,8 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
     const notice = loading ? '<p role="status">Loading assigned projects...</p>' : error
       ? `<p class="report-notice" role="alert">${escapeHtml(error)}</p>` : '';
     const projectCard = (project) => {
-      const progress = `<details class="section-card" data-site-work-updates data-project-id="${escapeHtml(project.id)}">
-        <summary class="section-card-heading"><strong>Progress updates · ${escapeHtml(project.name)}</strong></summary>
+      const progress = `<section class="section-card" data-site-work-updates data-project-id="${escapeHtml(project.id)}">
+        <div class="section-card-heading"><strong>Progress updates</strong></div>
         <div class="section-card-body settings-stack">
           <p>Updates are visible to anyone with this project's customer link.</p>
           <form data-site-work-update="true" data-project-id="${escapeHtml(project.id)}" class="settings-stack">
@@ -83,15 +83,17 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
             <button class="button button-secondary" type="submit">Post update</button>
           </form>
           <div data-site-work-history role="status" aria-live="polite">Open to load updates.</div>
-        </div></details>`;
-      const files = `<details class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}">
-        <summary class="section-card-heading"><strong>Photos and documents · ${escapeHtml(project.name)}</strong></summary>
+        </div></section>`;
+      const files = `<section class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}">
+        <div class="section-card-heading"><strong>Photos and documents</strong></div>
         <div class="section-card-body"><button class="button button-secondary button-small" type="button" data-site-work-folder="${escapeHtml(project.id)}">Create or retry Drive folder</button>
-        <div data-site-work-files-content role="status" aria-live="polite">Open to load files.</div></div></details>`;
-      if (!isAdmin()) return progress + files;
+        <div data-site-work-files-content role="status" aria-live="polite">Open to load files.</div></div></section>`;
+      if (!isAdmin()) return `<details class="section-card" data-site-work-project data-project-id="${escapeHtml(project.id)}"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
+        <div class="section-card-body settings-stack">${progress + files}</div></details>`;
       const missing = project.assignees.filter((id) => !people.some((person) => person.user_id === id));
-      return `<details class="section-card"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
-        <form data-site-work-assignment-form data-project-id="${escapeHtml(project.id)}" class="section-card-body settings-stack">
+      return `<details class="section-card" data-site-work-project data-project-id="${escapeHtml(project.id)}"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
+        <div class="section-card-body settings-stack">
+        <form data-site-work-assignment-form data-project-id="${escapeHtml(project.id)}" class="settings-stack">
           <p>Assign active Designers and Site Engineers to this project.</p>
           ${missing.length ? `<p class="report-notice" role="alert">${missing.length} previously assigned account(s) are inactive or no longer eligible. Saving removes those assignments.</p>` : ''}
           ${people.length ? people.map((person) => `<label><input type="checkbox" name="assignee" value="${escapeHtml(person.user_id)}" ${project.assignees.includes(person.user_id) ? 'checked' : ''}>
@@ -107,7 +109,8 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
           <label class="field-group"><span class="field-label">Payment reminder amount (0 means no amount)</span><input class="form-control" name="reminderAmount" type="number" min="0" max="999999999999.99" step="0.01" value="${project.reminderAmount}" required></label>
           <label class="field-group"><span class="field-label">Payment reminder message</span><textarea class="form-control" name="reminderMessage" maxlength="1000" rows="2">${escapeHtml(project.reminderMessage)}</textarea></label>
           <button class="button button-secondary" type="submit" ${loading ? 'disabled' : ''}>Save project settings</button>
-        </form></details>${project.revision ? progress + files : '<p>Save project settings to enable progress updates and files.</p>'}`;
+        </form>
+        ${project.revision ? progress + files : '<p>Save project settings to enable progress updates and files.</p>'}</div></details>`;
     };
     return `<div class="page-heading"><div><p class="eyebrow">Project progress</p><h1>Site work</h1>
       <p>${isAdmin() ? 'Manage project assignments for site engineers and designers.' : 'Projects assigned to your account.'}</p>
@@ -200,6 +203,12 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
   };
   document.addEventListener('toggle', (event) => {
     const panel = event.target;
+    if (panel.matches?.('[data-site-work-project]') && panel.open && window.quoteStudioSiteWorkAvailable()) {
+      const updates = panel.querySelector('[data-site-work-updates]');
+      const files = panel.querySelector('[data-site-work-files]');
+      if (updates) void loadUpdates(updates);
+      if (files) void loadFiles(files);
+    }
     if (panel.matches?.('[data-site-work-updates]') && panel.open && window.quoteStudioSiteWorkAvailable()) void loadUpdates(panel);
     if (panel.matches?.('[data-site-work-files]') && panel.open && window.quoteStudioSiteWorkAvailable()) void loadFiles(panel);
   }, true);

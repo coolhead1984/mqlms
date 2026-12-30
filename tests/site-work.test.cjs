@@ -52,6 +52,24 @@ test('admin site work saves selected assignments and warns about ineligible form
   assert.match(context.toasts[0][0], /settings saved/);
 });
 
+test('each project shows assignments updates and files in one combined block', async () => {
+  const project = {id:'girish',name:'Girish',clientName:'Girish client',revision:2,token:null,update:'',
+    reminderAmount:0,reminderMessage:'',assignees:[]};
+  const client = {listSiteWorkProjects:async () => [project], listSiteWorkPeople:async () => []};
+  const {render} = harness(client);
+  render();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const markup = render();
+  assert.match(markup, /data-site-work-project[^>]*data-project-id="girish"/);
+  assert.match(markup, /Girish/);
+  assert.match(markup, /Customer link/);
+  assert.match(markup, /Progress updates/);
+  assert.match(markup, /Photos and documents/);
+  assert.doesNotMatch(markup, /Progress updates · Girish/);
+  assert.doesNotMatch(markup, /Photos and documents · Girish/);
+});
+
 test('revoking a customer link requires confirmation and saves the disabled state', async () => {
   const project = {id:'p',name:'House',clientName:'Customer',revision:1,token:'a'.repeat(64),update:'',
     reminderAmount:0,reminderMessage:'',assignees:[]};
