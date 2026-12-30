@@ -87,6 +87,7 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
       const files = `<section class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}">
         <div class="section-card-heading"><strong>Photos and documents</strong></div>
         <div class="section-card-body"><button class="button button-secondary button-small" type="button" data-site-work-folder="${escapeHtml(project.id)}">Create or retry Drive folder</button>
+        ${isAdmin() ? '<p data-site-work-folder-link></p>' : ''}
         <div data-site-work-files-content role="status" aria-live="polite">Open to load files.</div></div></section>`;
       if (!isAdmin()) return `<details class="section-card" data-site-work-project data-project-id="${escapeHtml(project.id)}"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
         <div class="section-card-body settings-stack">${progress + files}</div></details>`;
@@ -222,11 +223,22 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
     if (folderButton) {
       if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return;
       const requestOwner = identity(), requestSession = sessionVersion();
+      const link = folderButton.closest('[data-site-work-files]')?.querySelector('[data-site-work-folder-link]');
+      if (link) link.textContent = '';
       folderButton.disabled = true;
       void (async () => {
         try {
-          await client.provisionSiteWorkFolder(folderButton.dataset.siteWorkFolder);
+          const result = await client.provisionSiteWorkFolder(folderButton.dataset.siteWorkFolder);
           if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            if (result?.saved !== true || (result.folderId !== undefined
+              && (typeof result.folderId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(result.folderId)))) {
+              throw new Error('The project folder service returned an invalid response.');
+            }
+            if (isAdmin() && link) {
+              link.innerHTML = result.folderId
+                ? `<a href="https://drive.google.com/drive/folders/${escapeHtml(result.folderId)}" target="_blank" rel="noopener noreferrer">Open project folder in Google Drive</a>`
+                : 'To open this folder directly, deploy the latest portal-files function.';
+            }
             showToast('Project Drive folder is ready.');
           }
         } catch (failure) {

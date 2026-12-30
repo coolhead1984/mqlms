@@ -177,7 +177,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, r
       let folderId = '', personal = false, oauthClientId = '';
       function render({ oauthMissing = false } = {}) {
         content.innerHTML = `<div class="settings-stack">${personal
-          ? '<p>Project Files is connected to a folder in My Drive. Reconnect using the original Google account.</p>'
+          ? '<p>Project Files and Site Work use this connected My Drive folder. Reconnect with the original Google account only if access expires.</p>'
           : `<form class="settings-stack">
           <label class="field-group"><span class="field-label">Shared Drive folder link or ID</span>
             <input class="form-control" name="id" value="${escapeHtml(folderId)}" required maxlength="2000" spellcheck="false">
@@ -185,6 +185,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, r
           </label>
           ${submit(folderId ? 'Verify and save folder' : 'Connect folder')}
         </form>`}
+          ${/^[A-Za-z0-9_-]{1,200}$/.test(folderId) ? `<p><a href="https://drive.google.com/drive/folders/${escapeHtml(folderId)}" target="_blank" rel="noopener noreferrer">Open connected folder in Google Drive</a></p>` : ''}
           ${(!folderId || personal) && oauthClientId
             ? `<div>${button(personal ? 'Reconnect My Google Drive' : 'Connect My Google Drive', 'connect-personal')}</div>`
             : oauthMissing && (!folderId || personal)

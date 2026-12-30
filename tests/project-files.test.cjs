@@ -616,6 +616,16 @@ test('Connect My Google Drive requests offline access with forced consent', asyn
     { state: url.searchParams.get('state'), redirectUri: `${origin}/` });
 });
 
+test('connected Drive settings link to the exact folder and do not request reconnection', async () => {
+  const page = browser({ fetchJson: (body) => body.action === 'config'
+    ? { folderId: 'actual-root', personal: true, oauthClientId: 'oauth-client' } : {} });
+  page.context.settingsPage = 'project-files-drive';
+  page.context.renderSettings();
+  await page.settle();
+  assert.match(page.content.innerHTML, /https:\/\/drive\.google\.com\/drive\/folders\/actual-root/);
+  assert.match(page.content.innerHTML, /only if access expires/);
+});
+
 test('returning from Google opens Drive settings and exchanges the code once', async () => {
   const stored = { state: 'expected-state', redirectUri: `${origin}/` };
   let connected = false;

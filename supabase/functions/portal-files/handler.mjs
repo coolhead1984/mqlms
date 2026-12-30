@@ -208,8 +208,8 @@ export function createPortalFilesHandler({ url, publicKey, serviceKey, origin, d
         return folder;
       };
       if (action === 'provision') {
-        await ensureFolder();
-        return reply(200, { saved:true });
+        const folder = await ensureFolder();
+        return reply(200, { saved:true, ...(actor.role === 'admin' ? { folderId:folder.folderId } : {}) });
       }
 
       if (action === 'upload') {

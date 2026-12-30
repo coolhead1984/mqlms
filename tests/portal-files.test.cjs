@@ -153,12 +153,26 @@ test('site photos use a dedicated verified Drive folder and retry without duplic
 test('authorized folder provisioning is idempotent and rejects removed assignments', async () => {
   for (const personal of [false, true]) {
     const {state,download} = await fixture({role:'designer', personal});
-    assert.equal((await download('provision', {projectId:'project'})).status, 200);
+    const first = await download('provision', {projectId:'project'});
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), {saved:true});
     assert.equal((await download('provision', {projectId:'project'})).status, 200);
     assert.equal(state.createdFolders, 1);
+    const folder = state.items.get(state.folder);
+    assert.equal(folder.name, 'Project portal - House');
+    assert.deepEqual(folder.parents, ['root']);
     state.assigned = false;
     assert.equal((await download('provision', {projectId:'project'})).status, 403);
   }
+});
+
+test('admins receive the verified project folder id for opening in Drive', async () => {
+  const {state,download} = await fixture({role:'admin', personal:true});
+  const response = await download('provision', {projectId:'project'});
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {saved:true, folderId:state.folder});
+  assert.equal((await download('provision', {projectId:'project'})).status, 200);
+  assert.equal(state.createdFolders, 1);
 });
 
 test('ambiguous uploads can be retried without duplicates and removed assignments cannot finalize files', async () => {

@@ -190,3 +190,29 @@ test('assigned engineers can upload a categorized photo, retaining its retry id 
   assert.equal(calls[0][1], calls[1][1]);
   assert.equal(calls[1][3], category);
 });
+
+test('admins can open the verified project folder after provisioning', async () => {
+  const client = {provisionSiteWorkFolder:async () => ({saved:true,folderId:'folder-123'})};
+  const {handlers,context} = harness(client);
+  const link = {innerHTML:''};
+  const button = {dataset:{siteWorkFolder:'project'},disabled:false,
+    closest:() => ({querySelector:() => link})};
+  handlers.click({target:{closest:(selector) => selector === '[data-site-work-folder]' ? button : null}});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(link.innerHTML, /https:\/\/drive\.google\.com\/drive\/folders\/folder-123/);
+  assert.match(context.toasts[0][0], /folder is ready/);
+  assert.equal(button.disabled, false);
+});
+
+test('invalid folder service responses do not report success', async () => {
+  const client = {provisionSiteWorkFolder:async () => ({saved:true,folderId:'invalid/id'})};
+  const {handlers,context} = harness(client);
+  const link = {textContent:'old link',innerHTML:''};
+  const button = {dataset:{siteWorkFolder:'project'},disabled:false,
+    closest:() => ({querySelector:() => link})};
+  handlers.click({target:{closest:(selector) => selector === '[data-site-work-folder]' ? button : null}});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(link.textContent, '');
+  assert.match(context.toasts[0][0], /invalid response/);
+  assert.equal(context.toasts[0][1], true);
+});
