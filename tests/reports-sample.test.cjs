@@ -1014,8 +1014,8 @@ test('dashboard charts show invoice payment states and respect module permission
   assert.match(invoices, /No payment<\/span><strong>2<\/strong>/);
   assert.match(invoices, /Part paid<\/span><strong>1<\/strong>/);
   assert.match(invoices, /Paid<\/span><strong>2<\/strong>/);
-  assert.match(dashboard, /Package values are alternatives and should not be added together/);
-  assert.match(dashboard, /<details class="dashboard-explainer"><summary>About these values<\/summary>/);
+  assert.match(dashboard, /<h2>Spending by ledger<\/h2>/);
+  assert.doesNotMatch(dashboard, /Saved quote value|Package values are alternatives/);
   assert.match(dashboard, /Customers<\/div><div class="stat-value">10/);
   vm.runInContext("hasPermission = (permission) => !['view.invoices', 'view.customers'].includes(permission)", context);
   const restricted = vm.runInContext('renderDashboard()', context);

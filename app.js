@@ -511,6 +511,8 @@ const ACTION_PERMISSIONS = {
   'delete-project': 'projects.edit',
   'add-project-progress': 'projects.edit',
   'remove-project-progress': 'projects.edit',
+  'approve-milestone-request': 'projects.edit',
+  'reject-milestone-request': 'projects.edit',
   'add-project-milestone': 'settings.edit',
   'remove-project-milestone': 'settings.edit',
   'add-team-employee': 'settings.edit',
@@ -550,11 +552,14 @@ const ACTION_PERMISSIONS = {
   'accounting-cancel': 'accounting.edit',
   'accounting-delete': 'accounting.edit',
   'business-report-tab': 'view.dashboard',
+  'dashboard-spending-report': 'view.reports',
   'bookkeeping-tab': 'view.accounting',
   'bookkeeping-void': 'accounting.edit',
   'bookkeeping-reopen-day': '*',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-edit-bill': 'accounting.edit',
+  'bookkeeping-edit-entry': 'accounting.edit',
+  'delete-vendor': 'settings.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
   'payment-inbox-review': 'accounting.edit',
   'payment-inbox-status': 'accounting.edit',
@@ -705,8 +710,10 @@ function invoicePaymentTotals(invoice) {
 }
 
 function defaultProjectMilestones() {
+  const checklists = [[], ['Site measurements taken', 'Design advance received'], ['Designer has taken client approval for 3D sign-off', 'Material finishes confirmed with the client'],
+    ['All materials delivered to site', 'Carpentry and civil work checked'], ['Snag list cleared', 'Client handover and sign-off done']];
   return [['Bidding', 0], ['3D design', 10], ['Material procurement', 40], ['Final hardware installation', 80], ['Work completion', 100]]
-    .map(([name, workPercent], index) => ({ id: `P${index}`, name, workPercent }));
+    .map(([name, workPercent], index) => ({ id: `P${index}`, name, workPercent, ...(checklists[index].length ? { checklist: checklists[index] } : {}) }));
 }
 
 function projectPercent(value) {
@@ -734,7 +741,8 @@ function normalizeProjectMilestones(value = defaultProjectMilestones()) {
     }
     if (workPercent < previous) throw new Error('The usual work percentage cannot be lower than the previous milestone.');
     previous = workPercent;
-    return { id: entry.id, name: entry.name.trim(), workPercent };
+    const checklist = normalizeMilestoneChecklist(entry.checklist);
+    return { id: entry.id, name: entry.name.trim(), workPercent, ...(checklist.length ? { checklist } : {}) };
   });
   if (new Set(milestones.map((entry) => entry.id)).size !== milestones.length) throw new Error('Project milestone IDs must be unique.');
   return milestones;
@@ -743,6 +751,72 @@ function normalizeProjectMilestones(value = defaultProjectMilestones()) {
 // Milestones are shown as P0, P1, ... in their configured order; the stored id stays stable when the list changes.
 function projectMilestoneLabels(milestones = normalizeProjectMilestones(state.settings.projectMilestones)) {
   return milestones.map((entry, index) => ({ ...entry, code: `P${index}`, label: `P${index} - ${entry.name}` }));
+}
+
+function normalizeMilestoneChecklist(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 20 || value.some((item) => typeof item !== 'string' || item.length > 200)) {
+    throw new Error('A milestone checklist can have up to 20 items of 200 characters each.');
+  }
+  return [...new Set(value.map((item) => item.trim()).filter(Boolean))];
+}
+
+function normalizeSuperAdminUsers(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 20 || value.some((name) => typeof name !== 'string' || !name.trim() || name.length > 254)) {
+    throw new Error('The Super admin list is invalid.');
+  }
+  return [...new Set(value.map((name) => name.trim().toLocaleLowerCase()))].sort();
+}
+
+// Super admins approve milestone changes. Until one is flagged, every Admin can approve.
+function isMilestoneApprover(settings = state.settings) {
+  if (roleForSettings(settings) !== 'admin') return false;
+  let approvers = [];
+  try { approvers = normalizeSuperAdminUsers(settings.superAdminUsers); } catch { return false; }
+  if (!approvers.length) return true;
+  return [driveAccountName, driveAccountEmail].some((name) => approvers.includes(String(name || '').trim().toLocaleLowerCase()));
+}
+
+function normalizeProgressApproval(value) {
+  if (value === undefined) return undefined;
+  const invalid = () => { throw new Error('Project progress approval details are invalid.'); };
+  if (!value || typeof value !== 'object' || typeof value.reason !== 'string' || value.reason.length > 500
+    || !Array.isArray(value.checklist) || value.checklist.length > 20
+    || value.checklist.some((entry) => !entry || typeof entry.item !== 'string' || entry.item.length > 200 || typeof entry.done !== 'boolean')) invalid();
+  const text = (key) => {
+    if (value[key] === undefined) return '';
+    if (typeof value[key] !== 'string' || value[key].length > 254) invalid();
+    return value[key];
+  };
+  return { reason: value.reason.trim(), checklist: value.checklist.map((entry) => ({ item: entry.item, done: entry.done })),
+    requestedBy: text('requestedBy'), approvedBy: text('approvedBy'), approvedAt: text('approvedAt') };
+}
+
+const MILESTONE_REQUEST_STATUSES = ['pending', 'approved', 'rejected'];
+
+function normalizeProgressRequests(value) {
+  if (value === undefined) return [];
+  const invalid = () => { throw new Error('Project milestone approval requests are invalid.'); };
+  if (!Array.isArray(value) || value.length > 100) invalid();
+  const requests = value.map((entry) => {
+    const workPercent = entry ? projectPercent(entry.workPercent) : null;
+    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 200 || !validAccountingDate(entry.date)
+      || typeof entry.at !== 'string' || typeof entry.milestoneId !== 'string' || !entry.milestoneId
+      || typeof entry.milestoneLabel !== 'string' || entry.milestoneLabel.length > 200
+      || typeof entry.note !== 'string' || entry.note.length > 500 || workPercent === null
+      || !MILESTONE_REQUEST_STATUSES.includes(entry.status)
+      || [entry.decidedBy, entry.decidedAt, entry.decisionNote].some((text) => text !== undefined && (typeof text !== 'string' || text.length > 500))) invalid();
+    return { id: entry.id, date: entry.date, at: entry.at, milestoneId: entry.milestoneId, milestoneLabel: entry.milestoneLabel,
+      workPercent, note: entry.note.trim(), approval: normalizeProgressApproval(entry.approval) || invalid(), status: entry.status,
+      decidedBy: entry.decidedBy || '', decidedAt: entry.decidedAt || '', decisionNote: entry.decisionNote || '' };
+  });
+  if (new Set(requests.map((entry) => entry.id)).size !== requests.length) invalid();
+  return requests.sort((first, second) => first.at.localeCompare(second.at) || first.id.localeCompare(second.id));
+}
+
+function pendingMilestoneRequest(project) {
+  return (project?.progress?.requests || []).find((entry) => entry.status === 'pending') || null;
 }
 
 function normalizeProjectProgress(value) {
@@ -757,12 +831,14 @@ function normalizeProjectProgress(value) {
       || typeof entry.at !== 'string' || typeof entry.milestoneId !== 'string' || !entry.milestoneId
       || typeof entry.milestoneLabel !== 'string' || entry.milestoneLabel.length > 200
       || typeof entry.note !== 'string' || entry.note.length > 500 || workPercent === null) invalid();
+    const approval = normalizeProgressApproval(entry.approval);
     return { id: entry.id, date: entry.date, at: entry.at, milestoneId: entry.milestoneId,
-      milestoneLabel: entry.milestoneLabel, workPercent, note: entry.note.trim() };
+      milestoneLabel: entry.milestoneLabel, workPercent, note: entry.note.trim(), ...(approval ? { approval } : {}) };
   }).filter((entry) => !deletedIds.includes(entry.id))
     .sort((first, second) => first.date.localeCompare(second.date) || first.at.localeCompare(second.at) || first.id.localeCompare(second.id));
   if (new Set(history.map((entry) => entry.id)).size !== history.length) invalid();
-  return { history, deletedIds };
+  const requests = normalizeProgressRequests(value.requests);
+  return { history, deletedIds, ...(requests.length ? { requests } : {}) };
 }
 
 // Converts the earlier weighted-milestone tracker (project.delivery) into a single carried-over progress entry.
@@ -793,8 +869,14 @@ function mergeProjectProgress(first, second, winner) {
   if (!first || !second) return winner || first || second || null;
   const history = new Map();
   for (const entry of [...first.history, ...second.history, ...(winner || second).history]) history.set(entry.id, entry);
+  const requests = new Map();
+  for (const entry of [...(first.requests || []), ...(second.requests || []), ...((winner || second).requests || [])]) {
+    const known = requests.get(entry.id);
+    // A decision is never undone by an older copy that still shows the request as pending.
+    if (!known || entry.status !== 'pending' || known.status === 'pending') requests.set(entry.id, entry);
+  }
   return normalizeProjectProgress({ history: [...history.values()],
-    deletedIds: [...first.deletedIds, ...second.deletedIds] });
+    deletedIds: [...first.deletedIds, ...second.deletedIds], requests: [...requests.values()] });
 }
 
 function projectProgressState(project, labels = projectMilestoneLabels()) {
@@ -1009,6 +1091,14 @@ function defaultExpenseCategories() {
     ['bank-cash-adjustment-income', 'Bank/cash adjustment income', 'income'],
     ['bank-cash-adjustment-expense', 'Bank/cash adjustment expense', 'expense']]
     .map(([id, name, type]) => ({ id, name, type, active: true, updatedAt: '' }));
+}
+
+function normalizeDeletedVendorIds(value) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || !id || id.length > 200)) {
+    throw new Error('Vendor deletion history is invalid. Restore a valid workspace backup.');
+  }
+  return [...new Set(value)].sort();
 }
 
 function normalizeDeletedLedgerAccountIds(value) {
@@ -2040,6 +2130,7 @@ function mergeDriveData(local, remote) {
     ...(local.settings.deletedLedgerAccountIds || []), ...(remote.settings.deletedLedgerAccountIds || [])
   ]);
   settings.expenseCategories = mergeExpenseCategories(local.settings.expenseCategories, remote.settings.expenseCategories, settings.deletedLedgerAccountIds);
+  settings.deletedVendorIds = normalizeDeletedVendorIds([...(local.settings.deletedVendorIds || []), ...(remote.settings.deletedVendorIds || [])]);
   settings.expenseSubheads = mergeExpenseSubheads(local.settings.expenseSubheads, remote.settings.expenseSubheads);
   settings.expenseGuide = mergeVersionedInvoiceSetting(normalizeExpenseGuide(local.settings.expenseGuide),
     normalizeExpenseGuide(remote.settings.expenseGuide), 'Expense guide settings');
@@ -2283,7 +2374,7 @@ function mergeDriveData(local, remote) {
     ledgerEnabled: local.ledgerEnabled === true || remote.ledgerEnabled === true,
     ledgerAccounts,
     ledgerJournals,
-    ledgerVendors,
+    ledgerVendors: ledgerVendors.filter((vendor) => !settings.deletedVendorIds.includes(vendor.id)),
     accountingEntries,
     bookkeeping: mergeBookkeeping(local.bookkeeping, remote.bookkeeping),
     inventory: mergeInventory(local.inventory, remote.inventory),
@@ -2373,6 +2464,8 @@ function makeDefaultState() {
       projectMilestones: defaultProjectMilestones(),
       expenseCategories: defaultExpenseCategories(),
       deletedLedgerAccountIds: [],
+      deletedVendorIds: [],
+      superAdminUsers: [],
       expenseSubheads: [],
       expenseGuide: emptyExpenseGuide(),
       deletedLeadPipelineStageIds: [],
@@ -2716,6 +2809,7 @@ let businessReportTab = 'invoices';
 let bookkeepingTab = 'accounts';
 let bookkeepingPayBillId = '';
 let bookkeepingEditBillId = '';
+let bookkeepingEditEntryId = '';
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -2752,6 +2846,8 @@ let projectDraftInvoiceId = '';
 let projectDraftTasks = [];
 let projectDraftPayments = [];
 let projectDraftProgress = [];
+// Milestone changes made in the open project editor that will be sent for Super admin approval on save.
+let projectDraftRequests = [];
 let editingInvoiceId = '';
 let editingInvoicePaymentId = '';
 let invoiceDraftSnapshot = null;
@@ -2825,7 +2921,8 @@ function hydrateState(value) {
   if (value.ledgerEnabled !== undefined && typeof value.ledgerEnabled !== 'boolean') throw new Error('Ledger activation status is invalid.');
   const ledgerAccounts = normalizeLedgerAccounts(value.ledgerAccounts);
   const ledgerJournals = normalizeLedgerJournals(value.ledgerJournals, ledgerAccounts);
-  const ledgerVendors = normalizeLedgerVendors(value.ledgerVendors);
+  const deletedVendors = new Set(normalizeDeletedVendorIds(value.settings?.deletedVendorIds));
+  const ledgerVendors = normalizeLedgerVendors(value.ledgerVendors).filter((vendor) => !deletedVendors.has(vendor.id));
   const packages = Array.isArray(value.settings.packages) && value.settings.packages.length
     ? value.settings.packages
         .filter((entry) => entry && typeof entry.id === 'string' && typeof entry.name === 'string')
@@ -3235,6 +3332,8 @@ function hydrateState(value) {
       projectMilestones,
       expenseCategories: normalizeExpenseCategories(value.settings.expenseCategories, value.settings.deletedLedgerAccountIds),
       deletedLedgerAccountIds: normalizeDeletedLedgerAccountIds(value.settings.deletedLedgerAccountIds),
+      deletedVendorIds: normalizeDeletedVendorIds(value.settings.deletedVendorIds),
+      superAdminUsers: normalizeSuperAdminUsers(value.settings.superAdminUsers),
       expenseSubheads: normalizeExpenseSubheads(value.settings.expenseSubheads),
       expenseGuide: normalizeExpenseGuide(value.settings.expenseGuide),
       deletedLeadPipelineStageIds,
@@ -4087,6 +4186,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
     projectDraftInvoiceId = '';
     projectDraftTasks = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
   }
   state.currentView = currentView;
   updateNavigation();
@@ -4945,6 +5045,33 @@ async function saveLedgerVendor(form) {
   if (!saved) settingsEditRecord = editing;
 }
 
+function vendorReferenceCount(data, vendorId) {
+  const book = normalizeBookkeeping(data.bookkeeping);
+  const voided = new Set((book?.entries || []).filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  return (book?.entries || []).filter((entry) => entry.vendorId === vendorId && !voided.has(entry.id)).length
+    + (data.ledgerJournals || []).filter((journal) => journal.party?.type === 'vendor' && journal.party.id === vendorId).length;
+}
+
+// Vendors with recorded bills, payments or journals stay in the directory so past records keep their supplier.
+async function deleteLedgerVendor(id) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can delete vendors.', true);
+  const vendor = state.ledgerVendors.find((entry) => entry.id === id);
+  if (!vendor) return showToast('This vendor could not be found. Reconnect and try again.', true);
+  const used = vendorReferenceCount(state, id);
+  if (used) return showToast(`${vendor.name} is linked to ${used} bookkeeping ${used === 1 ? 'record' : 'records'}. Reverse those records first, or keep the vendor.`, true);
+  if (!window.confirm(`Delete vendor ${vendor.name}? This cannot be undone.`)) return;
+  const editing = settingsEditRecord;
+  settingsEditRecord = '';
+  const saved = await commitSharedChange((data) => {
+    if (!data.ledgerVendors.some((entry) => entry.id === id)) throw new Error('This vendor could not be found.');
+    if (vendorReferenceCount(data, id)) throw new Error('This vendor is now linked to bookkeeping records.');
+    data.settings.deletedVendorIds = normalizeDeletedVendorIds([...(data.settings.deletedVendorIds || []), id]);
+    data.settings.updatedAt = new Date(Math.max(Date.now(), (Date.parse(data.settings.updatedAt) || 0) + 1)).toISOString();
+    data.ledgerVendors = data.ledgerVendors.filter((entry) => entry.id !== id);
+  }, 'Vendor deleted.', 'settings.edit', 'vendor', (data) => [data.ledgerVendors.find((entry) => entry.id === id) || null, vendorReferenceCount(data, id)]);
+  if (!saved) settingsEditRecord = editing;
+}
+
 function vendorsFromCsv(text, existingVendors = state.ledgerVendors) {
   const rows = catalogCsvRows(text);
   const fields = ['name', 'phone', 'email', 'address'];
@@ -5172,7 +5299,8 @@ function renderVendorSettings() {
     </div><p class="field-help">Import adds new vendors only. Duplicate names are rejected; existing contacts and transactions are not changed. Use the template, remove its sample row, and import up to 2,000 vendors (2 MB).</p><h3>Add a vendor</h3>${ledgerVendorForm()}
     ${settingsRecordTable('vendor', ['Vendor', 'Phone', 'Email', 'Address'], vendors,
       (vendor) => [`<strong>${escapeHtml(vendor.name)}</strong>`, escapeHtml(vendor.phone || '—'), escapeHtml(vendor.email || '—'), escapeHtml(vendor.address || '—')],
-      (vendor) => `<p class="record-form-title">Edit <strong>${escapeHtml(vendor.name)}</strong></p>${ledgerVendorForm(vendor)}`, 'No vendors yet.')}</div></section>`;
+      (vendor) => `<p class="record-form-title">Edit <strong>${escapeHtml(vendor.name)}</strong></p>${ledgerVendorForm(vendor)}
+        <div class="accounting-form-actions"><button class="button button-danger button-small" type="button" data-action="delete-vendor" data-vendor-id="${escapeHtml(vendor.id)}">Delete vendor</button></div>`, 'No vendors yet.')}</div></section>`;
 }
 
 function expenseCategoryForm(entry = {}) {
@@ -6380,6 +6508,52 @@ async function correctVendorBill(form) {
   }
 }
 
+function bookkeepingEntryEditable(entry) {
+  return BOOK_LEDGER_ENTRY_TYPES.includes(entry?.type) && Boolean(entry.ledgerAccountId)
+    && (!entry.sourceId || entry.sourceId.startsWith('entry-correction:'));
+}
+
+// Editing a ledger entry reverses the original and posts the corrected copy, so balances and reports restate automatically.
+async function correctBookkeepingEntry(form) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  if (!form.reportValidity()) return;
+  const values = new FormData(form);
+  const read = (key) => String(values.get(key) || '').trim();
+  let original, corrected, reason;
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) throw new Error('Set up opening balances first.');
+    const voided = new Set(book.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+    original = book.entries.find((entry) => entry.id === read('entryId') && !voided.has(entry.id));
+    if (!bookkeepingEntryEditable(original)) throw new Error('This entry is no longer available. Reconnect and review it.');
+    reason = read('reason');
+    if (!reason || reason.length > 300) throw new Error('Enter the reason for the change.');
+    const entry = bookkeepingEntryFromValues(book, 'entry', (key) => key === 'entryKind' ? original.type : read(key));
+    corrected = { ...entry, sourceId: `entry-correction:${original.id}` };
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The entry change could not be validated.', true);
+  }
+  if (!window.confirm('Save this change? The original entry is kept in its edit history, and balances and reports are recalculated with the new values.')) return;
+  const actor = currentActor().actor.slice(0, 160);
+  const saved = await commitSharedChange((data) => {
+    const book = normalizeBookkeeping(data.bookkeeping);
+    if (!book.entries.some((entry) => entry.id === original.id) || book.entries.some((entry) => entry.type === 'void' && entry.targetId === original.id)) {
+      throw new Error('This entry was changed or reversed by another user. Reconnect and review it.');
+    }
+    const reversal = bookkeepingEntry('void', { targetId: original.id, party: actor, description: `Edited: ${reason}` });
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, reversal, corrected] });
+  }, 'Entry updated. Balances and reports are recalculated.', 'accounting.edit', 'bookkeeping entry', (data) => {
+    const book = normalizeBookkeeping(data.bookkeeping);
+    return [book ? { ...book, entries: [...book.entries].sort((a, b) => a.id.localeCompare(b.id)) } : null];
+  });
+  if (saved) {
+    bookkeepingEditEntryId = '';
+    showView('bookkeeping', { syncDrive: false });
+  }
+}
+
 function voidBookkeepingEntry(id) {
   if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) return showToast('A connected bookkeeping editor is required.', true);
   try {
@@ -6561,7 +6735,7 @@ function bookkeepingLedgerEntryForm(book) {
       <div class="form-grid form-grid-three form-span-all" data-entry-fields="expense" ${selected !== 'expense' ? 'hidden' : ''}>
         ${optional('vendorId', 'Vendor', state.ledgerVendors)}</div>
     </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save entry</button></div></form>
-    <p class="field-help">A project is required only for expenses under a Project expense header. For customer payments, use the Customer payment form or the invoice instead. Pay existing vendor bills from Vendor bills. Reverse a wrong entry and add it again.</p></div></details>`;
+    <p class="field-help">A project is required only for expenses under a Project expense header. For customer payments, use the Customer payment form or the invoice instead. Pay existing vendor bills from Vendor bills. Use Edit on an entry below to correct it; all balances and reports are recalculated.</p></div></details>`;
 }
 
 function bookkeepingLedgerName(entry) {
@@ -7721,6 +7895,45 @@ function renderBookkeeping() {
   const amount = (cents) => money(cents / 100, book.currency);
   const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   const moneyCell = (label, cents, tone = '') => `<td data-mobile-label="${label}" class="record-money${cents && tone ? ` ${tone}` : ''}">${cents ? `<strong>${amount(cents)}</strong>` : '—'}</td>`;
+  const ledgerAccounts = normalizeExpenseCategories(state.settings.expenseCategories);
+  const entryEditForm = (item, columns) => {
+    const type = item.type.split('-')[0];
+    const ledgers = ledgerAccounts.filter((entry) => entry.type === type && (entry.active || entry.id === item.ledgerAccountId));
+    const ledger = ledgers.find((entry) => entry.id === item.ledgerAccountId);
+    return `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-form="entry-correction">
+      <input type="hidden" name="entryId" value="${escapeHtml(item.id)}"><input type="hidden" name="entryKind" value="${escapeHtml(item.type)}">
+      <p class="record-form-title">Edit <strong>${escapeHtml(bookkeepingEntryKind(item))}: ${escapeHtml(bookkeepingLedgerName(item))}</strong></p>
+      <div class="form-grid form-grid-three">
+        <label class="field-group"><span class="field-label">Ledger account</span><select class="form-control" name="ledgerAccountId" required>${ledgers.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}"${entry.id === item.ledgerAccountId ? ' selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${escapeHtml(item.date)}" min="${escapeHtml(book.openingDate)}" required></label>
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="1000000000" value="${(item.amountCents / 100).toFixed(2)}" required></label>
+        <label class="field-group"><span class="field-label">Account</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book, item.accountId)}</select></label>
+        <label class="field-group"><span class="field-label">Paid to / received from (optional)</span><input class="form-control" name="party" maxlength="160" value="${escapeHtml(item.party || '')}"></label>
+        ${entryProjectField(item.type, ledger, 'field-group', item.projectId || '')}
+        ${item.type === 'expense' ? `<label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId"><option value="">None</option>${state.ledgerVendors.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}"${entry.id === item.vendorId ? ' selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>` : ''}
+        <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500" value="${escapeHtml(item.description || '')}"></label>
+        <label class="field-group"><span class="field-label">Reason for change</span><input class="form-control" name="reason" maxlength="300" required></label>
+      </div><p class="field-help">The original entry is kept in edit history. Account balances, reports, the dashboard and the books are recalculated with the new values.</p>
+      <div class="accounting-form-actions"><button class="button button-primary" type="submit">Save changes</button><button class="button button-secondary" type="button" data-action="bookkeeping-edit-entry" data-entry-id="${escapeHtml(item.id)}">Cancel</button></div>
+    </form></td></tr>`;
+  };
+  const entryHistory = (item) => {
+    const history = [];
+    const seen = new Set([item.id]);
+    let current = item;
+    while (current.sourceId?.startsWith('entry-correction:')) {
+      const originalId = current.sourceId.slice('entry-correction:'.length);
+      const original = !seen.has(originalId) && book.entries.find((entry) => entry.id === originalId);
+      if (!original) break;
+      seen.add(originalId);
+      const reversal = book.entries.find((entry) => entry.type === 'void' && entry.targetId === originalId);
+      history.push(`<li>${escapeHtml(original.date)} · ${escapeHtml(bookkeepingLedgerName(original))} · ${amount(original.amountCents)}${original.projectName ? ` · ${escapeHtml(original.projectName)}` : ''}${original.party ? ` · ${escapeHtml(original.party)}` : ''}${reversal ? ` · ${escapeHtml(reversal.description)} · ${escapeHtml(reversal.party || 'Unknown account')} · ${escapeHtml(formatActivityDate(reversal.createdAt))}` : ''}</li>`);
+      current = original;
+    }
+    return history.length ? `<details><summary>Edit history (${history.length})</summary><ul>${history.join('')}</ul></details>` : '';
+  };
   // Transfers show one Amount column; other lists split Money in / Money out so their totals mean something.
   const recordSection = (title, items, { transfer = false, ledger = false } = {}) => {
     const sorted = [...items].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -7734,13 +7947,15 @@ function renderBookkeeping() {
       const kind = receipt ? 'Customer payment' : ledgerTypes.includes(item.type) ? `${bookkeepingEntryKind(item)}: ${bookkeepingLedgerName(item)}` : item.type === 'owner-in' ? 'Owner contribution' : item.type === 'owner-out' ? 'Owner withdrawal' : '';
       const account = transfer ? `${accountNames.get(item.accountId) || '—'} → ${accountNames.get(item.toAccountId) || '—'}` : accountNames.get(item.accountId) || (receipt ? 'Not allocated' : '—');
       const moneyIn = isMoneyIn(item);
-      return `<tr><td data-mobile-label="Date">${escapeHtml(item.date || 'Not recorded')}${receipt && item.date && item.date < book.openingDate ? '<div class="field-help">Before bookkeeping opening</div>' : ''}</td>
-        <td data-mobile-label="Name"><strong>${escapeHtml(item.party || '—')}</strong>${!ledger && kind ? `<div class="field-help">${escapeHtml(kind)}</div>` : ''}</td>
+      const editable = canEdit && !receipt && bookkeepingEntryEditable(item);
+      const editing = editable && bookkeepingEditEntryId === item.id;
+      return `<tr${editing ? ' class="record-open"' : ''}><td data-mobile-label="Date">${escapeHtml(item.date || 'Not recorded')}${receipt && item.date && item.date < book.openingDate ? '<div class="field-help">Before bookkeeping opening</div>' : ''}</td>
+        <td data-mobile-label="Name"><strong>${escapeHtml(item.party || '—')}</strong>${!ledger && kind ? `<div class="field-help">${escapeHtml(kind)}</div>` : ''}${receipt ? '' : entryHistory(item)}</td>
         ${ledger ? `<td data-mobile-label="Project">${escapeHtml(item.projectName || '—')}</td><td data-mobile-label="Income / expense">${escapeHtml(kind || '—')}</td>` : ''}
         <td data-mobile-label="Details">${escapeHtml(receipt ? (showInvoice ? `Invoice ${item.number}` : 'Customer payment') : item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : transfer ? 'Transfer' : '—'))}${!ledger && (item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type)) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td>
         <td data-mobile-label="${transfer ? 'From → To' : 'Account'}">${escapeHtml(account)}</td>
         ${transfer ? moneyCell('Amount', item.amountCents) : `${moneyCell('Money in', moneyIn ? item.amountCents : 0, 'record-in')}${moneyCell('Money out', moneyIn ? 0 : item.amountCents, 'record-due')}`}
-        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>`}</div></td>` : ''}</tr>`;
+        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `${editable ? `<button class="table-action" type="button" data-action="bookkeeping-edit-entry" data-entry-id="${escapeHtml(item.id)}" aria-expanded="${editing}">${editing ? 'Close' : 'Edit'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>`}</div></td>` : ''}</tr>${editing ? entryEditForm(item, columns) : ''}`;
     }).join('');
     const headingTotals = transfer
       ? ` · Total moved <strong class="record-total">${amount(sum(() => true))}</strong>`
@@ -7896,16 +8111,11 @@ function renderBookkeepingReport(tab, period) {
         `<tr><td>${escapeHtml(account.name)}</td><td>${format(data.balances.get(account.id))}</td></tr>`).join(''), '<th>Account</th><th>Balance</th>')}`;
     } else if (tab === 'spending') {
       title = 'Spending';
-      const categoryGroups = new Map();
-      for (const entry of data.spending) {
-        const label = bookkeepingLedgerName(entry);
-        const total = (categoryGroups.get(label) || 0) + entry.amountCents;
-        if (!Number.isSafeInteger(total)) throw new Error('Expense totals exceed supported precision.');
-        categoryGroups.set(label, total);
-      }
-      const categories = [...categoryGroups].map(([label, total]) =>
+      const categories = spendingByLedger(data.spending, false).map(([label, total]) =>
         `<tr><td>${escapeHtml(label)}</td><td>${format(total)}</td></tr>`).join('');
-      content = `<p>Expenses paid in the selected period, separated by ledger account, project and bank or cash account.</p>${table(categories, '<th>Expense ledger account</th><th>Total paid</th>')}
+      content = `<p>Expenses paid in the selected period, separated by ledger account, project and bank or cash account.</p>
+        <div class="spending-report-chart">${renderSpendingPie(spendingByLedger(data.spending), book.currency)}</div>
+        ${table(categories, '<th>Expense ledger account</th><th>Total paid</th>')}
         ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>')}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
     } else if (tab === 'income') {
       title = 'Income';
@@ -8154,7 +8364,14 @@ function makeSampleProjectProgress(settings, index, startDaysAgo) {
     return { id: makeId('sample-progress'), date: localDateString(date), at: date.toISOString(), milestoneId: entry.id,
       milestoneLabel: entry.label, workPercent: entry.workPercent, note: 'Fictional progress update' };
   });
-  return normalizeProjectProgress({ history, deletedIds: [] });
+  // Every tenth sample project from the second one waits for a Super admin to approve its next milestone.
+  const next = labels[reached + 1];
+  const requests = index % 10 === 1 && next ? [{ id: makeId('sample-request'), date: localDateString(), at: new Date().toISOString(),
+    milestoneId: next.id, milestoneLabel: next.label, workPercent: next.workPercent, note: 'Fictional milestone change',
+    approval: { reason: 'Fictional reason: client approved the design', checklist: (next.checklist || []).map((item, position) => ({ item, done: position === 0 })),
+      requestedBy: 'Sample designer', approvedBy: '', approvedAt: '' },
+    status: 'pending', decidedBy: '', decidedAt: '', decisionNote: '' }] : [];
+  return normalizeProjectProgress({ history, deletedIds: [], requests });
 }
 
 function addSampleBookkeeping(sample) {
@@ -8810,6 +9027,7 @@ function renderPhoneQuickForm(kind, selectedId = '') {
         return `<option value="${escapeHtml(project.id)}" data-milestone="${escapeHtml(latest.milestoneId)}" data-work-percent="${latest.workPercent}">${escapeHtml(project.name)}</option>`;
       }).join('')}</select>`)
       + phoneField('Milestone reached', phoneChips('progressMilestone', labels.map((entry) => [entry.id, entry.label, `data-work-percent="${entry.workPercent}"`]), current.milestoneId))
+      + '<div data-milestone-approval></div>'
       + `<label class="field-group phone-field"><span class="field-label">Work completed <output class="phone-percent" data-phone-percent>${current.workPercent}%</output></span><input class="phone-range" type="range" name="progressPercent" min="0" max="100" step="1" value="${Math.round(current.workPercent)}"></label>
       <label class="field-group phone-field"><span class="field-label">What was done</span><input class="form-control" name="progressNote" maxlength="500" placeholder="Optional note"></label>
       <label class="field-group phone-field"><span class="field-label">Date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input name="progressDate" placeholder="DD/MM/YYYY" value="${dateInputValue(today)}"></label>`);
@@ -8975,6 +9193,7 @@ function updatePhoneProgressForm(form, changed) {
     range.value = String(Math.round(Number(changed.dataset.workPercent) || 0));
   }
   form.querySelector('[data-phone-percent]').textContent = `${range.value}%`;
+  refreshMilestoneApprovalFields(form, form.querySelector('[data-phone-progress-project]')?.selectedOptions?.[0]?.dataset.milestone);
 }
 
 function saveQuickProjectProgress(form) {
@@ -8982,11 +9201,14 @@ function saveQuickProjectProgress(form) {
   if (!validateDateFields(form) || !form.reportValidity()) return false;
   const project = state.projects.find((entry) => entry.id === String(new FormData(form).get('projectId') || ''));
   if (!project || project.id === editingProjectId) return showToast('This project is unavailable or open for editing. Save it in Projects first.', true);
-  let progress, entry;
+  let progress, entry, needsApproval;
   try {
     const saved = normalizeProjectProgress(project.progress);
-    entry = readProjectProgressUpdate(form, false, saved.history).entry;
-    progress = normalizeProjectProgress({ history: [...saved.history, entry], deletedIds: saved.deletedIds });
+    ({ entry, needsApproval } = readProjectProgressUpdate(form, false, saved.history));
+    if (needsApproval && milestoneRequestBlocked(project)) throw new Error(milestoneRequestBlocked(project));
+    progress = normalizeProjectProgress(needsApproval
+      ? { ...saved, requests: [...(saved.requests || []), milestoneRequestFor(entry)] }
+      : { ...saved, history: [...saved.history, entry] });
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
   }
@@ -8999,7 +9221,8 @@ function saveQuickProjectProgress(form) {
   }
   closePhoneSheet();
   showView(currentView, { syncDrive: false });
-  showToast(`${project.name}: ${entry.milestoneLabel}, ${entry.workPercent}% done. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
+  showToast(needsApproval ? `${project.name}: move to ${entry.milestoneLabel} was sent to the Super admin for approval.`
+    : `${project.name}: ${entry.milestoneLabel}, ${entry.workPercent}% done. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
   return true;
 }
 
@@ -9156,13 +9379,6 @@ function renderDashboard() {
     ['Draft', quotes.filter((quote) => quote.status !== 'saved').length],
     ['Saved', savedCount]
   ];
-  const quoteValuesByPackage = state.settings.packages.map((entry) => [
-    entry.name,
-    savedQuotes.reduce((sum, quote) =>
-      quote.presentationPackageId && quote.presentationPackageId !== entry.id
-        ? sum
-        : sum + packageQuoteTotals(quote, entry.id).grandTotal, 0)
-  ]);
   const dashboardLeadStages = leadStages().map(([value, label]) => [
     label,
     state.leads.filter((lead) => lead.status === value).length
@@ -9225,12 +9441,8 @@ function renderDashboard() {
       ${canQuotes ? `<article class="dashboard-chart-card dashboard-chart-feature">
         <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">YOUR WORK</span><h2>Quotation overview</h2><p>Drafts and saved quotations</p></div><span class="dashboard-chart-symbol" aria-hidden="true">↗</span></div>
         ${renderDashboardRing(quoteStages, 'quotations')}
-      </article>
-      <article class="dashboard-chart-card">
-        <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">PACKAGE MIX</span><h2>Saved quote value</h2><p>Value by finish package · ${escapeHtml(state.settings.currency)}</p></div><span class="dashboard-chart-symbol" aria-hidden="true">✦</span></div>
-        ${renderDashboardColumns(quoteValuesByPackage, money)}
-        <details class="dashboard-explainer"><summary>About these values</summary><p class="dashboard-chart-footnote">Package values are alternatives and should not be added together.</p></details>
       </article>` : ''}
+      ${hasPermission('view.accounting') ? renderDashboardSpending() : ''}
       ${canLeads ? `<article class="dashboard-chart-card dashboard-chart-wide">
         <div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">OPPORTUNITIES</span><h2>Lead pipeline</h2><p>A snapshot of every stage, including converted and lost.</p></div><strong>${state.leads.length}</strong></div>
         ${renderDashboardStages(dashboardLeadStages, state.leads.length)}
@@ -9329,6 +9541,57 @@ function renderDashboardColumns(entries, formatValue) {
     <div class="dashboard-column-plot" aria-hidden="true"><span class="dashboard-column-bar dashboard-palette-${index % 5}" style="height:${max ? value / max * 100 : 0}%"></span></div>
     <span class="dashboard-column-name">${escapeHtml(label)}</span>
   </div>`).join('')}</div>`;
+}
+
+const SPENDING_PIE_COLORS = ['#9a652e', '#2f6f5e', '#c9a46a', '#3d5a80', '#b5523b', '#6b8f71', '#8a6fa8', '#d08c45', '#5b7b8c', '#a0a8b0'];
+
+// Expense ledger totals (largest first); beyond the first nine, the rest are grouped as Other.
+function spendingByLedger(entries, group = true) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const label = bookkeepingLedgerName(entry);
+    const total = (groups.get(label) || 0) + entry.amountCents;
+    if (!Number.isSafeInteger(total)) throw new Error('Expense totals exceed supported precision.');
+    groups.set(label, total);
+  }
+  const sorted = [...groups].filter(([, cents]) => cents > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (!group || sorted.length <= SPENDING_PIE_COLORS.length) return sorted;
+  const kept = sorted.slice(0, SPENDING_PIE_COLORS.length - 1);
+  return [...kept, ['Other', sorted.slice(kept.length).reduce((sum, [, cents]) => sum + cents, 0)]];
+}
+
+function renderSpendingPie(groups, currency) {
+  const total = groups.reduce((sum, [, cents]) => sum + cents, 0);
+  if (!total) return '<p class="dashboard-chart-empty">No spending recorded for this period.</p>';
+  let angle = 0;
+  const point = (turn) => [50 + 45 * Math.sin(turn * 2 * Math.PI), 50 - 45 * Math.cos(turn * 2 * Math.PI)].map((value) => value.toFixed(3)).join(' ');
+  const slices = groups.map(([label, cents], index) => {
+    const share = cents / total;
+    const color = SPENDING_PIE_COLORS[index % SPENDING_PIE_COLORS.length];
+    const title = `<title>${escapeHtml(label)}: ${escapeHtml(money(cents / 100, currency))} (${Math.round(share * 1000) / 10}%)</title>`;
+    const start = angle;
+    angle += share;
+    return share >= 0.9999
+      ? `<circle cx="50" cy="50" r="45" fill="${color}">${title}</circle>`
+      : `<path d="M50 50 L${point(start)} A45 45 0 ${share > 0.5 ? 1 : 0} 1 ${point(angle)} Z" fill="${color}">${title}</path>`;
+  }).join('');
+  return `<div class="spending-pie" role="img" aria-label="Spending by expense ledger account, total ${escapeHtml(money(total / 100, currency))}">
+    <svg viewBox="0 0 100 100" aria-hidden="true">${slices}</svg>
+    <div class="spending-pie-legend">${groups.map(([label, cents], index) => `<div><span class="dashboard-swatch" style="background:${SPENDING_PIE_COLORS[index % SPENDING_PIE_COLORS.length]}" aria-hidden="true"></span><span>${escapeHtml(label)}</span><strong>${escapeHtml(money(cents / 100, currency))}</strong><em>${Math.round(cents / total * 1000) / 10}%</em></div>`).join('')}
+      <div class="spending-pie-total"><span>Total spending</span><strong>${escapeHtml(money(total / 100, currency))}</strong></div></div>
+  </div>`;
+}
+
+function renderDashboardSpending() {
+  const heading = `<div class="dashboard-chart-heading"><div><span class="dashboard-chart-kicker">WHERE MONEY GOES</span><h2>Spending by ledger</h2><p>This financial year · paid expenses</p></div>${hasPermission('view.reports') ? '<button class="button button-quiet button-small" type="button" data-action="dashboard-spending-report">Report <span aria-hidden="true">→</span></button>' : ''}</div>`;
+  if (!state.bookkeeping) return `<article class="dashboard-chart-card">${heading}<p class="dashboard-chart-empty">Set up bookkeeping to see spending.</p></article>`;
+  try {
+    const period = { preset: 'this-year', ...reportPresetDates('this-year') };
+    const data = bookkeepingData(state, period, localDateString());
+    return `<article class="dashboard-chart-card dashboard-spending-card">${heading}${renderSpendingPie(spendingByLedger(data.spending), data.book.currency)}</article>`;
+  } catch (error) {
+    return `<article class="dashboard-chart-card">${heading}<p class="dashboard-chart-empty" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Spending could not be calculated.')}</p></article>`;
+  }
 }
 
 function renderDashboardStages(entries, total) {
@@ -10007,6 +10270,7 @@ function renderCustomers() {
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
       ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
         `<tr data-phone-tel="${escapeHtml(entry.phone || '')}"><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
+          ${hasPermission('customers.edit') ? `<button class="table-action" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Edit customer ${escapeHtml(entry.name || 'Customer')}">Edit</button>` : ''}
           ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
       ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
 }
@@ -11028,7 +11292,14 @@ function renderProjectMilestoneRow(entry = {}) {
     <label class="field-group"><span class="field-label">Milestone name</span><input class="form-control" name="name" maxlength="160" required value="${escapeHtml(entry.name || '')}"></label>
     <label class="field-group"><span class="field-label">Usual work completed (%)</span><input class="form-control" name="workPercent" type="number" min="0" max="100" step="0.01" required value="${escapeHtml(entry.workPercent ?? '')}"></label>
     <button class="button button-secondary" type="button" data-action="remove-project-milestone">Remove</button>
+    <label class="field-group project-milestone-checklist-field"><span class="field-label">Checklist to reach this milestone (one item per line)</span><textarea class="form-control" name="checklist" rows="2" maxlength="4200" placeholder="e.g. Designer has taken client approval for 3D sign-off">${escapeHtml((entry.checklist || []).join('\n'))}</textarea></label>
   </div>`;
+}
+
+function renderMilestoneApproverNote() {
+  const approvers = normalizeSuperAdminUsers(state.settings.superAdminUsers);
+  return `<p class="field-help"><strong>Milestone approval:</strong> when anyone other than a Super admin moves a project to another milestone, they tick the checklist, give a reason and the change waits for approval. ${approvers.length
+    ? `Super admin approvers: ${approvers.map(escapeHtml).join(', ')}.` : 'No Super admin is flagged yet, so every Admin can approve.'} Flag Super admins in Settings › Users.</p>`;
 }
 
 function renderProjectMilestoneSettings() {
@@ -11036,6 +11307,7 @@ function renderProjectMilestoneSettings() {
     <form id="projectMilestoneSettingsForm" class="section-card-body">
       <div id="projectMilestoneList" class="project-milestone-list">${normalizeProjectMilestones(state.settings.projectMilestones).map((entry) => renderProjectMilestoneRow(entry)).join('')}</div>
       <p class="field-help">Keep between 2 and 12 milestones. The work % cannot go down from one milestone to the next. A milestone that a project is currently at cannot be removed.</p>
+      ${renderMilestoneApproverNote()}
       <div class="accounting-form-actions"><button class="button button-secondary" type="button" data-action="add-project-milestone">+ Add milestone</button>
         <button class="button button-primary" type="submit">Save project milestones</button></div>
     </form></section>`;
@@ -11279,7 +11551,8 @@ function saveProjectMilestoneSettings(form) {
     milestones = normalizeProjectMilestones(Array.from(form.querySelectorAll('[data-milestone-setting]')).map((row) => ({
       id: row.dataset.milestoneSetting || makeId('milestone'),
       name: row.querySelector('[name="name"]').value,
-      workPercent: Number(row.querySelector('[name="workPercent"]').value)
+      workPercent: Number(row.querySelector('[name="workPercent"]').value),
+      checklist: String(row.querySelector('[name="checklist"]')?.value || '').split(/\r?\n/)
     })));
     const current = projectMilestoneLabels();
     const inUse = current.filter((entry) => !milestones.some((item) => item.id === entry.id)
@@ -11325,15 +11598,56 @@ function renderProjectProgressSummary(project, finance) {
     <div><span>Payment pending</span><strong>${format(position.pending)}</strong></div>` : ''}`;
 }
 
-function renderProjectProgressRows(history) {
-  if (!history.length) return '<p class="field-help">No progress recorded yet. The project is at the first milestone with 0% work.</p>';
+function renderProjectProgressRows(history, requests = []) {
+  const shown = requests.filter((entry) => entry.status !== 'approved').slice(-10).reverse();
+  const requestRows = shown.length ? `<div class="milestone-request-list"><h4>Milestone approval requests</h4>${shown.map((entry) => renderMilestoneRequestCard(entry)).join('')}</div>` : '';
+  if (!history.length) return '<p class="field-help">No progress recorded yet. The project is at the first milestone with 0% work.</p>' + requestRows;
   return `<div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Date</th><th>Milestone</th><th>Note</th><th class="record-money">Work done</th><th></th></tr></thead><tbody>${[...history].reverse().map((entry) => `
     <tr><td data-mobile-label="Date">${formatDate(entry.date)}</td>
-      <td data-mobile-label="Milestone"><strong>${escapeHtml(entry.milestoneLabel)}</strong></td>
-      <td data-mobile-label="Note">${entry.note ? escapeHtml(entry.note) : '—'}</td>
+      <td data-mobile-label="Milestone"><strong>${escapeHtml(entry.milestoneLabel)}</strong>${entry.approval?.approvedBy ? `<div class="field-help">Approved by ${escapeHtml(entry.approval.approvedBy)}${entry.approval.requestedBy && entry.approval.requestedBy !== entry.approval.approvedBy ? ` · requested by ${escapeHtml(entry.approval.requestedBy)}` : ''}</div>` : ''}</td>
+      <td data-mobile-label="Note">${entry.note ? escapeHtml(entry.note) : '—'}${entry.approval?.reason ? `<div class="field-help">Reason: ${escapeHtml(entry.approval.reason)}</div>` : ''}${entry.approval?.checklist.length ? `<div class="field-help">Checklist: ${entry.approval.checklist.filter((item) => item.done).length}/${entry.approval.checklist.length} done</div>` : ''}</td>
       <td data-mobile-label="Work done" class="record-money"><strong>${entry.workPercent}%</strong></td>
       <td><div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="remove-project-progress" data-progress-id="${escapeHtml(entry.id)}" aria-label="Remove progress update dated ${formatDate(entry.date)}">Remove</button></div></td></tr>
-  `).join('')}</tbody></table></div>`;
+  `).join('')}</tbody></table></div>` + requestRows;
+}
+
+function renderMilestoneRequestCard(entry, project = null) {
+  const approval = entry.approval;
+  const status = entry.draft ? 'Sent for approval when the project is saved' : entry.status === 'pending' ? 'Pending approval' : entry.status === 'rejected' ? 'Rejected' : 'Approved';
+  const decide = project && entry.status === 'pending' && isMilestoneApprover() && hasPermission('projects.edit');
+  return `<article class="milestone-request milestone-request-${entry.status}">
+    <div><strong>${project ? `${escapeHtml(project.name)}: ` : ''}${escapeHtml(entry.milestoneLabel)} · ${entry.workPercent}%</strong> <span class="milestone-request-status">${status}</span></div>
+    <div class="field-help">${formatDate(entry.date)}${approval.requestedBy ? ` · requested by ${escapeHtml(approval.requestedBy)}` : ''}${entry.decidedBy ? ` · ${entry.status} by ${escapeHtml(entry.decidedBy)}` : ''}</div>
+    <div>Reason: ${escapeHtml(approval.reason || '—')}</div>
+    ${approval.checklist.length ? `<ul class="milestone-request-checklist">${approval.checklist.map((item) => `<li class="${item.done ? 'is-done' : 'is-open'}">${item.done ? '✓' : '✗'} ${escapeHtml(item.item)}</li>`).join('')}</ul>` : ''}
+    ${entry.decisionNote ? `<div class="field-help">Super admin note: ${escapeHtml(entry.decisionNote)}</div>` : ''}
+    ${entry.draft ? `<div class="table-actions"><button class="table-action table-action-danger" type="button" data-action="remove-project-progress" data-progress-id="${escapeHtml(entry.id)}">Remove request</button></div>` : ''}
+    ${decide ? `<div class="table-actions"><button class="table-action" type="button" data-action="approve-milestone-request" data-project-id="${escapeHtml(project.id)}" data-request-id="${escapeHtml(entry.id)}">Approve</button>
+      <button class="table-action table-action-danger" type="button" data-action="reject-milestone-request" data-project-id="${escapeHtml(project.id)}" data-request-id="${escapeHtml(entry.id)}">Reject</button></div>` : ''}
+  </article>`;
+}
+
+// Checklist and reason shown when the chosen milestone differs from the project's current one.
+function renderMilestoneApprovalFields(fromMilestoneId, toMilestoneId) {
+  if (!toMilestoneId || toMilestoneId === fromMilestoneId) return '';
+  const target = projectMilestoneLabels().find((entry) => entry.id === toMilestoneId);
+  if (!target) return '';
+  const approver = isMilestoneApprover();
+  const items = target.checklist || [];
+  return `<fieldset class="milestone-approval-fields"><legend>${approver ? 'Milestone change checklist' : 'Milestone change needs Super admin approval'}</legend>
+    ${items.length ? items.map((item, index) => `<label class="milestone-check"><input type="checkbox" name="progressCheck" value="${index}"> ${escapeHtml(item)}</label>`).join('')
+      : '<p class="field-help">No checklist is configured for this milestone in Settings › Project milestones.</p>'}
+    <label class="field-group"><span class="field-label">Reason for the change${approver ? ' (optional)' : ' *'}</span><textarea class="form-control" name="progressReason" rows="2" maxlength="500" placeholder="e.g. Designer has taken client approval for 3D sign-off"></textarea></label>
+    ${approver ? '' : '<p class="field-help">The project keeps its current milestone and work % until a Super admin approves.</p>'}
+  </fieldset>`;
+}
+
+function refreshMilestoneApprovalFields(form, fromMilestoneId) {
+  const holder = form?.querySelector?.('[data-milestone-approval]');
+  if (!holder) return;
+  const selected = form.querySelector('select[name="progressMilestone"]')?.value
+    ?? [...form.querySelectorAll('[name="progressMilestone"]')].find((input) => input.checked)?.value;
+  holder.innerHTML = renderMilestoneApprovalFields(fromMilestoneId, selected);
 }
 
 function renderProjectProgressEditor(finance) {
@@ -11353,7 +11667,8 @@ function renderProjectProgressEditor(finance) {
       <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="progressNote" maxlength="500" placeholder="What was completed"></label>
       <button class="button button-secondary" type="button" data-action="add-project-progress">Record update</button>
     </div>
-    <div id="projectProgressList">${renderProjectProgressRows(projectDraftProgress)}</div>
+    <div data-milestone-approval></div>
+    <div id="projectProgressList">${renderProjectProgressRows(projectDraftProgress, projectEditorRequests())}</div>
     <p class="field-help">Payment received % = money received ÷ project value. It is unavailable when the value is zero or financial details are unavailable. Value of work done = project value × work completed. Advance held is money received ahead of that work; it is a liability until the work catches up. Payment pending is the project value not yet received.</p>
   </section>`;
 }
@@ -11376,18 +11691,46 @@ function readProjectProgressUpdate(form, onlyIfChanged = false, history = projec
   if (!validAccountingDate(date) || date > localDateString()) throw new Error('Enter the date of this progress update. It cannot be in the future.');
   if (latest && date < latest.date) throw new Error(`The latest update is dated ${formatDate(latest.date)}. Use that date or later, or remove the later update first.`);
   if (note.length > 500) throw new Error('The progress note is too long.');
+  const milestoneChanged = milestoneId !== current.milestoneId;
+  const approver = isMilestoneApprover();
+  let approval;
+  if (milestoneChanged) {
+    const reason = String(field('progressReason')?.value || '').trim();
+    if (!approver && !reason) throw new Error('Give the reason for this milestone change so the Super admin can approve it.');
+    if (reason.length > 500) throw new Error('The reason for the milestone change is too long.');
+    const ticked = typeof form.querySelectorAll === 'function'
+      ? [...form.querySelectorAll('[name="progressCheck"]')].filter((input) => input.checked).map((input) => Number(input.value)) : [];
+    const { actor } = currentActor();
+    const at = new Date().toISOString();
+    approval = { reason, checklist: (milestone?.checklist || []).map((item, index) => ({ item, done: ticked.includes(index) })),
+      requestedBy: actor, approvedBy: approver ? actor : '', approvedAt: approver ? at : '' };
+  }
   return {
     changed,
+    needsApproval: milestoneChanged && !approver,
     entry: { id: makeId('progress'), date, at: new Date().toISOString(), milestoneId,
-      milestoneLabel: milestone ? milestone.label : current.label, workPercent, note }
+      milestoneLabel: milestone ? milestone.label : current.label, workPercent, note, ...(approval ? { approval } : {}) }
   };
+}
+
+function projectEditorRequests() {
+  const saved = state.projects.find((project) => project.id === editingProjectId)?.progress?.requests || [];
+  return [...saved, ...projectDraftRequests.map((entry) => ({ ...entry, draft: true }))];
+}
+
+function milestoneRequestFor(entry) {
+  return { ...entry, status: 'pending', decidedBy: '', decidedAt: '', decisionNote: '' };
+}
+
+function milestoneRequestBlocked(project) {
+  return pendingMilestoneRequest(project) ? `${project.name} already has a milestone change waiting for Super admin approval.` : '';
 }
 
 function refreshProjectProgress() {
   const draft = { progress: { history: projectDraftProgress } };
   const current = projectProgressState(draft);
   const list = document.getElementById('projectProgressList');
-  if (list) list.innerHTML = renderProjectProgressRows(projectDraftProgress);
+  if (list) list.innerHTML = renderProjectProgressRows(projectDraftProgress, projectEditorRequests());
   const summary = document.getElementById('projectProgressSummary');
   if (summary) summary.innerHTML = renderProjectProgressSummary(draft, projectDraftFinance());
   const form = document.getElementById('projectForm');
@@ -11396,6 +11739,7 @@ function refreshProjectProgress() {
   const percent = form.elements.namedItem('progressPercent');
   if (milestone && current.index >= 0) milestone.value = current.milestoneId;
   if (percent) percent.value = current.workPercent;
+  refreshMilestoneApprovalFields(form, current.milestoneId);
 }
 
 function addProjectProgress() {
@@ -11407,14 +11751,24 @@ function addProjectProgress() {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The progress update could not be recorded.', true);
   }
-  projectDraftProgress = [...projectDraftProgress, update.entry];
   const note = form.elements.namedItem('progressNote');
+  if (update.needsApproval) {
+    const project = state.projects.find((entry) => entry.id === editingProjectId);
+    const blocked = (project && milestoneRequestBlocked(project)) || (projectDraftRequests.length ? 'A milestone change is already waiting to be sent for approval.' : '');
+    if (blocked) return showToast(blocked, true);
+    projectDraftRequests = [...projectDraftRequests, milestoneRequestFor(update.entry)];
+    if (note) note.value = '';
+    refreshProjectProgress();
+    return showToast(`${update.entry.milestoneLabel} will be sent to the Super admin for approval when you save the project.`);
+  }
+  projectDraftProgress = [...projectDraftProgress, update.entry];
   if (note) note.value = '';
   refreshProjectProgress();
 }
 
 function removeProjectProgress(button) {
   projectDraftProgress = projectDraftProgress.filter((entry) => entry.id !== button.dataset.progressId);
+  projectDraftRequests = projectDraftRequests.filter((entry) => entry.id !== button.dataset.progressId);
   refreshProjectProgress();
 }
 
@@ -11451,6 +11805,77 @@ function renderProjectOverview(projects) {
         `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${escapeHtml(id)}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(code)}</span><strong>${count}</strong><small>${escapeHtml(name)}</small></button>`).join('')}</div></section>`;
 }
 
+function renderMilestoneApprovalQueue() {
+  const pending = state.projects.map((project) => [project, pendingMilestoneRequest(project)]).filter(([, request]) => request);
+  if (!pending.length) return '';
+  const approver = isMilestoneApprover();
+  return `<section class="section-card milestone-approval-queue"><div class="section-card-heading"><div><h2>Milestone approvals (${pending.length})</h2>
+    <p>${approver ? 'Review the checklist and reason, then approve or reject. Approved changes update the project milestone and work %.' : 'These milestone changes are waiting for a Super admin. The projects keep their current milestone until then.'}</p></div></div>
+    <div class="section-card-body milestone-request-list">${pending.map(([project, request]) => renderMilestoneRequestCard(request, project)).join('')}</div></section>`;
+}
+
+function decideMilestoneRequest(projectId, requestId, approve) {
+  if (!hasPermission('projects.edit') || !isMilestoneApprover()) return showToast('Only a Super admin can approve or reject milestone changes.', true);
+  const project = state.projects.find((entry) => entry.id === projectId);
+  if (!project) return showToast('This project is no longer available.', true);
+  if (project.id === editingProjectId) return showToast('Save or cancel the open project editor before deciding its milestone change.', true);
+  const saved = normalizeProjectProgress(project.progress);
+  const request = saved.requests?.find((entry) => entry.id === requestId && entry.status === 'pending');
+  if (!request) return showToast('This milestone change was already decided.', true);
+  let decisionNote = '';
+  if (approve) {
+    const open = request.approval.checklist.filter((item) => !item.done).length;
+    if (!window.confirm(`Approve moving ${project.name} to ${request.milestoneLabel} with ${request.workPercent}% work done?${open ? ` ${open} checklist item${open === 1 ? ' is' : 's are'} not ticked.` : ''}`)) return;
+  } else {
+    const reason = window.prompt(`Reason for rejecting the move of ${project.name} to ${request.milestoneLabel}`);
+    if (reason === null) return;
+    decisionNote = reason.trim().slice(0, 500);
+    if (!decisionNote) return showToast('Give a reason for rejecting the milestone change.', true);
+  }
+  const { actor } = currentActor();
+  const now = new Date().toISOString();
+  const latest = saved.history[saved.history.length - 1];
+  const history = approve ? [...saved.history, { id: request.id, date: latest && latest.date > request.date ? latest.date : request.date, at: now,
+    milestoneId: request.milestoneId, milestoneLabel: request.milestoneLabel, workPercent: request.workPercent, note: request.note,
+    approval: { ...request.approval, approvedBy: actor, approvedAt: now } }] : saved.history;
+  let progress;
+  try {
+    progress = normalizeProjectProgress({ ...saved, history, requests: saved.requests.map((entry) => entry.id === request.id
+      ? { ...entry, status: approve ? 'approved' : 'rejected', decidedBy: actor, decidedAt: now, decisionNote } : entry) });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The milestone decision could not be saved.', true);
+  }
+  const previous = { progress: project.progress, status: project.status, updatedAt: project.updatedAt };
+  Object.assign(project, { progress, status: project.status === 'on_hold' ? 'on_hold' : projectStatusFor({ progress }),
+    updatedAt: new Date(Math.max(Date.now(), (Date.parse(project.updatedAt) || 0) + 1)).toISOString() });
+  if (!saveState()) {
+    Object.assign(project, previous);
+    return;
+  }
+  showView(currentView, { syncDrive: false });
+  showToast(approve ? `${project.name} moved to ${request.milestoneLabel}.` : `The move of ${project.name} to ${request.milestoneLabel} was rejected.`);
+}
+
+// Settings › Users flags an Admin username as Super admin (milestone approver).
+function setSuperAdminUser(username, enabled) {
+  if (currentRole() !== 'admin') return showToast('Only an Admin can change Super admins.', true);
+  const name = String(username || '').trim().toLocaleLowerCase();
+  const current = normalizeSuperAdminUsers(state.settings.superAdminUsers);
+  if (!name || current.includes(name) === Boolean(enabled)) return true;
+  const previous = state.settings;
+  state.settings = { ...previous, superAdminUsers: normalizeSuperAdminUsers(enabled ? [...current, name] : current.filter((entry) => entry !== name)),
+    updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    return false;
+  }
+  return true;
+}
+window.quoteStudioSuperAdmins = {
+  list: () => normalizeSuperAdminUsers(state.settings.superAdminUsers),
+  set: setSuperAdminUser
+};
+
 function renderProjectRow({ project, finance, progress, position, overdue }) {
   const format = (value) => money(value, finance.currency);
   const mapUrl = googleMapsUrl(project.googleLocation);
@@ -11461,7 +11886,7 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
     : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
   return `<tr data-phone-tel="${escapeHtml(project.phone || '')}">
     <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
-    <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}</td>
+    <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}${pendingMilestoneRequest(project) ? ` <span class="project-pending-badge" title="Waiting for Super admin approval">Pending approval: ${escapeHtml(pendingMilestoneRequest(project).milestoneLabel)}</span>` : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
     <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div>`}</td>
     ${amounts}
@@ -11522,6 +11947,7 @@ function renderProjects() {
       <label class="lead-filter"><span class="field-label" hidden>Filter projects by milestone</span><select class="form-control" id="projectStageFilter" aria-label="Filter projects by milestone">${filterOptions}</select></label>
       <span class="field-help" id="projectResultCount">${matches.length} ${matches.length === 1 ? 'project' : 'projects'}</span>
     </div>
+    ${renderMilestoneApprovalQueue()}
     <details class="${editingProjectId ? 'project-overview-details' : 'mobile-overview'}" ${editingProjectId ? '' : 'open'}><summary>Portfolio overview</summary>
     <div id="projectOverview">${renderProjectOverview(matches)}</div>
     </details>
@@ -13089,7 +13515,7 @@ function createPackageQuoteFromProposal(sourceQuote) {
   showToast(`Single-package quotation ${quotation.number} created from ${selectedPackage.name}${includeTax ? ' with tax' : ' without tax'}.`);
 }
 
-function approveQuote(quoteId) {
+function approveQuote(quoteId, { consented = false, quiet = false } = {}) {
   let quote = findQuote(quoteId);
   if (!quote) return showToast('This quotation could not be found.', true);
   const approval = quoteGroupApproval(quote);
@@ -13100,7 +13526,7 @@ function approveQuote(quoteId) {
     && ((entry.customerId && quote.customerId && entry.customerId !== quote.customerId)
       || (entry.clientPhone && quote.clientPhone && customerPhoneKey(entry.clientPhone) !== customerPhoneKey(quote.clientPhone))
       || (entry.projectName && quote.projectName && entry.projectName.trim().toLocaleLowerCase() !== quote.projectName.trim().toLocaleLowerCase())));
-  if (!window.confirm(`Mark quotation ${quote.number} as final / approved? Other related quotations will be superseded. ${differentJob ? 'Some related quotations have different customer or project details. If they are separate jobs, create a new quotation instead. ' : ''}Approved quotations cannot be edited; create a revised draft for changes. Future exports will use the current Settings terms, which may change after approval. Keep the approved PDF as a record.`)) return;
+  if (!consented && !window.confirm(`Mark quotation ${quote.number} as final / approved? Other related quotations will be superseded. ${differentJob ? 'Some related quotations have different customer or project details. If they are separate jobs, create a new quotation instead. ' : ''}Approved quotations cannot be edited; create a revised draft for changes. Future exports will use the current Settings terms, which may change after approval. Keep the approved PDF as a record.`)) return;
   const lockedSnapshot = approvedQuoteSnapshot(quote);
   if (quote.approvals?.length && !lockedSnapshot) {
     return showToast('Open the quotation and select the approval snapshot to review first.', true);
@@ -13143,8 +13569,10 @@ function approveQuote(quoteId) {
   quoteEdit.quote.approvals = [...(quoteEdit.quote.approvals || []), event];
   if (!finishQuoteEdit('saved')) return;
   quoteEdit = null;
+  if (quiet) return true;
   showView('builder');
   showToast(`Quotation ${quote.number} is marked final. ${storageCopy('Wait for Google Drive to finish saving.', 'Wait for the cloud save to finish.', 'Changes stay in this demo tab.')}`);
+  return true;
 }
 
 function updateQuote(quote, key, value) {
@@ -13449,6 +13877,13 @@ function startInvoiceConversion(quoteId) {
   if (existingInvoice) {
     state.currentInvoiceId = existingInvoice.id;
     return showView('invoice');
+  }
+  // A single-package quotation is the agreed scope, so it must be final before invoicing; ask before auto-approving it.
+  if (quote.presentationPackageId && quotePageStatus(quote) !== 'Final / Approved') {
+    if (!hasPermission('quotes.edit')) return showToast('This quotation must be marked final / approved before it can be invoiced. Ask a user with quotation edit access.', true);
+    if (!window.confirm(`Quotation ${quote.number} must be in the final / approved state before it can be converted to an invoice.\n\nThe system will mark it as final / approved now and continue to the invoice. Related quotations will be superseded and this quotation can no longer be edited.\n\nDo you agree?`)) return;
+    if (approveQuote(quote.id, { consented: true, quiet: true }) !== true) return;
+    showToast(`Quotation ${quote.number} was automatically marked final / approved with your consent.`);
   }
   state.currentQuoteId = quote.id;
   showView('invoice-conversion');
@@ -16266,10 +16701,15 @@ function saveProjectFromForm() {
   try {
     // A changed milestone or work % that was not recorded with the button is recorded on save.
     const update = readProjectProgressUpdate(form, true);
-    const history = update ? [...projectDraftProgress, update.entry] : projectDraftProgress;
+    const requestedNow = update?.needsApproval ? [milestoneRequestFor(update.entry)] : [];
+    if (requestedNow.length && (projectDraftRequests.length || (existing && pendingMilestoneRequest(existing)))) {
+      throw new Error('This project already has a milestone change waiting for Super admin approval. Set the milestone back before saving.');
+    }
+    const history = update && !update.needsApproval ? [...projectDraftProgress, update.entry] : projectDraftProgress;
     const saved = existing?.progress || { history: [], deletedIds: [] };
     progress = normalizeProjectProgress({ history, deletedIds: [...saved.deletedIds,
-      ...saved.history.filter((entry) => !history.some((item) => item.id === entry.id)).map((entry) => entry.id)] });
+      ...saved.history.filter((entry) => !history.some((item) => item.id === entry.id)).map((entry) => entry.id)],
+      requests: [...(saved.requests || []), ...projectDraftRequests, ...requestedNow] });
   } catch (error) {
     showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
     return;
@@ -16326,14 +16766,16 @@ function saveProjectFromForm() {
     state.projects = previousProjects;
     return;
   }
+  const sentForApproval = projectDraftRequests.length || progress.requests?.some((entry) => entry.status === 'pending' && !existing?.progress?.requests?.some((item) => item.id === entry.id));
   editingProjectId = '';
   projectDraftLeadId = '';
   projectDraftInvoiceId = '';
   projectDraftTasks = [];
   projectDraftPayments = [];
   projectDraftProgress = [];
+  projectDraftRequests = [];
   showView('projects');
-  showToast(existing ? `${project.name} was updated.` : `${project.name} was added to projects.`);
+  showToast(`${existing ? `${project.name} was updated.` : `${project.name} was added to projects.`}${sentForApproval ? ' The milestone change was sent to the Super admin for approval.' : ''}`);
 }
 
 function removeProject(projectId) {
@@ -16348,6 +16790,7 @@ function removeProject(projectId) {
     projectDraftTasks = [];
     projectDraftPayments = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
   }
   saveState();
   showView('projects');
@@ -16560,6 +17003,15 @@ function handleAction(button) {
     bookkeepingPayBillId = '';
     return showView('bookkeeping', { syncDrive: false });
   }
+  if (action === 'bookkeeping-edit-entry') {
+    bookkeepingEditEntryId = bookkeepingEditEntryId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'dashboard-spending-report') {
+    businessReportTab = 'spending';
+    businessReportPeriod = { preset: 'this-year', ...reportPresetDates('this-year') };
+    return showView('reports', { syncDrive: false });
+  }
   if (action === 'business-report-tab') {
     if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
       return showToast('This report is unavailable.', true);
@@ -16627,6 +17079,7 @@ function handleAction(button) {
     editingCustomerId = button.dataset.customerId;
     return showView('customers');
   }
+  if (action === 'delete-vendor') return void deleteLedgerVendor(String(button.dataset.vendorId || ''));
   if (action === 'delete-customer') return removeCustomer(button.dataset.customerId);
   if (action === 'cancel-customer-edit') {
     editingCustomerId = '';
@@ -16767,6 +17220,7 @@ function handleAction(button) {
     projectDraftTasks = [];
     projectDraftPayments = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
     return showView('projects');
   }
   if (action === 'create-project-from-lead') {
@@ -16778,6 +17232,7 @@ function handleAction(button) {
     projectDraftTasks = [];
     projectDraftPayments = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
     return showView('projects');
   }
   if (action === 'create-project-from-invoice') {
@@ -16793,6 +17248,7 @@ function handleAction(button) {
     projectDraftTasks = [];
     projectDraftPayments = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
     return showView('projects');
   }
   if (action === 'view-invoice-project') {
@@ -16820,6 +17276,7 @@ function handleAction(button) {
     projectDraftTasks = project.tasks.map((task) => ({ ...task }));
     projectDraftPayments = project.payments.map((payment) => ({ ...payment }));
     projectDraftProgress = project.progress.history.map((entry) => ({ ...entry }));
+    projectDraftRequests = [];
     return showView('projects');
   }
   if (action === 'cancel-project-edit') {
@@ -16829,6 +17286,7 @@ function handleAction(button) {
     projectDraftTasks = [];
     projectDraftPayments = [];
     projectDraftProgress = [];
+    projectDraftRequests = [];
     return showView('projects');
   }
   if (action === 'add-project-task') return addProjectTask();
@@ -16838,6 +17296,9 @@ function handleAction(button) {
   if (action === 'delete-project') return removeProject(button.dataset.projectId);
   if (action === 'add-project-progress') return addProjectProgress();
   if (action === 'remove-project-progress') return removeProjectProgress(button);
+  if (action === 'approve-milestone-request' || action === 'reject-milestone-request') {
+    return decideMilestoneRequest(button.dataset.projectId, button.dataset.requestId, action === 'approve-milestone-request');
+  }
   if (action === 'add-project-milestone') {
     const list = document.getElementById('projectMilestoneList');
     if (!list) return showToast('Open Settings > Projects before adding milestones.', true);
@@ -17244,7 +17705,7 @@ document.addEventListener('change', (event) => {
     return;
   }
   if (target?.name === 'ledgerAccountId' && typeof target.closest === 'function'
-    && target.closest('[data-bookkeeping-form="entry"], [data-payment-inbox-form]')) {
+    && target.closest('[data-bookkeeping-form="entry"], [data-bookkeeping-form="entry-correction"], [data-payment-inbox-form]')) {
     syncEntryProject(target.closest('form'));
     return;
   }
@@ -17252,6 +17713,7 @@ document.addEventListener('change', (event) => {
     const percent = target.form?.elements.namedItem('progressPercent');
     const usual = target.selectedOptions[0]?.dataset.workPercent;
     if (percent && usual !== undefined) percent.value = usual;
+    if (target.form?.id === 'projectForm') refreshMilestoneApprovalFields(target.form, projectProgressState({ progress: { history: projectDraftProgress } }).milestoneId);
     return;
   }
   const periodForm = target.closest('[data-period-form]');
@@ -17414,6 +17876,7 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (event.target.dataset.bookkeepingForm === 'bill') return saveVendorBill(event.target);
     if (event.target.dataset.bookkeepingForm === 'bill-correction') return void correctVendorBill(event.target);
+    if (event.target.dataset.bookkeepingForm === 'entry-correction') return void correctBookkeepingEntry(event.target);
     if (event.target.dataset.bookkeepingForm === 'customer-payment') return void saveBookkeepingCustomerPayment(event.target);
     return submitBookkeeping(event.target);
   }

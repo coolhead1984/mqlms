@@ -792,6 +792,81 @@ test('bill corrections move linked payment reporting to the corrected vendor and
   assert.equal(result.groups[0].pending,3000);
 });
 
+test('editing an expense entry keeps history and recalculates balances and spending', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.type === 'expense' && entry.active && ledgerProjectRule('expense', entry) === 'none');
+    const other = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.type === 'expense' && entry.active && entry.id !== ledger.id && ledgerProjectRule('expense', entry) === 'none');
+    const original = bookkeepingEntry('expense', { date:'2025-01-06', amountCents:1500, accountId:'bank1', party:'Shop', description:'Stationery',
+      ledgerAccountId:ledger.id, ledgerAccountName:ledger.name });
+    state.bookkeeping.entries.push(original);
+    state.bookkeeping = normalizeBookkeeping(state.bookkeeping);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    const before = bookkeepingData(state,period,'2025-01-31');
+    bookkeepingTab = 'entries'; bookkeepingEditEntryId = original.id;
+    const formHtml = renderBookkeeping();
+    await correctBookkeepingEntry({reportValidity:()=>true, values:{entryId:original.id, entryKind:'income', ledgerAccountId:other.id,
+      date:'2025-01-07', amount:'40.00', accountId:'bank1', party:'Shop', description:'Printer ink', reason:'Wrong amount'}});
+    const after = bookkeepingData(state,period,'2025-01-31');
+    const html = renderBookkeeping();
+    return JSON.stringify({formHtml, html, lastMessage, uploads, otherName:other.name,
+      balanceChange:before.balances.get('bank1') - after.balances.get('bank1'),
+      spending:spendingByLedger(after.spending, false), corrected:state.bookkeeping.entries.find((entry) => entry.sourceId === 'entry-correction:' + original.id),
+      voided:state.bookkeeping.entries.some((entry) => entry.type === 'void' && entry.targetId === original.id && /Wrong amount/.test(entry.description))});
+  })()`,context));
+  assert.match(result.formHtml, /data-bookkeeping-form="entry-correction"[\s\S]*name="amount"[^>]*value="15\.00"[\s\S]*name="reason"/);
+  assert.equal(result.uploads, 1, result.lastMessage);
+  assert.equal(result.voided, true);
+  assert.equal(result.corrected.type, 'expense');
+  assert.equal(result.corrected.amountCents, 4000);
+  assert.equal(result.corrected.ledgerAccountName, result.otherName);
+  assert.equal(result.balanceChange, 2500);
+  assert.ok(result.spending.some(([name, cents]) => name === result.otherName && cents === 4000));
+  assert.match(result.html, /Edit history \(1\)[\s\S]*Wrong amount/);
+  assert.match(result.html, /data-action="bookkeeping-edit-entry"/);
+});
+
+test('spending pie groups small ledgers into Other and shows shares', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`JSON.stringify((() => {
+    const entries = Array.from({ length: 12 }, (_, index) => ({ type:'expense', ledgerAccountName:'Ledger ' + index, amountCents:(12 - index) * 100 }));
+    const groups = spendingByLedger(entries);
+    return { groups, all:spendingByLedger(entries, false).length, html:renderSpendingPie(groups, 'INR'), empty:renderSpendingPie([], 'INR') };
+  })())`, context));
+  assert.equal(result.groups.length, 10);
+  assert.deepEqual(result.groups.at(-1), ['Other', 600]);
+  assert.equal(result.all, 12);
+  assert.match(result.html, /<svg[\s\S]*<path[\s\S]*spending-pie-legend[\s\S]*Ledger 0[\s\S]*%/);
+  assert.match(result.empty, /No spending recorded for this period/);
+});
+
+test('vendors without bookkeeping records can be deleted and stay deleted after merging stale copies', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const used = state.ledgerVendors[0], project = state.projects[0];
+    Object.assign(state.bookkeeping.entries.find((entry) => entry.id === 'bill'), {vendorId:used.id,projectId:project.id,projectName:project.name,party:used.name});
+    Object.assign(state.bookkeeping.entries.find((entry) => entry.id === 'payment'), {vendorId:used.id,projectId:project.id,projectName:project.name,party:used.name});
+    const spare = { id:'vendor-spare', name:'Spare vendor', phone:'', email:'', address:'', updatedAt:'2025-01-01T00:00:00.000Z' };
+    state.ledgerVendors = normalizeLedgerVendors([...state.ledgerVendors, spare]);
+    state.bookkeeping = normalizeBookkeeping(state.bookkeeping);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    const stale = hydrateState(JSON.parse(JSON.stringify(state)));
+    await deleteLedgerVendor(used.id);
+    const blocked = lastMessage;
+    await deleteLedgerVendor(spare.id);
+    const merged = hydrateState(mergeDriveData(stale, JSON.parse(JSON.stringify(state))));
+    settingsEditRecord = 'vendor:' + used.id;
+    return JSON.stringify({ blocked, uploads, deleted:state.settings.deletedVendorIds, ids:state.ledgerVendors.map((entry) => entry.id),
+      mergedIds:merged.ledgerVendors.map((entry) => entry.id), usedId:used.id, html:renderVendorSettings() });
+  })()`, context));
+  assert.match(result.blocked, /linked to 2 bookkeeping records/);
+  assert.equal(result.uploads, 1);
+  assert.deepEqual(result.deleted, ['vendor-spare']);
+  assert.ok(!result.ids.includes('vendor-spare') && result.ids.includes(result.usedId));
+  assert.ok(!result.mergedIds.includes('vendor-spare'));
+  assert.match(result.html, /data-action="delete-vendor"/);
+});
+
 test('bookkeeping lists invoice receipts once with project and category without posting additional income', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

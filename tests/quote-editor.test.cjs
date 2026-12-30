@@ -1556,12 +1556,15 @@ test('creating an invoice from the editor saves current customer edits before co
     quoteEdit.quote.clientName = 'New customer';
     let destination = '';
     showView = (view) => { destination = view; };
+    validateForPrint = () => true;
     const button = { dataset: { action: 'create-invoice-from-quote', quoteId: source.id } };
     handlers.actionClick({ target: { closest: (selector) => selector === '[data-action]' ? button : null } });
   `, context);
   assert.equal(vm.runInContext('state.quotes[0].clientName', context), 'New customer');
   assert.equal(vm.runInContext('destination', context), 'invoice-conversion');
   assert.equal(vm.runInContext('quoteEdit', context), null);
+  assert.equal(vm.runInContext('quotePageStatus(state.quotes[0])', context), 'Final / Approved');
+  assert.match(vm.runInContext('lastMessage', context), /automatically marked final \/ approved with your consent/);
 });
 
 test('failed quotation backup keeps the editor open instead of creating an invoice', () => {

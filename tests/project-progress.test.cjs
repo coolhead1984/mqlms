@@ -337,6 +337,54 @@ test('a progress update needs a known milestone, a valid percentage and a date t
   assert.match(result.earlier, /latest update is dated/);
 });
 
+test('a milestone change by anyone but the Super admin waits for approval with its checklist and reason', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    state.settings.superAdminUsers = ['boss'];
+    driveAccountName = 'designer';
+    projectDraftProgress = [];
+    const today = localDateString();
+    const form = (values, ticked = []) => ({ elements: { namedItem: (name) => ({ value: { progressMilestone: 'P2', progressPercent: '40',
+      progressDate: dateInputValue(today), progressNote: '', ...values }[name] }) },
+      querySelectorAll: () => ticked.map((value) => ({ checked: true, value: String(value) })) });
+    let missingReason;
+    try { readProjectProgressUpdate(form({})); } catch (error) { missingReason = error.message; }
+    const request = readProjectProgressUpdate(form({ progressReason: 'Client approved the 3D design' }, [0]));
+    const sameMilestone = readProjectProgressUpdate(form({ progressMilestone: 'P0', progressPercent: '5' }));
+    state.projects = [{ id: 'project', name: 'Villa', clientName: 'Client', status: 'planning', updatedAt: '2026-01-01T00:00:00.000Z',
+      progress: normalizeProjectProgress({ history: [], deletedIds: [], requests: [milestoneRequestFor(request.entry)] }) }];
+    const pendingBadge = renderMilestoneApprovalQueue();
+    const blockedDecision = (() => { const before = JSON.stringify(state.projects[0].progress); decideMilestoneRequest('project', request.entry.id, true); return JSON.stringify(state.projects[0].progress) === before; })();
+    driveAccountName = 'Boss';
+    const approverQueue = renderMilestoneApprovalQueue();
+    decideMilestoneRequest('project', request.entry.id, true);
+    const project = state.projects[0];
+    const stale = { ...project, progress: normalizeProjectProgress({ history: [], deletedIds: [], requests: [milestoneRequestFor(request.entry)] }) };
+    const merged = mergeProjectProgress(stale.progress, project.progress, stale.progress);
+    return JSON.stringify({ missingReason, needsApproval: request.needsApproval, sameMilestone: sameMilestone.needsApproval,
+      approval: request.entry.approval, pendingBadge, blockedDecision, approverQueue,
+      milestone: projectProgressState(project).milestoneId, status: project.progress.requests[0].status, decidedBy: project.progress.requests[0].decidedBy,
+      approvedBy: project.progress.history[0].approval.approvedBy, mergedStatus: merged.requests[0].status, mergedHistory: merged.history.length });
+  })()`, context));
+  assert.match(result.missingReason, /reason for this milestone change/);
+  assert.equal(result.needsApproval, true);
+  assert.equal(result.sameMilestone, false);
+  assert.equal(result.approval.reason, 'Client approved the 3D design');
+  assert.deepEqual(result.approval.checklist.map((item) => item.done), [true, false]);
+  assert.match(result.approval.checklist[0].item, /3D sign-off/);
+  assert.match(result.pendingBadge, /waiting for a Super admin/);
+  assert.doesNotMatch(result.pendingBadge, /approve-milestone-request/);
+  assert.equal(result.blockedDecision, true);
+  assert.match(result.approverQueue, /approve-milestone-request/);
+  assert.equal(result.milestone, 'P2');
+  assert.equal(result.status, 'approved');
+  assert.equal(result.decidedBy, 'Boss');
+  assert.equal(result.approvedBy, 'Boss');
+  assert.equal(result.mergedStatus, 'approved');
+  assert.equal(result.mergedHistory, 1);
+});
+
 test('merging two copies of a project keeps updates from both and removals from either', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

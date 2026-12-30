@@ -40,6 +40,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
         : `<select class="form-control" name="role" required>${roleOptions(user.role || 'designer')}</select>`}</label>
       <label class="field-group"><span class="field-label">Account access</span>${own ? '<input type="hidden" name="active" value="on">Your Admin account stays active.'
         : `<span><input type="checkbox" name="active" ${user.active !== false ? 'checked' : ''}> Active</span>`}</label>
+      ${user.user_id && (own || user.role === 'admin') && window.quoteStudioSuperAdmins ? `<label class="field-group"><span class="field-label">Milestone approvals</span><span><input type="checkbox" name="superAdmin" ${window.quoteStudioSuperAdmins.list().includes(String(user.username || '').toLowerCase()) ? 'checked' : ''}> Super admin (approves project milestone changes)</span></label>` : ''}
       <button class="button button-secondary" type="submit" ${!loaded || loading ? 'disabled' : ''}>${user.user_id ? 'Save user' : 'Create user'}</button>
       ${user.user_id && !own ? `<button class="button button-danger" type="button" data-cloud-user-delete="${escapeHtml(user.user_id)}" ${!loaded || loading ? 'disabled' : ''}>Delete user</button>` : ''}
     </form>`;
@@ -108,6 +109,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
           const result = await client.configureUser({action:'delete',userId:targetId});
           if (result?.deleted !== true || result.userId !== targetId) throw new Error('User deletion was not confirmed. Refresh the user list before retrying.');
           if (requestOwner !== identity() || !isAdmin()) return;
+          if (user.username) window.quoteStudioSuperAdmins?.set(user.username, false);
           showToast('User permanently deleted. Business history was retained.');
           await refresh();
         } catch (failure) {
@@ -144,12 +146,20 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
       try {
         if (form.matches('[data-cloud-user-form]')) {
           const targetId = values.get('userId');
+          const username = QuoteStudioAccess.normalizeUsername(values.get('username'));
           await client.configureUser({action:targetId ? 'update' : 'create',...(targetId ? {userId:targetId} : {}),
-            username:QuoteStudioAccess.normalizeUsername(values.get('username')),role:values.get('role'),
+            username,role:values.get('role'),
             active:values.get('active') === 'on',...(values.get('password') ? {password:values.get('password')} : {})});
           form.querySelector('[name="password"]').value = '';
           setPasswordVisible(form, false);
-          showToast('User configuration saved. Sign in with the configured username.');
+          let superAdminNote = '';
+          if (form.querySelector('[name="superAdmin"]') && window.quoteStudioSuperAdmins) {
+            const previousName = String(users.find((entry) => entry.user_id === targetId)?.username || '').toLowerCase();
+            const flagged = values.get('superAdmin') === 'on' && values.get('role') === 'admin';
+            if (previousName && previousName !== username) window.quoteStudioSuperAdmins.set(previousName, false);
+            if (window.quoteStudioSuperAdmins.set(username, flagged) === false) superAdminNote = ' The Super admin flag could not be saved.';
+          }
+          showToast(`User configuration saved. Sign in with the configured username.${superAdminNote}`);
         } else {
           const modules = Object.fromEntries(QuoteStudioAccess.modules.map(([id]) => [id,values.get(`module-${id}`)])
             .filter(([,level]) => level !== 'none'));
