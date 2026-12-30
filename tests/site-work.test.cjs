@@ -182,7 +182,7 @@ test('assigned engineers can upload a categorized photo, retaining its retry id 
     querySelector:() => button,closest:() => panel};
   handlers.submit({target:form,preventDefault() {}});
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(context.toasts[0][0], /Retry with the same file/);
+  assert.match(context.toasts[0][0], /Retry.*same files/);
   fails = false;
   handlers.submit({target:form,preventDefault() {}});
   await new Promise((resolve) => setImmediate(resolve));
@@ -215,4 +215,93 @@ test('invalid folder service responses do not report success', async () => {
   assert.equal(link.textContent, '');
   assert.match(context.toasts[0][0], /invalid response/);
   assert.equal(context.toasts[0][1], true);
+});
+
+test('dropped photos require confirmation and resume a partially failed batch without duplicates', async () => {
+  const category = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', calls = [];
+  let fail = true;
+  const client = {
+    listSiteWorkProjects:async () => [{id:'project',name:'House'}],
+    listSiteWorkFiles:async () => [],
+    listSiteWorkFileCategories:async () => [{id:category,name:'Bedroom'}],
+    uploadSiteWorkFile:async (...args) => {
+      calls.push(args);
+      if (args[4].name === 'two.jpg' && fail) { fail = false; throw new Error('Connection lost'); }
+    }
+  };
+  const {handlers,render,context} = harness(client, {id:'engineer',workspace:'real',admin:false,available:true});
+  render();
+  await new Promise((resolve) => setImmediate(resolve));
+  const content = {textContent:'',innerHTML:''}, status = {textContent:''}, button = {disabled:false};
+  const panel = {dataset:{projectId:'project'},querySelector:() => content};
+  const form = {dataset:{siteWorkUpload:'photo',projectId:'project'},values:{category},closest:() => panel,
+    querySelector:(selector) => selector === 'button[type="submit"]' ? button
+      : selector === '[data-site-work-photo-selection]' ? status : null};
+  const zone = {closest:() => form};
+  const files = [{name:'one.jpg',size:10}, {name:'two.jpg',size:20}];
+  let prevented = false;
+  handlers.drop({target:{closest:() => zone},dataTransfer:{types:['Files'],files,items:[]},
+    preventDefault:() => { prevented = true; }});
+  assert.equal(prevented, true);
+  assert.match(status.textContent, /2 photo/);
+  assert.equal(calls.length, 0);
+  handlers.submit({target:form,preventDefault() {}});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.match(status.textContent, /1 of 2 uploaded/);
+  assert.match(context.toasts[0][0], /Retry/);
+  handlers.submit({target:form,preventDefault() {}});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1][1], calls[2][1]);
+  assert.equal(calls[2][4].name, 'two.jpg');
+  assert.match(context.toasts[1][0], /uploaded and shared/);
+});
+
+test('designers cannot upload by dropping site photos', async () => {
+  const client = {listSiteWorkProjects:async () => [{id:'project',name:'House'}]};
+  const {handlers,context} = harness(client, {id:'designer',role:'designer',workspace:'real',admin:false,available:true});
+  const form = {dataset:{siteWorkUpload:'photo'}}, zone = {closest:() => form};
+  handlers.drop({target:{closest:() => zone},dataTransfer:{types:['Files'],files:[{name:'a.jpg',size:10}]},
+    preventDefault() {}});
+  assert.equal(form.siteWorkPhotoFiles, undefined);
+  assert.match(context.toasts[0][0], /cannot upload/);
+});
+
+test('photo-only project view groups existing project photos without exposing documents', async () => {
+  const file = {mimeType:'image/jpeg',size:10,categoryId:null,category:null,ready:true,shared:true,canRetry:false,
+    createdAt:'2026-01-01T10:00:00Z'};
+  const client = {listSiteWorkProjects:async () => [{id:'project',name:'House'}],
+    listSiteWorkFiles:async () => [
+      {...file,id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',name:'site.jpg',kind:'photo'},
+      {...file,id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',name:'drawing.pdf',kind:'document'}
+    ], listSiteWorkFileCategories:async () => []};
+  const {handlers,render,context} = harness(client, {id:'designer',role:'designer',workspace:'real',admin:false,available:true});
+  render();
+  await new Promise((resolve) => setImmediate(resolve));
+  const markup = vm.runInContext('renderQuoteStudioSiteWork(true)', context);
+  assert.match(markup, /Site work photos/);
+  assert.match(markup, /House/);
+  assert.match(markup, /data-site-work-photos-only="true"/);
+  const content = {textContent:'',innerHTML:''};
+  const panel = {dataset:{projectId:'project',siteWorkPhotosOnly:'true'},open:true,
+    matches:(selector) => selector === '[data-site-work-files]',querySelector:() => content};
+  handlers.toggle({target:panel});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(content.innerHTML, /site.jpg/);
+  assert.doesNotMatch(content.innerHTML, /drawing.pdf/);
+  assert.doesNotMatch(content.innerHTML, /Upload customer document|Upload site photo/);
+});
+
+test('loading photos within Project Files updates only the embedded photo view', async () => {
+  const project = {id:'project',name:'House',clientName:null,revision:1,token:null,update:'',
+    reminderAmount:0,reminderMessage:'',assignees:[]};
+  const {context} = harness({listSiteWorkProjects:async () => [project],listSiteWorkPeople:async () => []});
+  const host = {innerHTML:''};
+  context.currentView = 'project-files';
+  context.pageContent = {querySelector:() => host};
+  vm.runInContext('renderQuoteStudioSiteWork(true)', context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(host.innerHTML, /House/);
+  assert.match(host.innerHTML, /Site work photos/);
 });

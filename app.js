@@ -11833,6 +11833,60 @@ function projectOverviewData(projects) {
   });
 }
 
+function renderProjectGantt(entries) {
+  const dayMs = 86400000;
+  const dayNumber = (date) => Date.parse(`${date}T00:00:00Z`) / dayMs;
+  const today = dayNumber(localDateString());
+  const rows = entries.map((entry) => {
+    const { project } = entry;
+    const start = validAccountingDate(project.startDate) ? dayNumber(project.startDate) : null;
+    const target = validAccountingDate(project.targetDate) ? dayNumber(project.targetDate) : null;
+    const invalid = Boolean((project.startDate && start === null) || (project.targetDate && target === null)
+      || (start !== null && target !== null && target < start));
+    return { ...entry, start, target, invalid };
+  }).sort((a, b) => (a.invalid ? Infinity : a.target ?? Infinity) - (b.invalid ? Infinity : b.target ?? Infinity)
+    || String(a.project.name).localeCompare(String(b.project.name)));
+  const dated = rows.filter((row) => !row.invalid && (row.start !== null || row.target !== null));
+  const bounds = dated.reduce((range, row) => {
+    for (const day of [row.start, row.target]) {
+      if (day !== null) { range.min = Math.min(range.min, day); range.max = Math.max(range.max, day); }
+    }
+    return range;
+  }, { min: today, max: today });
+  const firstDay = Math.max(dayNumber('1000-01-01'), bounds.min - 1);
+  const lastDay = Math.min(dayNumber('9999-12-31'), bounds.max + 1);
+  const span = Math.max(1, lastDay - firstDay);
+  const position = (day) => (day - firstDay) / span * 100;
+  const dateLabel = (day) => formatDate(new Date(day * dayMs).toISOString().slice(0, 10));
+  const missingTargets = rows.filter((row) => !row.project.targetDate).length;
+  const invalidDates = rows.filter((row) => row.invalid).length;
+  return `<section class="project-gantt" aria-label="Project deadline Gantt chart">
+    <div class="project-board-heading"><div><h2>Project deadlines (Gantt)</h2><p>Start to target date; the line marks today. Bars show recorded work done.</p></div>
+      <span>${!rows.length ? 'No projects' : missingTargets ? `${missingTargets} without target date` : invalidDates ? 'Review project dates' : 'All target dates set'}${invalidDates ? ` · ${invalidDates} with invalid dates` : ''}</span></div>
+    ${rows.length ? `<div class="project-gantt-scroll" role="region" aria-label="Project deadline timeline" tabindex="0"><div class="project-gantt-grid">
+      ${dated.length ? `<div class="project-gantt-axis"><strong>Project</strong><div><span>${dateLabel(firstDay)}</span><span>${dateLabel(Math.round((firstDay + lastDay) / 2))}</span><span>${dateLabel(lastDay)}</span></div><strong>Target date</strong></div>` : ''}
+      ${rows.map((row) => {
+        const { project, start, target, invalid, progress, overdue, completed } = row;
+        const details = invalid ? 'Check start and target dates' : start === null && target === null ? 'Start and target dates not set'
+          : start === null ? 'Start date not set' : target === null ? 'Target date not set' : '';
+        const tone = completed ? 'complete' : overdue ? 'overdue' : project.status === 'on_hold' ? 'hold' : 'active';
+        const description = `${project.name}: start ${start === null ? 'not set' : formatDate(project.startDate)}, target ${target === null ? 'not set' : formatDate(project.targetDate)}, ${progress.workPercent}% work done${project.status === 'on_hold' ? ', on hold' : ''}${overdue ? ', overdue' : ''}${invalid ? ', check dates' : ''}`;
+        const marker = !invalid && start !== null && target !== null && start !== target
+          ? `<span class="project-gantt-bar is-${tone}" style="left:${position(start)}%;width:${position(target) - position(start)}%"><i style="width:${progress.workPercent}%"></i></span>`
+          : !invalid && (start !== null || target !== null)
+            ? `<span class="project-gantt-marker is-${target !== null ? tone : 'start'}" style="left:${position(target ?? start)}%"></span>` : '';
+        return `<div class="project-gantt-row" role="img" aria-label="${escapeHtml(description)}">
+          <div class="project-gantt-name"><strong>${escapeHtml(project.name)}</strong><small>Start: ${start === null ? 'Not set' : formatDate(project.startDate)} · ${progress.workPercent}% work done${project.status === 'on_hold' ? ' · On hold' : ''}</small>${details ? `<small>${escapeHtml(details)}</small>` : ''}</div>
+          <div class="project-gantt-track">${dated.length ? `<span class="project-gantt-today" style="left:${position(today)}%"></span>` : ''}${marker}</div>
+          <div class="project-gantt-target">${target === null ? 'Not set' : formatDate(project.targetDate)}${overdue ? '<small>Overdue</small>' : ''}</div>
+        </div>`;
+      }).join('')}
+      </div></div>${dated.length ? '<p class="field-help">A dot marks a single available date or a one-day project. Add both dates for a full bar; scroll to see more projects.</p>'
+        : '<p class="field-help">Add valid project dates to display the timeline.</p>'}`
+      : '<p class="field-help">No projects match the current filters.</p>'}
+  </section>`;
+}
+
 function renderProjectOverview(projects) {
   const entries = projectOverviewData(projects);
   const labels = projectMilestoneLabels();
@@ -11851,7 +11905,8 @@ function renderProjectOverview(projects) {
   return `<div class="project-kpis">${metrics.map(([label, value, detail, tone]) => `<article class="project-kpi project-tone-${tone}"><span>${label}</span><strong>${value}</strong><small>${detail}</small></article>`).join('')}</div>
     <section class="project-phase-board" aria-label="Milestone pipeline"><div class="project-board-heading"><div><h2>Milestone pipeline</h2><p>Select a milestone to show only its projects.</p></div><span>${projects.length} shown / ${state.projects.length} total</span></div>
       <div class="project-phase-lanes">${lanes.map(([id, code, name, count], index) =>
-        `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${escapeHtml(id)}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(code)}</span><strong>${count}</strong><small>${escapeHtml(name)}</small></button>`).join('')}</div></section>`;
+        `<button class="project-phase-lane" type="button" data-action="project-phase-filter" data-phase="${escapeHtml(id)}" aria-pressed="${projectStatusFilter === id}" style="--phase-color:${PROJECT_STATUS_COLORS[index % PROJECT_STATUS_COLORS.length]}"><span>${escapeHtml(code)}</span><strong>${count}</strong><small>${escapeHtml(name)}</small></button>`).join('')}</div></section>
+    ${renderProjectGantt(entries)}`;
 }
 
 function renderMilestoneApprovalQueue() {
@@ -12021,7 +12076,7 @@ function renderProjects() {
             <label class="field-group form-span-2"><span class="field-label">Property address</span><input class="form-control" name="address" maxlength="260" value="${escapeHtml(projectField('address'))}"></label>
             <label class="field-group form-span-2"><span class="field-label">Google Maps site link</span><input class="form-control" type="url" name="googleLocation" maxlength="1000" value="${escapeHtml(projectField('googleLocation'))}" placeholder="https://maps.app.goo.gl/..."></label>
             <label class="field-group"><span class="field-label">Start date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="startDate" value="${escapeHtml(dateInputValue(projectField('startDate')))}"></label>
-            <label class="field-group"><span class="field-label">Target completion (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"></label>
+            <label class="field-group"><span class="field-label">Target date (DD/MM/YYYY)</span><input class="form-control" type="text" inputmode="numeric" data-date-input placeholder="DD/MM/YYYY" name="targetDate" value="${escapeHtml(dateInputValue(projectField('targetDate')))}"><span class="field-help">Planned project completion date.</span></label>
             ${!invoiceId || linkedFinance ? `<label class="field-group"><span class="field-label">${invoiceId ? 'Linked invoice total' : 'Total project value (amount to bill)'} (${escapeHtml(linkedFinance?.currency || state.settings.currency)})</span><input class="form-control" type="number" name="budget" min="0" step="0.01" value="${escapeHtml(linkedFinance ? linkedFinance.budget : projectField('budget'))}" inputmode="decimal" ${invoiceId ? 'readonly' : ''}></label>
             ` : ''}
             <label class="field-group"><span class="field-label">Estimated project cost (${escapeHtml(linkedFinance?.currency || state.settings.currency)})${editingProject ? '' : ' *'}</span><input class="form-control" type="number" name="estimatedCost" min="0" step="0.01" value="${escapeHtml(editingProject?.internalCostEstimate ?? '')}" inputmode="decimal" ${editingProject ? '' : 'required'}><span class="field-help">Internal expense estimate; not used for billing.</span></label>
@@ -12135,7 +12190,7 @@ function renderProjectList(matches = filterProjects()) {
   const unavailable = entries.filter((entry) => !entry.finance).length;
   return `<div class="project-portfolio" id="projectListTable">
     <div class="report-table-wrap"><table class="project-invoice-table project-portfolio-table">
-      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target date</th><th>Actions</th></tr></thead>
       <tbody>${entries.map(renderProjectRow).join('')}</tbody>
       <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="4">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
         [group.contract, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>

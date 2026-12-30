@@ -626,6 +626,15 @@ test('connected Drive settings link to the exact folder and do not request recon
   assert.match(page.content.innerHTML, /only if access expires/);
 });
 
+test('Project Files embeds the available Site Work photo view without granting auditors access', () => {
+  const page = browser({ fetchJson: () => ({ connected: false }) });
+  page.context.quoteStudioSiteWorkAvailable = () => true;
+  page.context.renderQuoteStudioSiteWork = (photosOnly) => photosOnly ? '<div>Site photos by project</div>' : '';
+  assert.match(page.context.renderQuoteStudioProjectFiles(), /Site photos by project/);
+  page.context.quoteStudioSiteWorkAvailable = () => false;
+  assert.doesNotMatch(page.context.renderQuoteStudioProjectFiles(), /Site photos by project/);
+});
+
 test('returning from Google opens Drive settings and exchanges the code once', async () => {
   const stored = { state: 'expected-state', redirectUri: `${origin}/` };
   let connected = false;

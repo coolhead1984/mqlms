@@ -1443,6 +1443,7 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, r
     });
     return `<div class="page-heading"><div><p class="eyebrow">Design & audit workspace</p><h1>Project Files</h1>
       <p>Organize project plans, 3D assets, videos, audit documents, and other files in Google Drive folders.</p></div></div>
+      ${window.quoteStudioSiteWorkAvailable?.() ? `<section class="section-card"><div class="section-card-body" data-site-work-photos-host>${window.renderQuoteStudioSiteWork(true)}</div></section>` : ''}
       ${panel('data-project-files-browser', 'Folders and files', 'Designers and Auditors work in their own folder: add a dated client folder with New project or New period (or Duplicate structure), then add files inside its standard subfolders. Standard folders (marked with a lock) are set up by Admins; only Admins can move items to trash.')}`;
   };
 };

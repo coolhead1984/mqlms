@@ -216,9 +216,75 @@ test('project overview and the project table refresh together when a milestone i
   assert.equal(result.selected.count, '2 projects');
   assert.equal(result.selected.filter, 'P1');
   assert.match(result.selected.overview, /2 shown \/ 10 total/);
+  assert.match(result.selected.overview, /Project deadlines/);
+  assert.equal((result.selected.overview.match(/class="project-gantt-row"/g) || []).length, 2);
   assert.equal(result.cleared.count, '10 projects');
   assert.equal(result.cleared.filter, '');
   assert.equal(result.rejected, '');
+});
+
+test('portfolio deadline chart plots saved dates and clearly identifies incomplete or invalid dates', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    localDateString = (date = new Date('2026-01-15T12:00:00')) => {
+      const year = date.getFullYear(), month = String(date.getMonth() + 1).padStart(2, '0'), day = String(date.getDate()).padStart(2, '0');
+      return year + '-' + month + '-' + day;
+    };
+    const project = (id, name, startDate, targetDate, percent = 0) => ({
+      id, name, clientName:'', status:'active', startDate, targetDate, budget:0, payments:[], tasks:[], updatedAt:'2026-01-01',
+      progress: {deletedIds:[], history:percent ? [{id:'h-'+id,date:'2026-01-01',at:'',milestoneId:'P1',milestoneLabel:'P1',
+        workPercent:percent,note:''}] : []}
+    });
+    state.projects = [
+      project('range','Range & <Home>','2026-01-01','2026-01-31',50),
+      project('target','Target only','','2026-01-05'),
+      project('start','Start only','2026-01-10',''),
+      project('missing','Missing','',''),
+      project('invalid','Invalid','2026-01-20','2026-01-10'),
+      project('same','Same day','2026-01-15','2026-01-15'),
+      project('complete','Finished','2026-01-02','2026-01-03',100)
+    ];
+    const before = JSON.stringify(state.projects);
+    const html = renderProjectOverview(state.projects);
+    return JSON.stringify({html,unchanged:before === JSON.stringify(state.projects)});
+  })()`, context));
+  assert.equal(result.unchanged, true);
+  assert.match(result.html, /Project deadlines/);
+  assert.match(result.html, /Range &amp; &lt;Home&gt;: start 01\/01\/2026, target 31\/01\/2026, 50% work done/);
+  assert.match(result.html, /Start: 01\/01\/2026 · 50% work done/);
+  assert.match(result.html, /class="project-gantt-bar is-active" style="left:3\.125%;width:93\.75%"><i style="width:50%"/);
+  assert.match(result.html, /Target only: start not set, target 05\/01\/2026, 0% work done, overdue/);
+  assert.match(result.html, /Start only: start 10\/01\/2026, target not set/);
+  assert.match(result.html, /Start and target dates not set/);
+  assert.match(result.html, /Check start and target dates/);
+  assert.match(result.html, /Same day: start 15\/01\/2026, target 15\/01\/2026/);
+  assert.match(result.html, /class="project-gantt-marker is-active"/);
+  assert.match(result.html, /Finished: start 02\/01\/2026, target 03\/01\/2026, 100% work done"/);
+  assert.match(result.html, /class="project-gantt-bar is-complete"/);
+  assert.doesNotMatch(result.html, /NaN|Infinity/);
+});
+
+test('project editor exposes the existing target date and empty chart explains missing dates', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => true;
+    const project = state.projects[0];
+    project.targetDate = '2026-12-31';
+    editingProjectId = project.id;
+    projectDraftTasks = [];
+    projectDraftPayments = [];
+    const editor = renderProjects();
+    const missing = renderProjectGantt([{project:{name:'Legacy',startDate:'',targetDate:'',status:'active'},
+      progress:{workPercent:0},completed:false,overdue:false}]);
+    return JSON.stringify({editor,missing,empty:renderProjectGantt([])});
+  })()`, context));
+  assert.match(result.editor, /Target date \(DD\/MM\/YYYY\)/);
+  assert.match(result.editor, /name="targetDate" value="31\/12\/2026"/);
+  assert.match(result.missing, /Start and target dates not set/);
+  assert.match(result.missing, /Add valid project dates/);
+  assert.match(result.empty, /No projects match the current filters/);
 });
 
 test('unavailable invoice financials are left out of the totals while recorded work stays visible', () => {

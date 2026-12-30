@@ -53,10 +53,14 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
       if (requestOwner === identity() && requestGeneration === generation) {
         loading = false;
         if (currentView === 'site-work') showView('site-work', {syncDrive:false});
+        else if (currentView === 'project-files') {
+          const host = pageContent.querySelector('[data-site-work-photos-host]');
+          if (host) host.innerHTML = window.renderQuoteStudioSiteWork(true);
+        }
       }
     }
   };
-  window.renderQuoteStudioSiteWork = () => {
+  window.renderQuoteStudioSiteWork = (photosOnly = false) => {
     if (!window.quoteStudioSiteWorkAvailable()) return '<p class="report-notice" role="alert">Site work is unavailable for this account.</p>';
     if (isAdmin() && !secureOrigin()) return '<p class="report-notice" role="alert">Use HTTPS to manage private customer links and project assignments.</p>';
     if (owner !== identity() || ownerSession !== sessionVersion()) {
@@ -84,11 +88,13 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
           </form>
           <div data-site-work-history role="status" aria-live="polite">Open to load updates.</div>
         </div></section>`;
-      const files = `<section class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}">
-        <div class="section-card-heading"><strong>Photos and documents</strong></div>
+      const files = `<section class="section-card" data-site-work-files data-project-id="${escapeHtml(project.id)}" ${photosOnly ? 'data-site-work-photos-only="true"' : ''}>
+        <div class="section-card-heading"><strong>${photosOnly ? 'Site photos' : 'Photos and documents'}</strong></div>
         <div class="section-card-body"><button class="button button-secondary button-small" type="button" data-site-work-folder="${escapeHtml(project.id)}">Create or retry Drive folder</button>
         ${isAdmin() ? '<p data-site-work-folder-link></p>' : ''}
         <div data-site-work-files-content role="status" aria-live="polite">Open to load files.</div></div></section>`;
+      if (photosOnly) return `<details class="section-card" data-site-work-project data-project-id="${escapeHtml(project.id)}"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
+        <div class="section-card-body">${!isAdmin() || project.revision ? files : '<p>Save project settings in Site work to enable photos.</p>'}</div></details>`;
       if (!isAdmin()) return `<details class="section-card" data-site-work-project data-project-id="${escapeHtml(project.id)}"><summary class="section-card-heading"><strong>${escapeHtml(project.name)}</strong>${project.clientName ? ` · ${escapeHtml(project.clientName)}` : ''}</summary>
         <div class="section-card-body settings-stack">${progress + files}</div></details>`;
       const missing = project.assignees.filter((id) => !people.some((person) => person.user_id === id));
@@ -113,9 +119,9 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
         </form>
         ${project.revision ? progress + files : '<p>Save project settings to enable progress updates and files.</p>'}</div></details>`;
     };
-    return `<div class="page-heading"><div><p class="eyebrow">Project progress</p><h1>Site work</h1>
+    return `${photosOnly ? '<h2>Site work photos</h2><p>Photos are stored in the project portal folder and shared with the customer when uploaded.</p>' : `<div class="page-heading"><div><p class="eyebrow">Project progress</p><h1>Site work</h1>
       <p>${isAdmin() ? 'Manage project assignments for site engineers and designers.' : 'Projects assigned to your account.'}</p>
-      <p>Site photos are visible to the customer; documents are private until explicitly shared.</p></div></div>
+      <p>Site photos are visible to the customer; documents are private until explicitly shared.</p></div></div>`}
       ${notice}<button class="button button-secondary button-small" type="button" data-site-work-refresh ${loading ? 'disabled' : ''}>Reload projects</button>
       <div class="settings-stack">${loaded && !projects.length ? `<p>${isAdmin() ? 'No projects available. Create a project first.' : 'No projects are assigned to your account.'}</p>` : ''}
       ${projects.map(projectCard).join('')}</div>`;
@@ -173,19 +179,21 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
       }
       panel.siteWorkFiles = files;
       const canPhoto = ['admin','site_engineer'].includes(role());
-      const canDocument = ['admin','designer'].includes(role());
+      const canDocument = panel.dataset.siteWorkPhotosOnly !== 'true' && ['admin','designer'].includes(role());
+      const visibleFiles = panel.dataset.siteWorkPhotosOnly === 'true' ? files.filter((file) => file.kind === 'photo') : files;
       const form = (kind) => `<form data-site-work-upload="${kind}" data-project-id="${escapeHtml(panel.dataset.projectId)}" class="settings-stack">
         <h3>${kind === 'photo' ? 'Upload site photo' : 'Upload customer document'}</h3>
         ${kind === 'photo' ? `<label class="field-group"><span class="field-label">Photo category</span><select name="category" class="form-control" required>
           <option value="">Select category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join('')}</select></label>
           ${categories.length ? '' : '<p>Add an active site photo category in Settings first.</p>'}` : ''}
-        <label class="field-group"><span class="field-label">${kind === 'photo' ? 'JPEG, PNG or WebP photo' : 'Document or 3D file'} (maximum 20 MB)</span>
-          <input class="form-control" type="file" name="file" ${kind === 'photo' ? 'accept="image/jpeg,image/png,image/webp"' : ''} required></label>
+        <label class="field-group ${kind === 'photo' ? 'site-work-photo-drop' : ''}" ${kind === 'photo' ? 'data-site-work-drop' : ''}><span class="field-label">${kind === 'photo' ? 'Drop JPEG, PNG or WebP photos here, or choose files' : 'Document or 3D file'} (maximum 20 MB each)</span>
+          <input class="form-control" type="file" name="file" ${kind === 'photo' ? 'accept="image/jpeg,image/png,image/webp" multiple' : 'required'}></label>
+        ${kind === 'photo' ? '<p data-site-work-photo-selection role="status">No photos selected.</p>' : ''}
         <p>${kind === 'photo' ? 'The customer can see this photo once uploaded.' : 'The document stays private until you choose Share with customer.'}</p>
         <button class="button button-secondary" type="submit" ${kind === 'photo' && !categories.length ? 'disabled' : ''}>Upload ${kind}</button>
       </form>`;
       content.innerHTML = `<div class="settings-stack">${canPhoto ? form('photo') : ''}${canDocument ? form('document') : ''}
-        <h3>Project files</h3>${files.length ? files.map((file) => `<article class="section-card"><div class="section-card-body settings-stack">
+        <h3>${panel.dataset.siteWorkPhotosOnly === 'true' ? 'Site photos' : 'Project files'}</h3>${visibleFiles.length ? visibleFiles.map((file) => `<article class="section-card"><div class="section-card-body settings-stack">
           <strong>${escapeHtml(file.name)}</strong><span>${file.kind === 'photo' ? `Photo · ${escapeHtml(file.category || 'Category unavailable')}` : 'Document'}
             · ${escapeHtml(new Date(file.createdAt).toLocaleDateString())} · ${file.ready ? (file.shared ? 'Shared with customer' : 'Private') : 'Upload incomplete'}</span>
           ${file.ready ? `<div><button type="button" class="button button-secondary button-small" data-site-work-file-action="download" data-file-id="${escapeHtml(file.id)}">Download</button>
@@ -215,7 +223,41 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
   }, true);
   document.addEventListener('change', (event) => {
     const form = event.target.closest?.('[data-site-work-upload]');
-    if (form) delete form.dataset.uploadId;
+    if (!form) return;
+    if (form.dataset.siteWorkUpload === 'photo' && event.target.name === 'file') {
+      form.siteWorkPhotoFiles = null;
+      form.siteWorkPhotoBatch = null;
+      const status = form.querySelector('[data-site-work-photo-selection]');
+      if (status) status.textContent = `${event.target.files.length} photo(s) selected.`;
+    } else if (form.dataset.siteWorkUpload !== 'photo') delete form.dataset.uploadId;
+  });
+  document.addEventListener('dragover', (event) => {
+    const zone = event.target.closest?.('[data-site-work-drop]');
+    if (!zone || !window.quoteStudioSiteWorkAvailable() || !['admin','site_engineer'].includes(role())
+      || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('drop', (event) => {
+    const zone = event.target.closest?.('[data-site-work-drop]');
+    if (!zone || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault();
+    const form = zone.closest('[data-site-work-upload="photo"]');
+    if (!form || !window.quoteStudioSiteWorkAvailable() || !['admin','site_engineer'].includes(role())) {
+      return showToast('You cannot upload site photos for this project.', true);
+    }
+    if (form.dataset.uploading === 'true') return showToast('Wait for the current upload to finish.', true);
+    if (Array.from(event.dataTransfer.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory)) {
+      return showToast('Drop photo files, not folders.', true);
+    }
+    const files = Array.from(event.dataTransfer.files || []);
+    if (!files.length) return showToast('No photo files were dropped.', true);
+    form.siteWorkPhotoFiles = files;
+    form.siteWorkPhotoBatch = null;
+    const input = form.querySelector('input[name="file"]');
+    if (input) input.value = '';
+    const status = form.querySelector('[data-site-work-photo-selection]');
+    if (status) status.textContent = `${files.length} photo(s) selected. Choose a category and select Upload photo.`;
   });
   document.addEventListener('click', (event) => {
     if (event.target.closest('[data-site-work-refresh]') && window.quoteStudioSiteWorkAvailable()) void refresh();
@@ -331,7 +373,56 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
   });
   document.addEventListener('submit', (event) => {
     const form = event.target;
-    if (['photo','document'].includes(form.dataset.siteWorkUpload)) {
+    if (form.dataset.siteWorkUpload === 'photo') {
+      event.preventDefault();
+      if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin() || !['admin','site_engineer'].includes(role())) {
+        return showToast('Use HTTPS and an authorized account to upload site photos.', true);
+      }
+      if (form.dataset.uploading === 'true') return;
+      const project = projects.find((entry) => entry.id === form.dataset.projectId);
+      const values = new FormData(form), categoryId = String(values.get('category') || '');
+      const files = form.siteWorkPhotoFiles || Array.from(form.querySelector('input[name="file"]')?.files || [values.get('file')].filter(Boolean));
+      if (!project || !categoryId || !files.length || files.some((file) => !file || typeof file.name !== 'string'
+        || !file.name || !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 20000000)) {
+        return showToast('Choose a project, category and photos up to 20 MB each.', true);
+      }
+      if (form.siteWorkPhotoBatch && form.siteWorkPhotoBatch.categoryId !== categoryId) {
+        return showToast('Retry with the original category or select the photos again to start a new upload.', true);
+      }
+      const batch = form.siteWorkPhotoBatch ||= {categoryId, entries:files.map((file) => ({file,id:crypto.randomUUID(),done:false}))};
+      const button = form.querySelector('button[type="submit"]'), status = form.querySelector('[data-site-work-photo-selection]');
+      const controls = Array.from(form.querySelectorAll?.('input, select') || []);
+      const requestOwner = identity(), requestSession = sessionVersion(), panel = form.closest('[data-site-work-files]');
+      form.dataset.uploading = 'true';
+      button.disabled = true;
+      controls.forEach((control) => { control.disabled = true; });
+      void (async () => {
+        try {
+          for (const entry of batch.entries) {
+            if (entry.done) continue;
+            if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+            if (status) status.textContent = `Uploading ${entry.file.name} (${batch.entries.filter((item) => item.done).length + 1} of ${batch.entries.length})...`;
+            await client.uploadSiteWorkFile(project.id, entry.id, 'photo', categoryId, entry.file);
+            entry.done = true;
+          }
+          if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
+          showToast(`${batch.entries.length} site photo(s) uploaded and shared.`);
+          await loadFiles(panel);
+        } catch (failure) {
+          if (requestOwner === identity() && requestSession === sessionVersion() && window.quoteStudioSiteWorkAvailable()) {
+            const done = batch.entries.filter((item) => item.done).length;
+            if (status) status.textContent = `${done} of ${batch.entries.length} uploaded. Retry to continue with the same files.`;
+            showToast(`${failure instanceof Error ? failure.message : 'Site photo upload failed.'} Retry to continue with the same files and category.`, true);
+          }
+        } finally {
+          delete form.dataset.uploading;
+          button.disabled = false;
+          controls.forEach((control) => { control.disabled = false; });
+        }
+      })();
+      return;
+    }
+    if (form.dataset.siteWorkUpload === 'document') {
       event.preventDefault();
       if (!window.quoteStudioSiteWorkAvailable() || !secureOrigin()) return showToast('Use HTTPS and an authorized account to upload files.', true);
       const project = projects.find((entry) => entry.id === form.dataset.projectId);
