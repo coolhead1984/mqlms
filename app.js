@@ -4148,8 +4148,12 @@ function updateNavigation() {
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
   const phoneQuickFab = document.getElementById('phoneQuickFab');
   const phone = phoneAppProfile();
-  if (phoneQuickFab) phoneQuickFab.hidden = Boolean(phone) || currentView === 'builder' || !phoneQuickActions().length;
-  document.body?.classList?.toggle('phone-app', Boolean(phone));
+  // Every phone screen uses the mobile shell, including sign-in, loading and offline screens, so the desktop
+  // sidebar, old bottom bar and + button never reappear; role tabs and the account button need a loaded workspace.
+  const phoneShell = isPhoneScreen();
+  if (phoneQuickFab) phoneQuickFab.hidden = phoneShell || currentView === 'builder' || !phoneQuickActions().length;
+  document.body?.classList?.toggle('phone-app', phoneShell);
+  document.body?.classList?.toggle('phone-app-ready', Boolean(phone));
   const phoneShellWasShown = phoneShellShown;
   renderPhoneTabbar(phone);
   const phoneAccount = document.getElementById('phoneAccountButton');
@@ -4174,7 +4178,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   const validViews = ['dashboard', 'quotes', 'invoices', 'invoice', 'invoice-conversion', 'customers', 'leads', 'projects', 'project-files', 'site-work', 'utility-tools', 'whatsapp', 'inventory', 'stock-library', 'agreements', 'reports', 'bookkeeping', 'builder', 'catalog', 'settings'];
   const requestedView = validViews.includes(view) ? view : 'dashboard';
   if (requestedView === 'project-files' ? !window.quoteStudioProjectFilesAvailable?.()
-    : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.()
+    : requestedView === 'site-work' ? !window.quoteStudioSiteWorkAvailable?.() && !phoneAppProfile()?.views.includes('site-work')
       : requestedView === 'whatsapp' ? !window.quoteStudioWhatsAppAvailable?.()
       : requestedView === 'utility-tools' ? !window.quoteStudioUtilityToolsAvailable?.() : !hasPermission(permissionForView(requestedView))) {
     showToast('Your assigned role does not have permission to open that section.', true);
@@ -4281,6 +4285,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
 
   if (phone && !phone.views.length) pageContent.innerHTML = renderPhoneUnavailable();
   else if (phone && currentView === 'dashboard') pageContent.innerHTML = renderPhoneDashboard(phone);
+  else if (phone && currentView === 'site-work' && !window.quoteStudioSiteWorkAvailable?.()) pageContent.innerHTML = renderPhoneSiteWorkUnavailable();
   else if (isPhoneScreen() && PHONE_LAPTOP_VIEWS.includes(currentView) && driveHistoryReady && navigator.onLine) pageContent.innerHTML = renderPhoneLaptopNotice();
   else if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
@@ -8877,8 +8882,9 @@ Object.assign(PHONE_ICONS, {
 function phoneAppProfile() {
   if (!driveHistoryReady || !navigator.onLine || !isPhoneScreen()) return null;
   const role = currentRole();
-  const views = (PHONE_APP_ROLES[role]?.views || []).filter((view) => view === 'site-work'
-    ? Boolean(window.quoteStudioSiteWorkAvailable?.()) : hasPermission(permissionForView(view)));
+  // Site work is always a tab for Admins and Site engineers; when it cannot load (for example in the demo),
+  // the tab explains why inside the phone app instead of disappearing.
+  const views = (PHONE_APP_ROLES[role]?.views || []).filter((view) => view === 'site-work' || hasPermission(permissionForView(view)));
   return { role, views, home: views[0] || '', sheets: PHONE_APP_ROLES[role]?.sheets || [] };
 }
 
@@ -8923,14 +8929,24 @@ function renderPhoneAccountMenu() {
 function renderPhoneUnavailable() {
   const role = currentRole();
   const signOut = document.getElementById('webSignOutAction');
-  const message = role === 'site_engineer'
-    ? 'Site work is available only in the real workspace. Sign in to it, or use a laptop or tablet.'
-    : `NEXORA mobile is for Admins, Sales and Site engineers. As ${/^[aeiou]/i.test(PHONE_ROLE_LABELS[role] || role) ? 'an' : 'a'} ${escapeHtml(PHONE_ROLE_LABELS[role] || role)}, please use a laptop or tablet.`;
+  const message = `NEXORA mobile is for Admins, Sales and Site engineers. As ${/^[aeiou]/i.test(PHONE_ROLE_LABELS[role] || role) ? 'an' : 'a'} ${escapeHtml(PHONE_ROLE_LABELS[role] || role)}, please use a laptop or tablet.`;
   return `<section class="phone-laptop-notice phone-unavailable">
     <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg></span>
     <h1>Use a laptop or tablet</h1>
-    <p>${message}</p>
+    <p class="phone-unavailable-text">${message}</p>
     ${signOut ? '<button class="button button-secondary" type="button" data-web-sign-out>Sign out</button>' : ''}
+  </section>`;
+}
+
+// The Site tab stays in the phone app; this explains why site projects cannot load in this workspace.
+function renderPhoneSiteWorkUnavailable() {
+  return `<section class="phone-laptop-notice phone-unavailable">
+    <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.site}</svg></span>
+    <h1>Site work</h1>
+    <p class="phone-unavailable-text">${escapeHtml(storageCopy(
+      'Site work uses the cloud workspace. Sign in to the company workspace on this phone to post photos and progress updates.',
+      'Site work could not load for this account. Check your connection, then sign out and sign in again, or ask an Admin.',
+      'Site work uses the live company workspace. The demo has no site projects, so photos and progress updates cannot be posted here.'))}</p>
   </section>`;
 }
 
@@ -19023,6 +19039,7 @@ window.addEventListener('online', () => {
 
 window.matchMedia?.('(max-width: 767.98px)')?.addEventListener?.('change', () => {
   if (driveHistoryReady && currentView !== 'builder') showView(currentView, { preserveSearch: true, syncDrive: false });
+  else updateNavigation();
 });
 
 async function attemptDesktopAutoConnect() {

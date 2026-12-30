@@ -10847,7 +10847,7 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   html body.phone-app .application .phone-quick-fab,
   html body.phone-app .application #newLeadAction,
   html body.phone-app .application #newQuoteAction,
-  html body.phone-app .application #webSignOutAction,
+  html body.phone-app.phone-app-ready .application #webSignOutAction,
   html body.phone-app .application .account-name,
   html body.phone-app .application .wa-badge,
   html body.phone-app .application .breadcrumb > span:not(:last-child),
