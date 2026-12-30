@@ -189,9 +189,13 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
         ${kind === 'photo' ? `<label class="field-group"><span class="field-label">Photo category</span><select name="category" class="form-control" required>
           <option value="">Select category</option>${categories.map((category) => `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join('')}</select></label>
           ${categories.length ? '' : '<p>Add an active site photo category in Settings first.</p>'}` : ''}
-        <label class="field-group ${kind === 'photo' ? 'site-work-photo-drop' : ''}" ${kind === 'photo' ? 'data-site-work-drop' : ''}><span class="field-label">${kind === 'photo' ? 'Drop JPEG, PNG or WebP photos here, or choose files' : 'Document or 3D file'} (maximum 20 MB each)</span>
-          <input class="form-control" type="file" name="file" ${kind === 'photo' ? 'accept="image/jpeg,image/png,image/webp" multiple' : 'required'}></label>
-        ${kind === 'photo' ? '<p data-site-work-photo-selection role="status">No photos selected.</p>' : ''}
+        ${kind === 'photo' ? `<div class="site-work-photo-upload">
+          <div class="site-work-photo-pick"><label class="field-group"><span class="field-label">Choose JPEG, PNG or WebP photos (maximum 20 MB each)</span>
+            <input class="form-control" type="file" name="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+            <p data-site-work-photo-selection role="status">No photos selected.</p></div>
+          <div class="site-work-photo-drop" data-site-work-drop><strong>Drag and drop photos here</strong><span>or use Choose Files</span></div>
+        </div>` : `<label class="field-group"><span class="field-label">Document or 3D file (maximum 20 MB each)</span>
+          <input class="form-control" type="file" name="file" required></label>`}
         <p>${kind === 'photo' ? 'The customer can see this photo once uploaded.' : 'The document stays private until you choose Share with customer.'}</p>
         <button class="button button-secondary" type="submit" ${kind === 'photo' && !categories.length ? 'disabled' : ''}>Upload ${kind}</button>
       </form>`;
