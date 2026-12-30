@@ -775,6 +775,101 @@ end;
 $$;
 revoke all on function public.quote_studio_record_staff_activity(jsonb,jsonb) from public,anon,authenticated;
 
+-- Project milestone changes need a Super admin (settings.superAdminUsers usernames). If none of them is still an active Admin
+-- of this workspace (none flagged, or all deleted, deactivated or demoted), every Admin approves so the workspace is never locked.
+create or replace function public.quote_studio_super_admin_users(settings jsonb)
+returns jsonb language sql immutable set search_path = ''
+as $$ select case when jsonb_typeof(settings->'superAdminUsers') = 'array' then settings->'superAdminUsers' else '[]'::jsonb end; $$;
+revoke all on function public.quote_studio_super_admin_users(jsonb) from public, anon, authenticated;
+
+create or replace function public.quote_studio_milestone_approver(settings jsonb)
+returns boolean language sql volatile security definer set search_path = ''
+as $$ select coalesce(public.quote_studio_is_admin(), false) and (
+  not exists(select 1 from public.quote_studio_users u
+    cross join lateral public.quote_studio_identity_for_user(u.user_id) i
+    where i.workspace = public.quote_studio_context() and i.role = 'admin'
+      and public.quote_studio_super_admin_users(settings) ? lower(u.username))
+  or exists(select 1 from public.quote_studio_users u where u.user_id = auth.uid()
+    and public.quote_studio_super_admin_users(settings) ? lower(u.username))); $$;
+revoke all on function public.quote_studio_milestone_approver(jsonb) from public, anon, authenticated;
+
+-- Current milestone = latest non-deleted progress entry by date, time and id (as the app orders it), else the first milestone.
+create or replace function public.quote_studio_project_milestone(project jsonb, first_milestone text)
+returns text language sql immutable set search_path = ''
+as $$ select coalesce((select entry->>'milestoneId'
+    from jsonb_array_elements(case when jsonb_typeof(project->'progress'->'history') = 'array'
+      then project->'progress'->'history' else '[]'::jsonb end) entry
+    where not coalesce(case when jsonb_typeof(project->'progress'->'deletedIds') = 'array'
+      then project->'progress'->'deletedIds' else '[]'::jsonb end ? (entry->>'id'), false)
+    order by entry->>'date' collate "C" desc, entry->>'at' collate "C" desc, entry->>'id' collate "C" desc limit 1),
+  first_milestone); $$;
+revoke all on function public.quote_studio_project_milestone(jsonb,text) from public, anon, authenticated;
+
+create or replace function public.quote_studio_guard_milestones(previous jsonb, incoming jsonb)
+returns jsonb language plpgsql volatile security definer set search_path = ''
+as $$
+declare first_milestone text; new_project jsonb; old_project jsonb; old_list jsonb := previous->'settings'->'superAdminUsers';
+  new_list jsonb := incoming->'settings'->'superAdminUsers'; old_requests jsonb; new_requests jsonb; old_history jsonb; new_history jsonb;
+begin
+  if previous is null then return incoming; end if;
+  if public.quote_studio_milestone_approver(previous->'settings') then
+    if new_list is not null and new_list is distinct from old_list and (jsonb_typeof(new_list) is distinct from 'array'
+      or jsonb_array_length(new_list) > 20 or exists(select 1 from jsonb_array_elements(new_list) name
+        where jsonb_typeof(name) is distinct from 'string' or length(name#>>'{}') not between 1 and 254)) then
+      raise exception 'The Super admin list is invalid' using errcode = '22023';
+    end if;
+    return incoming;
+  end if;
+  -- Only a Super admin changes who approves; other saves keep the stored list.
+  if new_list is distinct from old_list then
+    incoming := jsonb_set(incoming, '{settings}', case when old_list is null
+      then coalesce(incoming->'settings', '{}'::jsonb) - 'superAdminUsers'
+      else coalesce(incoming->'settings', '{}'::jsonb) || jsonb_build_object('superAdminUsers', old_list) end);
+  end if;
+  if previous->'projects' is not distinct from incoming->'projects' then return incoming; end if;
+  first_milestone := coalesce((select case when first->'workWeight' is not null then 'P0' else first->>'id' end
+    from jsonb_array_elements(case when jsonb_typeof(previous->'settings'->'projectMilestones') = 'array'
+      then previous->'settings'->'projectMilestones' else '[]'::jsonb end) with ordinality milestone(first, position)
+    order by position limit 1), 'P0');
+  for new_project in select entry from jsonb_array_elements(case when jsonb_typeof(incoming->'projects') = 'array'
+      then incoming->'projects' else '[]'::jsonb end) entry loop
+    select entry into old_project from jsonb_array_elements(case when jsonb_typeof(previous->'projects') = 'array'
+      then previous->'projects' else '[]'::jsonb end) entry where entry->>'id' = new_project->>'id' limit 1;
+    if old_project is not null and old_project = new_project then continue; end if;
+    if old_project is null then
+      if public.quote_studio_project_milestone(new_project, first_milestone) is distinct from first_milestone then
+        raise exception 'Only a Super admin can create a project past the first milestone; send the change for approval' using errcode = '42501';
+      end if;
+    elsif jsonb_typeof(old_project->'progress') = 'object'
+      and public.quote_studio_project_milestone(old_project, first_milestone)
+        is distinct from public.quote_studio_project_milestone(new_project, first_milestone) then
+      raise exception 'Only a Super admin can change a project milestone; send the change for approval' using errcode = '42501';
+    end if;
+    old_requests := case when jsonb_typeof(old_project->'progress'->'requests') = 'array' then old_project->'progress'->'requests' else '[]'::jsonb end;
+    new_requests := case when jsonb_typeof(new_project->'progress'->'requests') = 'array' then new_project->'progress'->'requests' else '[]'::jsonb end;
+    if exists(select 1 from jsonb_array_elements(old_requests) old where not exists(
+        select 1 from jsonb_array_elements(new_requests) entry where entry = old)) then
+      raise exception 'Only a Super admin can approve, reject or remove milestone change requests' using errcode = '42501';
+    end if;
+    if exists(select 1 from jsonb_array_elements(new_requests) entry
+      where not exists(select 1 from jsonb_array_elements(old_requests) old where old->>'id' = entry->>'id')
+        and (entry->>'status' is distinct from 'pending' or coalesce(entry->>'decidedBy', '') <> ''
+          or coalesce(entry->>'decidedAt', '') <> '' or coalesce(entry->'approval'->>'approvedBy', '') <> '')) then
+      raise exception 'New milestone change requests must wait for Super admin approval' using errcode = '42501';
+    end if;
+    old_history := case when jsonb_typeof(old_project->'progress'->'history') = 'array' then old_project->'progress'->'history' else '[]'::jsonb end;
+    new_history := case when jsonb_typeof(new_project->'progress'->'history') = 'array' then new_project->'progress'->'history' else '[]'::jsonb end;
+    if exists(select 1 from jsonb_array_elements(new_history) entry
+      where coalesce(entry->'approval'->>'approvedBy', '') <> ''
+        and not exists(select 1 from jsonb_array_elements(old_history) old where old = entry)) then
+      raise exception 'Only a Super admin can record an approved milestone change' using errcode = '42501';
+    end if;
+  end loop;
+  return incoming;
+end;
+$$;
+revoke all on function public.quote_studio_guard_milestones(jsonb,jsonb) from public, anon, authenticated;
+
 create or replace function public.quote_studio_save_workspace_internal(expected_revision bigint, workspace_data jsonb, allow_demo_reset boolean)
 returns bigint language plpgsql security definer set search_path = ''
 as $$
@@ -815,6 +910,9 @@ begin
     else
       workspace_data := scoped_data;
     end if;
+  end if;
+  if not allow_demo_reset then
+    workspace_data := public.quote_studio_guard_milestones(old_data, workspace_data);
   end if;
   if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','')
     and old_data->'settings' ? 'expenseGuide' and not workspace_data->'settings' ? 'expenseGuide' then
@@ -1139,12 +1237,15 @@ begin
   if ctx='real' then select w.data into previous from public.quote_studio_workspace w where w.id and w.revision=expected_revision;
   else select w.data into previous from public.quote_studio_demo_workspace w where w.id and w.revision=expected_revision; end if;
   if previous is null then raise exception 'Workspace changed; reload before restoring' using errcode='40001'; end if;
+  if not public.quote_studio_milestone_approver(previous->'settings') then
+    raise exception 'Only a Super admin can restore a business backup while Super admins are set' using errcode='42501';
+  end if;
   select coalesce(jsonb_object_agg(setting.key,setting.value),'{}'::jsonb) into preserved_settings
     from jsonb_each(coalesce(previous->'settings','{}'::jsonb)) setting
-    where setting.key=any(array['roleAssignments','googleDriveClientId']);
+    where setting.key=any(array['roleAssignments','googleDriveClientId','superAdminUsers']);
   reset_id := 'restore-' || pg_catalog.gen_random_uuid()::text;
   workspace_data := workspace_data || jsonb_build_object('workspaceResetId',reset_id,'bookkeepingResetId',reset_id,
-    'settings',((workspace_data->'settings') - array['roleAssignments','googleDriveClientId']) || preserved_settings);
+    'settings',((workspace_data->'settings') - array['roleAssignments','googleDriveClientId','superAdminUsers']) || preserved_settings);
   return public.quote_studio_save_workspace_internal(expected_revision,workspace_data,true);
 end;
 $$;

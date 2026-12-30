@@ -1381,3 +1381,77 @@ test('WhatsApp messages are service-only and delivery status only moves forward'
   assert.deepEqual(await status(), {status:'read', error:null});
   await assert.rejects(db.query("insert into public.quote_studio_whatsapp_messages (wa_message_id, direction, contact, kind, body, status) values ('wamid.1','in','919876543210','inbound','dup','received')"), /duplicate key/);
 });
+
+test('project milestone changes and approvals are enforced for Super admins on the server', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const boss = '55555555-5555-4555-8555-555555555555';
+  const deputy = '66666666-6666-4666-8666-666666666666';
+  const designer = '77777777-7777-4777-8777-777777777777';
+  for (const [id, username, role] of [[boss, 'boss', 'admin'], [deputy, 'deputy', 'admin'], [designer, 'maya', 'designer']]) {
+    await db.query('insert into auth.users values ($1)', [id]);
+    await db.query("insert into public.quote_studio_members values ($1,'real',$2,true)", [id, role]);
+    await db.query('insert into public.quote_studio_users values ($1,$2)', [id, username]);
+  }
+  const entry = (id, milestoneId, workPercent, extra = {}) => ({ id, date: '2026-12-01', at: `2026-12-01T00:00:0${id.length % 10}.000Z`,
+    milestoneId, milestoneLabel: `${milestoneId} - Stage`, workPercent, note: '', ...extra });
+  const request = (status, extra = {}) => ({ ...entry('req', 'P2', 40), at: '2026-12-02T00:00:00.000Z', date: '2026-12-02',
+    approval: { reason: 'Client signed off 3D', checklist: [{ item: '3D sign-off', done: true }], requestedBy: 'maya', approvedBy: '', approvedAt: '' },
+    status, decidedBy: '', decidedAt: '', decisionNote: '', ...extra });
+  const project = (history, requests, id = 'villa') => ({ id, name: 'Villa', progress: { history, deletedIds: [], ...(requests ? { requests } : {}) } });
+  const workspace = { workspaceResetId: '', quotes: [], invoices: [], customers: [], projects: [project([entry('h1', 'P1', 10)])],
+    settings: { superAdminUsers: ['boss'], projectMilestones: [{ id: 'P0', name: 'Bidding', workPercent: 0 },
+      { id: 'P1', name: 'Design', workPercent: 10 }, { id: 'P2', name: 'Procurement', workPercent: 40 }] } };
+  await db.query('insert into public.quote_studio_workspace(id,revision,data) values(true,1,$1)', [JSON.stringify(workspace)]);
+  await asUser(db, admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"projects":"edit"}')`);
+  let revision = 1;
+  const current = async () => { await db.exec('reset role'); return (await db.query('select data from public.quote_studio_workspace')).rows[0].data; };
+  const save = async (user, data) => {
+    await asUser(db, user);
+    const result = await db.query('select public.quote_studio_save_workspace($1,$2::jsonb) revision', [revision, JSON.stringify(data)]);
+    revision = result.rows[0].revision;
+  };
+  const designerSave = (projects) => save(designer, { projects });
+
+  await assert.rejects(designerSave([project([entry('h1', 'P1', 10), entry('h2', 'P2', 40)])]), /Only a Super admin can change a project milestone/);
+  await assert.rejects(designerSave([{ ...project([]), progress: { history: [], deletedIds: ['h1'] } }]), /Only a Super admin can change a project milestone/);
+  await assert.rejects(designerSave([project([entry('h1', 'P1', 10)]), project([entry('h3', 'P2', 40)], null, 'new')]), /past the first milestone/);
+  await assert.rejects(designerSave([project([entry('h1', 'P1', 10)], [request('approved', { decidedBy: 'maya' })])]), /must wait for Super admin approval/);
+  await assert.rejects(designerSave([project([entry('h1', 'P1', 10),
+    { ...entry('h4', 'P1', 15), approval: { ...request('pending').approval, approvedBy: 'maya' } }])]), /record an approved milestone change/);
+  await designerSave([project([entry('h1', 'P1', 10), entry('h5', 'P1', 20)], [request('pending')]), project([], null, 'new')]);
+  const pending = (await current()).projects;
+  assert.equal(pending[0].progress.requests[0].status, 'pending');
+
+  const approved = [project([...pending[0].progress.history, { ...entry('req', 'P2', 40), date: '2026-12-02', at: '2026-12-03T00:00:00.000Z',
+    approval: { ...request('pending').approval, approvedBy: 'boss', approvedAt: '2026-12-03T00:00:00.000Z' } }],
+  [request('approved', { decidedBy: 'boss', decidedAt: '2026-12-03T00:00:00.000Z' })]), pending[1]];
+  await assert.rejects(designerSave(approved), /Only a Super admin/);
+  const latest = await current();
+  await assert.rejects(save(deputy, { ...latest, projects: approved }), /Only a Super admin/);
+  await save(deputy, { ...latest, settings: { ...latest.settings, superAdminUsers: ['deputy'], companyName: 'Kept change' } });
+  assert.deepEqual((await current()).settings.superAdminUsers, ['boss']);
+  assert.equal((await current()).settings.companyName, 'Kept change');
+  await asUser(db, deputy);
+  const backup = { version: 1, sampleData: false, ledgerEnabled: false, nextSequence: 1, nextInvoiceSequence: 1, bookkeeping: null,
+    inventory: { items: [], movements: [] }, settings: { packages: [], items: [], superAdminUsers: [] },
+    ...Object.fromEntries(['quotes', 'invoices', 'customers', 'leads', 'projects', 'accountingEntries', 'ledgerAccounts', 'ledgerJournals',
+      'ledgerVendors', 'hrEvents', 'activityLog', 'deletedQuoteIds', 'approvedQuoteDeletions', 'deletedInvoiceIds', 'deletedCustomerIds',
+      'deletedLeadIds', 'deletedProjectIds', 'deletedAccountingEntryIds', 'deletedActivityIds', 'deletedCatalogItemIds'].map((key) => [key, []])) };
+  await assert.rejects(db.query('select public.quote_studio_restore_workspace($1,$2::jsonb,$3,$4)', [revision, JSON.stringify(backup), deputy, 'real']),
+    /Only a Super admin can restore/);
+
+  const beforeApproval = await current();
+  await save(boss, { ...beforeApproval, projects: approved });
+  const decided = (await current()).projects[0];
+  assert.equal(decided.progress.requests[0].status, 'approved');
+  assert.equal(decided.progress.history.at(-1).milestoneId, 'P2');
+
+  await db.exec('reset role');
+  await db.query('update public.quote_studio_members set active = false where user_id = $1', [boss]);
+  const fallback = await current();
+  await save(deputy, { ...fallback, projects: [project([...decided.progress.history,
+    entry('h6', 'P1', 12, { date: '2026-12-04', at: '2026-12-04T00:00:00.000Z' })], decided.progress.requests), fallback.projects[1]] });
+  assert.equal((await current()).projects[0].progress.history.at(-1).milestoneId, 'P1');
+});

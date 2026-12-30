@@ -6,6 +6,9 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
   }
   let users = [], roles = [], loaded = false, loading = false, error = '';
   let owner = '', generation = 0;
+  // Lets the app ignore Super admin flags of deleted, deactivated or demoted accounts, as the server does.
+  window.quoteStudioActiveAdmins = () => loaded ? users.filter((user) => user.role === 'admin' && user.active !== false && user.username)
+    .map((user) => String(user.username).toLowerCase()) : null;
   const identity = () => `${workspace()}:${userId()}`;
   const refresh = async () => {
     const requestOwner = identity(), requestGeneration = ++generation;
@@ -40,7 +43,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
         : `<select class="form-control" name="role" required>${roleOptions(user.role || 'designer')}</select>`}</label>
       <label class="field-group"><span class="field-label">Account access</span>${own ? '<input type="hidden" name="active" value="on">Your Admin account stays active.'
         : `<span><input type="checkbox" name="active" ${user.active !== false ? 'checked' : ''}> Active</span>`}</label>
-      ${user.user_id && (own || user.role === 'admin') && window.quoteStudioSuperAdmins ? `<label class="field-group"><span class="field-label">Milestone approvals</span><span><input type="checkbox" name="superAdmin" ${window.quoteStudioSuperAdmins.list().includes(String(user.username || '').toLowerCase()) ? 'checked' : ''}> Super admin (approves project milestone changes)</span></label>` : ''}
+      ${user.user_id && (own || user.role === 'admin') && window.quoteStudioSuperAdmins ? `<label class="field-group"><span class="field-label">Milestone approvals</span><span><input type="checkbox" name="superAdmin" ${window.quoteStudioSuperAdmins.list().includes(String(user.username || '').toLowerCase()) ? 'checked' : ''} ${window.quoteStudioSuperAdmins.canEdit?.() === false ? 'disabled' : ''}> Super admin (approves project milestone changes)</span>${window.quoteStudioSuperAdmins.canEdit?.() === false ? '<span class="field-help">Only a Super admin can change this.</span>' : ''}</label>` : ''}
       <button class="button button-secondary" type="submit" ${!loaded || loading ? 'disabled' : ''}>${user.user_id ? 'Save user' : 'Create user'}</button>
       ${user.user_id && !own ? `<button class="button button-danger" type="button" data-cloud-user-delete="${escapeHtml(user.user_id)}" ${!loaded || loading ? 'disabled' : ''}>Delete user</button>` : ''}
     </form>`;
@@ -109,7 +112,7 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
           const result = await client.configureUser({action:'delete',userId:targetId});
           if (result?.deleted !== true || result.userId !== targetId) throw new Error('User deletion was not confirmed. Refresh the user list before retrying.');
           if (requestOwner !== identity() || !isAdmin()) return;
-          if (user.username) window.quoteStudioSuperAdmins?.set(user.username, false);
+          if (user.username && window.quoteStudioSuperAdmins?.canEdit?.() !== false) window.quoteStudioSuperAdmins?.set(user.username, false);
           showToast('User permanently deleted. Business history was retained.');
           await refresh();
         } catch (failure) {
@@ -153,7 +156,8 @@ window.installQuoteStudioUsers = ({client,userId,workspace,isAdmin}) => {
           form.querySelector('[name="password"]').value = '';
           setPasswordVisible(form, false);
           let superAdminNote = '';
-          if (form.querySelector('[name="superAdmin"]') && window.quoteStudioSuperAdmins) {
+          const superAdminInput = form.querySelector('[name="superAdmin"]');
+          if (superAdminInput && !superAdminInput.disabled && window.quoteStudioSuperAdmins) {
             const previousName = String(users.find((entry) => entry.user_id === targetId)?.username || '').toLowerCase();
             const flagged = values.get('superAdmin') === 'on' && values.get('role') === 'admin';
             if (previousName && previousName !== username) window.quoteStudioSuperAdmins.set(previousName, false);

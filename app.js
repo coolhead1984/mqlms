@@ -769,11 +769,13 @@ function normalizeSuperAdminUsers(value) {
   return [...new Set(value.map((name) => name.trim().toLocaleLowerCase()))].sort();
 }
 
-// Super admins approve milestone changes. Until one is flagged, every Admin can approve.
+// Super admins approve milestone changes. Until one is flagged (or when no flagged account is still an active Admin), every Admin can approve.
 function isMilestoneApprover(settings = state.settings) {
   if (roleForSettings(settings) !== 'admin') return false;
   let approvers = [];
   try { approvers = normalizeSuperAdminUsers(settings.superAdminUsers); } catch { return false; }
+  const activeAdmins = typeof window.quoteStudioActiveAdmins === 'function' ? window.quoteStudioActiveAdmins() : null;
+  if (Array.isArray(activeAdmins)) approvers = approvers.filter((name) => activeAdmins.includes(name));
   if (!approvers.length) return true;
   return [driveAccountName, driveAccountEmail].some((name) => approvers.includes(String(name || '').trim().toLocaleLowerCase()));
 }
@@ -11858,10 +11860,14 @@ function decideMilestoneRequest(projectId, requestId, approve) {
 
 // Settings › Users flags an Admin username as Super admin (milestone approver).
 function setSuperAdminUser(username, enabled) {
-  if (currentRole() !== 'admin') return showToast('Only an Admin can change Super admins.', true);
   const name = String(username || '').trim().toLocaleLowerCase();
   const current = normalizeSuperAdminUsers(state.settings.superAdminUsers);
   if (!name || current.includes(name) === Boolean(enabled)) return true;
+  // Mirrors the server: once Super admins exist, only one of them can change the list.
+  if (currentRole() !== 'admin' || !isMilestoneApprover()) {
+    showToast('Only a Super admin can change who approves milestone changes.', true);
+    return false;
+  }
   const previous = state.settings;
   state.settings = { ...previous, superAdminUsers: normalizeSuperAdminUsers(enabled ? [...current, name] : current.filter((entry) => entry !== name)),
     updatedAt: new Date().toISOString() };
@@ -11873,6 +11879,7 @@ function setSuperAdminUser(username, enabled) {
 }
 window.quoteStudioSuperAdmins = {
   list: () => normalizeSuperAdminUsers(state.settings.superAdminUsers),
+  canEdit: () => currentRole() === 'admin' && isMilestoneApprover(),
   set: setSuperAdminUser
 };
 
@@ -16710,6 +16717,10 @@ function saveProjectFromForm() {
     progress = normalizeProjectProgress({ history, deletedIds: [...saved.deletedIds,
       ...saved.history.filter((entry) => !history.some((item) => item.id === entry.id)).map((entry) => entry.id)],
       requests: [...(saved.requests || []), ...projectDraftRequests, ...requestedNow] });
+    const savedMilestone = existing ? projectProgressState(existing).milestoneId : projectMilestoneLabels()[0].id;
+    if (!isMilestoneApprover() && projectProgressState({ progress }).milestoneId !== savedMilestone) {
+      throw new Error('Removing that update would change the project milestone. Only a Super admin can change a milestone; record the new milestone to send it for approval.');
+    }
   } catch (error) {
     showToast(error instanceof Error ? error.message : 'Project progress could not be validated.', true);
     return;

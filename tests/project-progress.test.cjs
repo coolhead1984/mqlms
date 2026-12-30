@@ -385,6 +385,60 @@ test('a milestone change by anyone but the Super admin waits for approval with i
   assert.equal(result.mergedHistory, 1);
 });
 
+test('only an active Super admin changes approvers or reverts a milestone by removing updates', () => {
+  const context = appContext();
+  context.HTMLFormElement = class {
+    constructor() {
+      this.elements = { namedItem: (name) => ({ progressMilestone: { value: 'P1' }, progressPercent: { value: '10' } })[name] || null };
+    }
+    reportValidity() { return true; }
+    querySelectorAll() { return []; }
+  };
+  context.FormData = class {
+    get(name) { return { name: 'Villa', clientName: 'Client', phone: '1234567890', estimatedCost: '100' }[name] || ''; }
+    has() { return false; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    saveState = () => true;
+    let lastMessage = '';
+    showToast = (message) => { lastMessage = message; };
+    state.settings.superAdminUsers = ['boss'];
+    driveAccountName = 'deputy';
+    const entry = (id, milestoneId, workPercent, at) => ({ id, date: '2026-01-01', at, milestoneId, milestoneLabel: milestoneId, workPercent, note: '' });
+    state.projects = [{ id: 'villa', name: 'Villa', clientName: 'Client', phone: '1234567890', status: 'active', updatedAt: '2026-01-01T00:00:00.000Z',
+      internalCostEstimate: 100, progress: normalizeProjectProgress({ history: [entry('h1', 'P1', 10, 'a'), entry('h2', 'P2', 40, 'b')], deletedIds: [] }) }];
+    const deputyApproves = isMilestoneApprover();
+    const noChange = setSuperAdminUser('boss', true);
+    const blockedFlag = setSuperAdminUser('deputy', true);
+    const listAfterBlock = state.settings.superAdminUsers.join();
+    const form = new HTMLFormElement();
+    document.getElementById = (id) => id === 'projectForm' ? form : null;
+    validateDateFields = () => true;
+    editingProjectId = 'villa';
+    projectDraftProgress = [state.projects[0].progress.history[0]];
+    projectDraftRequests = [];
+    projectDraftPayments = [];
+    saveProjectFromForm();
+    const removal = lastMessage;
+    const keptMilestone = projectProgressState(state.projects[0]).milestoneId;
+    window.quoteStudioActiveAdmins = () => ['deputy'];
+    const fallbackApproves = isMilestoneApprover();
+    const fallbackFlag = setSuperAdminUser('deputy', true);
+    return JSON.stringify({ deputyApproves, noChange, blockedFlag, listAfterBlock, removal, keptMilestone, fallbackApproves, fallbackFlag,
+      listAfterFallback: state.settings.superAdminUsers.join() });
+  })()`, context));
+  assert.equal(result.deputyApproves, false);
+  assert.equal(result.noChange, true);
+  assert.equal(result.blockedFlag, false);
+  assert.equal(result.listAfterBlock, 'boss');
+  assert.match(result.removal, /Removing that update would change the project milestone/);
+  assert.equal(result.keptMilestone, 'P2');
+  assert.equal(result.fallbackApproves, true);
+  assert.equal(result.fallbackFlag, true);
+  assert.equal(result.listAfterFallback, 'boss,deputy');
+});
+
 test('merging two copies of a project keeps updates from both and removals from either', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {
