@@ -348,3 +348,52 @@ test('quick quotation builds library lines for a new customer and quick invoice 
   assert.equal(result.started, true);
   assert.equal(result.converted, true);
 });
+
+test('the phone app limits each role to its mobile sections and quick entries', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    ${sampleSetup}
+    hasPermission = () => true;
+    window.matchMedia = () => ({ matches: true });
+    let role = 'admin';
+    currentRole = () => role;
+    window.quoteStudioSiteWorkAvailable = () => true;
+    currentView = 'dashboard';
+    const admin = phoneAppProfile();
+    const adminSheets = phoneQuickActions().map((entry) => entry.sheet);
+    const dashboard = renderPhoneDashboard(admin);
+    renderPhoneTabbar(admin);
+    const tabbar = document.getElementById('phoneTabbar').innerHTML;
+    const invoice = phoneDueInvoices()[0].invoice;
+    const paymentSheet = renderPhoneQuickForm('payment', invoice.id);
+    role = 'sales';
+    const sales = phoneAppProfile();
+    role = 'site_engineer';
+    const site = phoneAppProfile();
+    window.quoteStudioSiteWorkAvailable = () => false;
+    const demoSite = phoneAppProfile();
+    role = 'designer';
+    const designer = phoneAppProfile();
+    const unavailable = renderPhoneUnavailable();
+    window.matchMedia = () => ({ matches: false });
+    const tablet = phoneAppProfile();
+    return JSON.stringify({ admin, adminSheets, dashboard, tabbar, invoiceId: invoice.id, paymentSheet, sales, site, demoSite, designer, unavailable, tablet });
+  })()`, context));
+  assert.deepEqual(result.admin.views, ['dashboard', 'leads', 'site-work', 'reports']);
+  assert.deepEqual([...new Set(result.adminSheets)].sort(), ['expense', 'lead', 'payment']);
+  assert.match(result.dashboard, /phone-dash-action is-payment[^]*Customer payment/);
+  assert.match(result.dashboard, /phone-dash-action is-expense[^]*Add expense/);
+  assert.match(result.dashboard, new RegExp(`data-quick="payment" data-invoice-id="${result.invoiceId}"`));
+  assert.match(result.tabbar, /data-nav="dashboard"[^]*phone-tab-add[^]*data-nav="reports"/);
+  assert.match(result.tabbar, /class="phone-tab is-active" type="button" data-nav="dashboard" aria-current="page"/);
+  assert.doesNotMatch(result.tabbar, /data-nav="(quotes|invoices|projects|bookkeeping|settings)"/);
+  assert.match(result.paymentSheet, new RegExp(`value="${result.invoiceId}" selected`));
+  assert.deepEqual(result.sales.views, ['leads']);
+  assert.deepEqual(result.sales.sheets, ['lead']);
+  assert.deepEqual(result.site.views, ['site-work']);
+  assert.equal(result.site.home, 'site-work');
+  assert.deepEqual(result.demoSite.views, []);
+  assert.deepEqual(result.designer.views, []);
+  assert.match(result.unavailable, /Use a laptop or tablet[^]*As a Designer/);
+  assert.equal(result.tablet, null);
+});

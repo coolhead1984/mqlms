@@ -10832,3 +10832,442 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
 
 /* Phone-only extras inside list cells (for example the amount beside a status); shown only in compact phone rows. */
 .phone-row-only { display: none; }
+
+/* NEXORA mobile app: a separate role-based phone shell (body.phone-app, phones only). */
+.phone-tabbar,
+.phone-account-button {
+  display: none;
+}
+
+@media screen and (max-width: 767.98px) {
+  html body.phone-app .application .sidebar,
+  html body.phone-app .application .mobile-nav-backdrop,
+  html body.phone-app .application .mobile-menu-button,
+  html body.phone-app .application .mobile-bottom-nav,
+  html body.phone-app .application .phone-quick-fab,
+  html body.phone-app .application #newLeadAction,
+  html body.phone-app .application #newQuoteAction,
+  html body.phone-app .application #webSignOutAction,
+  html body.phone-app .application .account-name,
+  html body.phone-app .application .wa-badge,
+  html body.phone-app .application .breadcrumb > span:not(:last-child),
+  html body.phone-app .application .page-content .page-heading h1,
+  html body.phone-app .application .page-content .mobile-export-details,
+  html body.phone-app .application .page-content .lead-insights {
+    display: none;
+  }
+
+  html body.phone-app .application .page-content .page-heading {
+    justify-content: flex-end;
+  }
+
+  html body.phone-app .application .main-area {
+    margin-left: 0;
+  }
+
+  html body.phone-app .application .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: grid;
+    min-height: 56px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid rgb(31 42 55 / 6%);
+    background: rgb(255 255 255 / 88%);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    backdrop-filter: saturate(1.6) blur(14px);
+  }
+
+  html body.phone-app .application .topbar .breadcrumb {
+    color: var(--ink);
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+  }
+
+  html body.phone-app .application .topbar .breadcrumb > span:last-child {
+    display: inline;
+  }
+
+  html body.phone-app .application .topbar-right,
+  html body.phone-app .application .topbar-right:has(> .button:not([hidden])) {
+    grid-column: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  html body.phone-app .application #storageStatus {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: 0;
+  }
+
+  html body.phone-app .application #storageStatus .local-dot {
+    width: 9px;
+    height: 9px;
+  }
+
+  html body.phone-app .application .phone-account-button:not([hidden]) {
+    display: grid;
+    width: 38px;
+    height: 38px;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--gold), var(--gold-dark));
+    box-shadow: 0 4px 12px rgb(31 42 55 / 18%);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+  }
+
+  html body.phone-app .application .page-content {
+    padding: 14px 14px calc(96px + env(safe-area-inset-bottom));
+  }
+
+  html body.phone-app .application .phone-tabbar:not([hidden]) {
+    position: fixed;
+    right: 12px;
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    left: 12px;
+    z-index: 40;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    min-height: 64px;
+    padding: 6px 6px;
+    border: 1px solid rgb(255 255 255 / 70%);
+    border-radius: 24px;
+    background: rgb(255 255 255 / 92%);
+    box-shadow: 0 10px 30px rgb(31 42 55 / 16%);
+    -webkit-backdrop-filter: saturate(1.6) blur(16px);
+    backdrop-filter: saturate(1.6) blur(16px);
+  }
+
+  html body.phone-app .application .phone-tab {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 16px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    transition: color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
+  }
+
+  html body.phone-app .application .phone-tab svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.8;
+  }
+
+  html body.phone-app .application .phone-tab.is-active {
+    background: var(--gold-pale);
+    color: var(--gold-dark);
+  }
+
+  html body.phone-app .application .phone-tab:active {
+    transform: scale(0.92);
+  }
+
+  html body.phone-app .application .phone-tab-add {
+    color: var(--ink);
+  }
+
+  html body.phone-app .application .phone-tab-add-circle {
+    display: grid;
+    width: 48px;
+    height: 48px;
+    margin-top: -24px;
+    place-items: center;
+    border: 4px solid #fff;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--gold), var(--gold-dark));
+    box-shadow: 0 8px 18px rgb(31 42 55 / 24%);
+    color: #fff;
+  }
+
+  html body.phone-app .application .phone-tab-add-circle svg {
+    stroke-width: 2.4;
+  }
+
+  /* Admin Home */
+  html body.phone-app .application .phone-dash {
+    display: grid;
+    gap: 14px;
+  }
+
+  html body.phone-app .application .phone-dash-hero {
+    padding: 18px 18px 20px;
+    border-radius: 22px;
+    background: radial-gradient(circle at 100% 0, rgb(255 255 255 / 14%), transparent 55%), linear-gradient(140deg, #1f2a37, #33404f);
+    box-shadow: 0 10px 26px rgb(31 42 55 / 22%);
+    color: #fff;
+  }
+
+  html body.phone-app .application .phone-dash-hero p {
+    margin: 0;
+    color: rgb(255 255 255 / 72%);
+    font-size: 13px;
+  }
+
+  html body.phone-app .application .phone-dash-hero h1 {
+    margin: 4px 0 6px;
+    color: #fff;
+    font-size: 22px;
+    line-height: 1.2;
+  }
+
+  html body.phone-app .application .phone-dash-hero span {
+    color: var(--gold);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  html body.phone-app .application .phone-dash-figures {
+    display: grid;
+    grid-auto-columns: minmax(140px, 1fr);
+    grid-auto-flow: column;
+    gap: 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  html body.phone-app .application .phone-dash-figure,
+  html body.phone-app .application .phone-dash-figure button {
+    display: grid;
+    gap: 4px;
+    text-align: left;
+  }
+
+  html body.phone-app .application .phone-dash-figure {
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: #fff;
+  }
+
+  html body.phone-app .application .phone-dash-figure button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+  }
+
+  html body.phone-app .application .phone-dash-figure small {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  html body.phone-app .application .phone-dash-figure strong {
+    overflow: hidden;
+    color: var(--ink);
+    font-size: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body.phone-app .application .phone-dash-figure.is-negative strong {
+    color: var(--red);
+  }
+
+  html body.phone-app .application .phone-dash-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  html body.phone-app .application .phone-dash-action {
+    display: grid;
+    min-height: 128px;
+    align-content: space-between;
+    justify-items: start;
+    gap: 6px;
+    padding: 14px;
+    border: 0;
+    border-radius: 20px;
+    color: #fff;
+    text-align: left;
+    transition: transform 0.2s ease;
+  }
+
+  html body.phone-app .application .phone-dash-action:active {
+    transform: scale(0.96);
+  }
+
+  html body.phone-app .application .phone-dash-action.is-payment {
+    background: linear-gradient(145deg, #2f8f63, #1f6e4b);
+  }
+
+  html body.phone-app .application .phone-dash-action.is-expense {
+    background: linear-gradient(145deg, #c0703a, #9c5527);
+  }
+
+  html body.phone-app .application .phone-dash-action .phone-action-icon {
+    background: rgb(255 255 255 / 20%);
+    color: #fff;
+  }
+
+  html body.phone-app .application .phone-dash-action strong {
+    font-size: 16px;
+    line-height: 1.2;
+  }
+
+  html body.phone-app .application .phone-dash-action small {
+    color: rgb(255 255 255 / 82%);
+    font-size: 12px;
+    line-height: 1.3;
+  }
+
+  html body.phone-app .application .phone-dash-list {
+    padding: 14px 6px 6px;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: #fff;
+  }
+
+  html body.phone-app .application .phone-dash-list h2 {
+    margin: 0 10px 6px;
+    font-size: 15px;
+  }
+
+  html body.phone-app .application .phone-dash-list p {
+    margin: 0 10px 10px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  html body.phone-app .application .phone-dash-list ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  html body.phone-app .application .phone-dash-row {
+    display: flex;
+    width: 100%;
+    min-height: 56px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 0;
+    border-top: 1px solid rgb(31 42 55 / 6%);
+    background: transparent;
+    color: var(--ink);
+    text-align: left;
+  }
+
+  html body.phone-app .application .phone-dash-list li:first-child .phone-dash-row {
+    border-top: 0;
+  }
+
+  html body.phone-app .application .phone-dash-row:active {
+    border-radius: 14px;
+    background: var(--gold-pale);
+  }
+
+  html body.phone-app .application .phone-dash-row > span:first-child {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  html body.phone-app .application .phone-dash-row strong {
+    overflow: hidden;
+    font-size: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body.phone-app .application .phone-dash-row small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  html body.phone-app .application .phone-dash-row small.is-overdue {
+    color: var(--red);
+  }
+
+  html body.phone-app .application .phone-dash-row em {
+    flex: 0 0 auto;
+    color: var(--gold-dark);
+    font-size: 13px;
+    font-style: normal;
+    font-weight: 800;
+  }
+
+  /* Account sheet */
+  html body.phone-app .application .phone-account-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 4px 0 12px;
+    padding: 14px;
+    border-radius: 18px;
+    background: var(--gold-pale);
+  }
+
+  html body.phone-app .application .phone-account-avatar {
+    display: grid;
+    width: 48px;
+    height: 48px;
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--gold), var(--gold-dark));
+    color: #fff;
+    font-weight: 800;
+  }
+
+  html body.phone-app .application .phone-account-card div {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  html body.phone-app .application .phone-account-card strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html body.phone-app .application .phone-account-card small {
+    color: var(--muted);
+  }
+
+  html body.phone-app .application .phone-sign-out {
+    width: 100%;
+    min-height: 56px;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 8px 14px;
+    font-size: 14px;
+  }
+
+  html body.phone-app .application .page-content .phone-unavailable {
+    margin-top: 18vh;
+  }
+}

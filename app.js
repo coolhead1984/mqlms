@@ -4147,7 +4147,16 @@ function updateNavigation() {
   newQuoteAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('quotes.edit');
   newLeadAction.hidden = !driveHistoryReady || !navigator.onLine || !hasPermission('leads.edit');
   const phoneQuickFab = document.getElementById('phoneQuickFab');
-  if (phoneQuickFab) phoneQuickFab.hidden = currentView === 'builder' || !phoneQuickActions().length;
+  const phone = phoneAppProfile();
+  if (phoneQuickFab) phoneQuickFab.hidden = Boolean(phone) || currentView === 'builder' || !phoneQuickActions().length;
+  document.body?.classList?.toggle('phone-app', Boolean(phone));
+  const phoneShellWasShown = phoneShellShown;
+  renderPhoneTabbar(phone);
+  const phoneAccount = document.getElementById('phoneAccountButton');
+  if (phoneAccount && (phone || phoneShellWasShown)) {
+    phoneAccount.hidden = !phone;
+    phoneAccount.textContent = phone ? phoneAccountInitials() : '';
+  }
   markPhoneFabDuplicates();
 }
 
@@ -4181,6 +4190,11 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   currentView = view === requestedView || (requestedView === 'invoice-conversion' && view === 'invoice')
     ? view
     : 'dashboard';
+  const phone = phoneAppProfile();
+  if (phone && !phone.views.includes(currentView)) {
+    if (phone.views.length && view === requestedView && requestedView !== 'dashboard') showToast('This section opens on a laptop or tablet.', true);
+    currentView = phone.home || 'dashboard';
+  }
   if (currentView !== 'accounting') editingAccountingEntryId = '';
   if (currentView === 'builder') {
     const saved = state.quotes.find((entry) => entry.id === state.currentQuoteId);
@@ -4265,7 +4279,9 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   }[currentView];
   breadcrumbMarkup(viewTitle);
 
-  if (isPhoneScreen() && PHONE_LAPTOP_VIEWS.includes(currentView) && driveHistoryReady && navigator.onLine) pageContent.innerHTML = renderPhoneLaptopNotice();
+  if (phone && !phone.views.length) pageContent.innerHTML = renderPhoneUnavailable();
+  else if (phone && currentView === 'dashboard') pageContent.innerHTML = renderPhoneDashboard(phone);
+  else if (isPhoneScreen() && PHONE_LAPTOP_VIEWS.includes(currentView) && driveHistoryReady && navigator.onLine) pageContent.innerHTML = renderPhoneLaptopNotice();
   else if (currentView === 'dashboard') pageContent.innerHTML = renderDashboard();
   else if (currentView === 'reports') pageContent.innerHTML = renderReports();
   else if (currentView === 'bookkeeping') pageContent.innerHTML = renderBookkeeping();
@@ -8843,6 +8859,119 @@ const PHONE_ICONS = {
 // Views that need a larger screen; phones show a notice and keep quick entry sheets instead.
 const PHONE_LAPTOP_VIEWS = ['settings', 'catalog', 'stock-library', 'bookkeeping'];
 const PHONE_HOME_ACTIONS = ['quote', 'invoice', 'payment', 'income', 'expense', 'lead', 'update'];
+// Phones (< 768 px) run a separate, reduced app: each role sees only these sections and quick entries.
+// Roles not listed (for example Designer) are asked to use a laptop or tablet. Larger screens are unchanged.
+const PHONE_APP_ROLES = {
+  admin: { views: ['dashboard', 'leads', 'site-work', 'reports'], sheets: ['expense', 'payment', 'lead'] },
+  sales: { views: ['leads'], sheets: ['lead'] },
+  site_engineer: { views: ['site-work'], sheets: [] }
+};
+const PHONE_TABS = [['dashboard', 'Home', 'home'], ['leads', 'Leads', 'leads'], ['site-work', 'Site', 'site'], ['reports', 'Reports', 'reports']];
+const PHONE_ROLE_LABELS = { admin: 'Admin', sales: 'Sales', site_engineer: 'Site engineer', designer: 'Designer', accountant: 'Accountant', auditor: 'Auditor', viewer: 'Viewer' };
+Object.assign(PHONE_ICONS, {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  leads: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1zM16 5.5a3 3 0 0 1 0 5.8M17 14a4.5 4.5 0 0 1 3.5 4.4v.6h-3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>'
+});
+
+function phoneAppProfile() {
+  if (!driveHistoryReady || !navigator.onLine || !isPhoneScreen()) return null;
+  const role = currentRole();
+  const views = (PHONE_APP_ROLES[role]?.views || []).filter((view) => view === 'site-work'
+    ? Boolean(window.quoteStudioSiteWorkAvailable?.()) : hasPermission(permissionForView(view)));
+  return { role, views, home: views[0] || '', sheets: PHONE_APP_ROLES[role]?.sheets || [] };
+}
+
+function phoneAccountInitials() {
+  const name = String(driveAccountName || driveAccountEmail || '').replace(/@.*/, '').trim();
+  const parts = name.split(/[\s._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] || '') + (parts[1]?.[0] || '')).toUpperCase() || '•';
+}
+
+let phoneShellShown = false;
+
+function renderPhoneTabbar(phone) {
+  const bar = document.getElementById('phoneTabbar');
+  if (!bar || (!phone && !phoneShellShown)) return;
+  phoneShellShown = Boolean(phone);
+  const tabs = phone ? PHONE_TABS.filter(([view]) => phone.views.includes(view)) : [];
+  const add = phone ? phoneQuickActions().filter((entry) => ['expense', 'payment'].includes(entry.sheet)) : [];
+  bar.hidden = tabs.length + (add.length ? 1 : 0) < 2;
+  if (bar.hidden) {
+    bar.innerHTML = '';
+    return;
+  }
+  const tab = ([view, label, icon]) => `<button class="phone-tab${currentView === view ? ' is-active' : ''}" type="button" data-nav="${view}"${currentView === view ? ' aria-current="page"' : ''}>
+    <svg viewBox="0 0 24 24" aria-hidden="true">${PHONE_ICONS[icon]}</svg><span>${label}</span></button>`;
+  const middle = Math.ceil(tabs.length / 2);
+  bar.innerHTML = [...tabs.slice(0, middle).map(tab),
+    add.length ? `<button class="phone-tab phone-tab-add" type="button" data-action="phone-quick-menu" aria-label="Add expense or payment">
+      <span class="phone-tab-add-circle"><svg viewBox="0 0 24 24" aria-hidden="true">${PHONE_ICONS.plus}</svg></span><span>Add</span></button>` : '',
+    ...tabs.slice(middle).map(tab)].join('');
+}
+
+function renderPhoneAccountMenu() {
+  const role = currentRole();
+  const signOut = document.getElementById('webSignOutAction');
+  return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>Account</h2></header>
+    <div class="phone-account-card"><span class="phone-account-avatar" aria-hidden="true">${escapeHtml(phoneAccountInitials())}</span>
+      <div><strong>${escapeHtml(driveAccountName || driveAccountEmail || 'Signed in')}</strong><small>${escapeHtml(PHONE_ROLE_LABELS[role] || role)} · NEXORA mobile</small></div></div>
+    ${signOut ? `<button class="phone-action phone-sign-out" type="button" data-web-sign-out><span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS.signout}</svg></span><span>Sign out</span></button>` : ''}
+    <p class="phone-more-note">Quotations, invoices, projects, bookkeeping and settings open on a laptop or tablet.</p>`;
+}
+
+function renderPhoneUnavailable() {
+  const role = currentRole();
+  const signOut = document.getElementById('webSignOutAction');
+  const message = role === 'site_engineer'
+    ? 'Site work is available only in the real workspace. Sign in to it, or use a laptop or tablet.'
+    : `NEXORA mobile is for Admins, Sales and Site engineers. As ${/^[aeiou]/i.test(PHONE_ROLE_LABELS[role] || role) ? 'an' : 'a'} ${escapeHtml(PHONE_ROLE_LABELS[role] || role)}, please use a laptop or tablet.`;
+  return `<section class="phone-laptop-notice phone-unavailable">
+    <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg></span>
+    <h1>Use a laptop or tablet</h1>
+    <p>${message}</p>
+    ${signOut ? '<button class="button button-secondary" type="button" data-web-sign-out>Sign out</button>' : ''}
+  </section>`;
+}
+
+// The Admin phone Home: a few headline figures, the two money entries and today's follow-ups and dues.
+function renderPhoneDashboard(phone = phoneAppProfile()) {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const firstName = String(driveAccountName || '').trim().split(/\s+/)[0] || '';
+  const today = localDateString();
+  const actions = phoneQuickActions().filter((entry) => ['payment', 'expense'].includes(entry.sheet));
+  const due = hasPermission('view.invoices') ? phoneDueInvoices() : [];
+  const quickLead = phoneQuickActions().some((entry) => entry.sheet === 'lead');
+  const followUps = hasPermission('view.leads') ? state.leads
+    .filter((lead) => lead.followUpDate && lead.followUpDate <= today && !['converted', 'lost'].includes(lead.status))
+    .sort((first, second) => first.followUpDate.localeCompare(second.followUpDate)) : [];
+  const figures = phoneFigures().map((figure) => ({ ...figure,
+    nav: phone?.views.includes(figure.nav) ? figure.nav : phone?.views.includes('reports') ? 'reports' : '' }));
+  const hints = { payment: due.length ? `${due.length} ${due.length === 1 ? 'invoice' : 'invoices'} awaiting payment` : 'Against an invoice',
+    expense: 'Site, office or vendor costs' };
+  const canPay = actions.some((entry) => entry.sheet === 'payment');
+  const row = (attributes, title, detail, aside = '', tone = '') => `<li><button class="phone-dash-row" type="button" ${attributes}>
+    <span><strong>${escapeHtml(title)}</strong><small class="${tone}">${escapeHtml(detail)}</small></span>${aside ? `<em>${escapeHtml(aside)}</em>` : '<span aria-hidden="true">›</span>'}</button></li>`;
+  const rows = [
+    ...followUps.slice(0, 4).map((lead) => row(quickLead ? `data-action="phone-quick" data-quick="lead" data-lead-id="${escapeHtml(lead.id)}"` : 'data-nav="leads"',
+      lead.name, `${lead.followUpDate < today ? 'Overdue follow-up' : 'Follow-up today'} · ${formatDate(lead.followUpDate)}`, '', lead.followUpDate < today ? 'is-overdue' : '')),
+    followUps.length > 4 ? row('data-nav="leads"', `${followUps.length - 4} more follow-ups`, 'Open leads') : '',
+    ...(canPay ? due.slice(0, 3).map(({ invoice, totals }) => row(`data-action="phone-quick" data-quick="payment" data-invoice-id="${escapeHtml(invoice.id)}"`,
+      invoice.snapshot.clientName || invoice.clientName || invoice.number, `${invoice.number} · tap to record a payment`, money(totals.due, invoice.snapshot.companyDetails.currency))) : [])
+  ].filter(Boolean);
+  return `<section class="phone-dash">
+    <header class="phone-dash-hero"><p>${escapeHtml(greeting)}${firstName ? `, ${escapeHtml(firstName)}` : ''}</p>
+      <h1>${escapeHtml(state.settings.companyName || 'NEXORA')}</h1><span>${escapeHtml(formatDate(today))}</span></header>
+    ${figures.length ? `<div class="phone-dash-figures">${figures.map((figure) => `<div class="phone-dash-figure ${figure.tone || ''}">${figure.nav
+      ? `<button type="button" data-nav="${figure.nav}"><small>${escapeHtml(figure.label)}</small><strong>${escapeHtml(figure.value)}</strong></button>`
+      : `<small>${escapeHtml(figure.label)}</small><strong>${escapeHtml(figure.value)}</strong>`}</div>`).join('')}</div>` : ''}
+    ${actions.length ? `<div class="phone-dash-actions">${actions.map((entry) => `<button class="phone-dash-action is-${entry.id}" type="button" data-action="phone-quick" data-quick="${entry.sheet}">
+      <span class="phone-action-icon" aria-hidden="true"><svg viewBox="0 0 24 24">${PHONE_ICONS[entry.id]}</svg></span>
+      <strong>${escapeHtml(entry.id === 'payment' ? 'Customer payment' : entry.label)}</strong><small>${escapeHtml(hints[entry.id] || '')}</small></button>`).join('')}</div>` : ''}
+    <section class="phone-dash-list" aria-label="Today"><h2>Today</h2>${rows.length ? `<ul>${rows.join('')}</ul>` : '<p>Nothing due today.</p>'}</section>
+  </section>`;
+}
 
 function phoneLastAccount() {
   try {
@@ -8928,7 +9057,8 @@ function phoneQuickActions() {
   if (!driveHistoryReady || !navigator.onLine) return [];
   const book = hasPermission('accounting.edit') ? normalizeBookkeeping(state.bookkeeping) : null;
   const share = hasPermission('view.invoices') ? 'invoices' : hasPermission('view.quotes') ? 'quotes' : '';
-  return [
+  const phone = phoneAppProfile();
+  const actions = [
     hasPermission('quotes.edit') && { id: 'quote', label: 'New quotation', action: 'new-quote', sheet: 'quote' },
     hasPermission('invoices.edit') && phoneInvoiceableQuotes().length && { id: 'invoice', label: 'New invoice', sheet: 'invoice' },
     hasPermission('leads.edit') && { id: 'lead', label: 'Add lead', action: 'new-lead' },
@@ -8945,6 +9075,7 @@ function phoneQuickActions() {
     hasPermission('projects.edit') && !editingProjectId && !isPhoneScreen() && { id: 'project', label: 'Add project', action: 'new-project', menuOnly: true },
     hasPermission('inventory.edit') && { id: 'material', label: 'Add material', action: 'add-stock-item', menuOnly: true }
   ].filter(Boolean);
+  return phone ? actions.filter((entry) => entry.sheet && phone.sheets.includes(entry.sheet)) : actions;
 }
 
 function phoneActionButton(entry, className) {
@@ -9035,7 +9166,7 @@ function renderPhoneQuickForm(kind, selectedId = '') {
     const accounts = book ? book.accounts.map((account) => [account.id, account.name]) : [];
     return phoneSheetForm('payment', 'Record payment', 'Save payment', 'data-required-permission="invoices.edit"',
       phoneField('Invoice', `<select class="form-control" name="invoiceId" required>${phoneDueInvoices().map(({ invoice, totals }) =>
-        `<option value="${escapeHtml(invoice.id)}">${escapeHtml(`${invoice.number} · ${invoice.snapshot.clientName || invoice.clientName || 'Customer'} · due ${money(totals.due, invoice.snapshot.companyDetails.currency)}`)}</option>`).join('')}</select>`)
+        `<option value="${escapeHtml(invoice.id)}" ${invoice.id === selectedId ? 'selected' : ''}>${escapeHtml(`${invoice.number} · ${invoice.snapshot.clientName || invoice.clientName || 'Customer'} · due ${money(totals.due, invoice.snapshot.companyDetails.currency)}`)}</option>`).join('')}</select>`)
       + phoneAmountInput('Amount received')
       + phoneField('Mode', phoneChips('mode', PAYMENT_INVOICE_MODES.map((mode) => [mode, mode]), 'UPI'))
       + (accounts.length ? phoneField('Received in', phoneChips('accountId', accounts, accounts.some(([id]) => id === lastAccount) ? lastAccount : '', false)) : '')
@@ -9125,17 +9256,20 @@ function renderPhoneQuickForm(kind, selectedId = '') {
 }
 
 function renderPhoneQuickMenu() {
-  const actions = phoneQuickActions();
+  const actions = phoneAppProfile()
+    ? phoneQuickActions().filter((entry) => ['payment', 'expense'].includes(entry.sheet))
+    : phoneQuickActions();
   if (!actions.length) return '';
   return `<header class="phone-sheet-header"><button class="phone-sheet-close" type="button" data-action="phone-sheet-close" aria-label="Close">×</button><h2>Quick add</h2></header>
     <div class="phone-menu-grid">${actions.map((entry) => phoneActionButton(entry, 'phone-action')).join('')}</div>`;
 }
 
 function openPhoneSheet(kind, selectedId = '') {
-  const menu = kind === 'menu' || kind === 'more';
-  const body = kind === 'menu' ? renderPhoneQuickMenu() : kind === 'more' ? renderPhoneMoreMenu() : renderPhoneQuickForm(kind, selectedId);
+  const menu = ['menu', 'more', 'account'].includes(kind);
+  const body = kind === 'menu' ? renderPhoneQuickMenu() : kind === 'more' ? renderPhoneMoreMenu()
+    : kind === 'account' ? renderPhoneAccountMenu() : renderPhoneQuickForm(kind, selectedId);
   if (!body) return showToast('This quick action is unavailable for your role or workspace right now.', true);
-  const sheet = showPhoneSheet(body, menu ? 'is-menu' : 'is-form', kind === 'more' ? 'More' : menu ? 'Quick add' : 'Quick entry');
+  const sheet = showPhoneSheet(body, menu ? 'is-menu' : 'is-form', kind === 'more' ? 'More' : kind === 'account' ? 'Account' : menu ? 'Quick add' : 'Quick entry');
   if (sheet && !menu) sheet.querySelector('[autofocus]')?.focus({ preventScroll: true });
 }
 
@@ -9158,7 +9292,7 @@ function isPhoneScreen() {
 // Page add buttons and forms are hidden on phones when the floating + menu already offers the same action.
 function markPhoneFabDuplicates(root = pageContent) {
   if (!root) return;
-  const actions = phoneQuickActions();
+  const actions = phoneAppProfile() ? [] : phoneQuickActions();
   const offered = new Set(actions.map((entry) => entry.action).filter(Boolean));
   const ids = new Set(actions.map((entry) => entry.id));
   root.querySelectorAll('.page-heading [data-action], [data-phone-fab]').forEach((element) => {
@@ -14780,7 +14914,7 @@ function addInvoicePayment(form = document.getElementById('invoicePaymentForm'),
     return;
   }
   state.currentInvoiceId = invoice.id;
-  showView('invoice', { syncDrive: false });
+  showView(phoneAppProfile() ? currentView : 'invoice', { syncDrive: false });
   showToast(`${money(amount, invoice.snapshot.companyDetails.currency)} payment added to ${invoice.number}. ${storageCopy('Google Drive is syncing the change.', 'The cloud workspace is syncing the change.', 'Changes stay in this demo tab.')}`);
   return true;
 }
@@ -17016,7 +17150,8 @@ function handleAction(button) {
   if (action === 'close-mobile-menu') return setSidebarCollapsed(true);
   if (action === 'phone-sheet-close') return closePhoneSheet();
   if (action === 'phone-quick-menu') return openPhoneSheet('menu');
-  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick, button.dataset.leadId || '');
+  if (action === 'phone-quick') return openPhoneSheet(button.dataset.quick, button.dataset.leadId || button.dataset.invoiceId || '');
+  if (action === 'phone-account') return openPhoneSheet('account');
   if (action === 'phone-more') return isPhoneScreen() ? openPhoneSheet('more') : setSidebarCollapsed(!sidebarCollapsed);
   if (action === 'phone-quote-add-item') return addPhoneQuoteItemRow(button);
   if (button.closest?.('#phoneSheet')) closePhoneSheet();
@@ -18884,6 +19019,10 @@ window.addEventListener('online', () => {
   showView(currentView);
   attemptDesktopAutoConnect();
   if (typeof window.startQuoteStudioWeb === 'function') void window.startQuoteStudioWeb();
+});
+
+window.matchMedia?.('(max-width: 767.98px)')?.addEventListener?.('change', () => {
+  if (driveHistoryReady && currentView !== 'builder') showView(currentView, { preserveSearch: true, syncDrive: false });
 });
 
 async function attemptDesktopAutoConnect() {
