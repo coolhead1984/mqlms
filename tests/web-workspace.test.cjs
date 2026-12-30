@@ -860,6 +860,26 @@ test('expense sub-head settings are readable by bookkeeping and writable only wi
   assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings.expenseGuide,settings.expenseGuide);
 });
 
+test('site work message lines are readable by project staff and kept when an older app saves without them', async (t) => {
+  const db = await database();
+  t.after(() => db.close());
+  const engineer = '66666666-6666-4666-8666-666666666666';
+  await db.query('insert into auth.users values ($1)', [engineer]);
+  await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','site_engineer')", [engineer]);
+  const siteWorkPhrases = {revision:'phrases-1',ancestors:[],progress:['POP done','Electrician work is blocked'],update:['On schedule'],reminder:['Payment due']};
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(0,$1::jsonb)', [JSON.stringify({version:1,settings:{companyName:'Studio',siteWorkPhrases,expenseGuide:{secret:true}}})]);
+  await asUser(db, engineer);
+  const read = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings;
+  assert.deepEqual(read.siteWorkPhrases, siteWorkPhrases);
+  assert.equal(read.expenseGuide, undefined);
+  await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({settings:{siteWorkPhrases:{...siteWorkPhrases,progress:[]}}})]), /cannot change|read-only/);
+  assert.deepEqual(require('../web/access.js').writeData({settings:{siteWorkPhrases}}, {settings:'edit'}).settings, {siteWorkPhrases});
+  await asUser(db, admin);
+  await db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({version:1,settings:{companyName:'Studio'}})]);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings.siteWorkPhrases, siteWorkPhrases);
+});
+
 test('unsupported roles and conflicting real/demo memberships fail closed', async (t) => {
   const db = await database();
   t.after(() => db.close());

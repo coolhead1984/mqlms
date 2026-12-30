@@ -599,7 +599,7 @@ function permissionForInput(target) {
   if (target.closest('#cashbookPeriodForm')) return 'view.accounting';
   if (target.closest('#businessReportPeriodForm')) return 'view.dashboard';
   if (target.closest('#customerStatementPeriodForm')) return 'view.customers';
-  if (target.closest('#projectMilestoneSettingsForm')) return 'settings.edit';
+  if (target.closest('#projectMilestoneSettingsForm') || target.closest('#siteWorkPhraseSettingsForm')) return 'settings.edit';
   if (target.closest('#invoiceTeamSettingsForm')) return 'settings.edit';
   if (target.closest('#invoiceProcessSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
@@ -2136,6 +2136,8 @@ function mergeDriveData(local, remote) {
   settings.expenseSubheads = mergeExpenseSubheads(local.settings.expenseSubheads, remote.settings.expenseSubheads);
   settings.expenseGuide = mergeVersionedInvoiceSetting(normalizeExpenseGuide(local.settings.expenseGuide),
     normalizeExpenseGuide(remote.settings.expenseGuide), 'Expense guide settings');
+  settings.siteWorkPhrases = mergeVersionedInvoiceSetting(normalizeSiteWorkPhrases(local.settings.siteWorkPhrases),
+    normalizeSiteWorkPhrases(remote.settings.siteWorkPhrases), 'Site work message lines');
   settings.invoiceTeam = mergeInvoiceTeam(local.settings.invoiceTeam, remote.settings.invoiceTeam);
   settings.invoiceProcess = mergeInvoiceProcess(local.settings.invoiceProcess, remote.settings.invoiceProcess);
   for (const signature of SIGNATURE_IMAGES) {
@@ -2470,6 +2472,7 @@ function makeDefaultState() {
       superAdminUsers: [],
       expenseSubheads: [],
       expenseGuide: emptyExpenseGuide(),
+      siteWorkPhrases: emptySiteWorkPhrases(),
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
@@ -2548,6 +2551,36 @@ function emptyExpenseGuide() {
   return { revision: '', ancestors: [], title: 'Choose the right expense',
     vendorNote: 'Use a vendor bill when a supplier has billed you and you owe them money. Record the payment against that bill.',
     accent: 'gold', examples: {} };
+}
+
+const SITE_WORK_PHRASE_KINDS = [
+  ['progress', 'Progress update lines', 'Post a progress update'],
+  ['update', 'Customer-visible project update lines', 'Customer-visible project update'],
+  ['reminder', 'Payment reminder lines', 'Payment reminder message']
+];
+
+function emptySiteWorkPhrases() {
+  return { revision: '', ancestors: [],
+    progress: ['POP done', 'Electrician work is blocked', 'Carpentry work started', 'Painting in progress', 'Site cleaned and ready for handover'],
+    update: ['Work is progressing as per schedule', 'Material delivery is delayed; we will update you soon', 'Site is ready for your inspection'],
+    reminder: ['Kindly clear the next milestone payment', 'Payment is due before the next stage of work begins'] };
+}
+
+function normalizeSiteWorkPhrases(value) {
+  if (value === undefined || value === null) return emptySiteWorkPhrases();
+  const limits = { progress: 2000, update: 2000, reminder: 1000 };
+  if (!value || typeof value !== 'object' || typeof value.revision !== 'string' || value.revision.length > 100
+    || !Array.isArray(value.ancestors) || value.ancestors.length > 1000
+    || value.ancestors.some((id) => typeof id !== 'string' || !id || id.length > 100 || id === value.revision)
+    || new Set(value.ancestors).size !== value.ancestors.length
+    || SITE_WORK_PHRASE_KINDS.some(([kind]) => !Array.isArray(value[kind]) || value[kind].length > 50
+      || value[kind].some((line) => typeof line !== 'string' || !line.trim() || line.length > limits[kind]))) {
+    throw new Error('Site work message lines are invalid.');
+  }
+  const phrases = { revision: value.revision, ancestors: [...value.ancestors],
+    ...Object.fromEntries(SITE_WORK_PHRASE_KINDS.map(([kind]) => [kind, [...new Set(value[kind].map((line) => line.trim()))]])) };
+  if (!phrases.revision && !sameJsonData(phrases, emptySiteWorkPhrases())) throw new Error('Site work message lines have no revision.');
+  return phrases;
 }
 
 function normalizeExpenseGuide(value) {
@@ -3338,6 +3371,7 @@ function hydrateState(value) {
       superAdminUsers: normalizeSuperAdminUsers(value.settings.superAdminUsers),
       expenseSubheads: normalizeExpenseSubheads(value.settings.expenseSubheads),
       expenseGuide: normalizeExpenseGuide(value.settings.expenseGuide),
+      siteWorkPhrases: normalizeSiteWorkPhrases(value.settings.siteWorkPhrases),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
         .filter((entry) => entry && typeof entry.email === 'string' && typeof entry.role === 'string')
@@ -11362,6 +11396,48 @@ function renderProjectMilestoneSettings() {
     </form></section>`;
 }
 
+function renderSiteWorkPhraseSettings() {
+  const phrases = normalizeSiteWorkPhrases(state.settings.siteWorkPhrases);
+  const canEdit = hasPermission('settings.edit');
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Site work message lines</h2>
+    <p>Saved lines appear as a drop-down in Site work above the progress update, customer-visible update and payment reminder boxes. Picking a line fills the box; it can still be edited before saving.</p></div></div>
+    <form id="siteWorkPhraseSettingsForm" class="section-card-body"><div class="form-grid form-grid-three">
+      ${SITE_WORK_PHRASE_KINDS.map(([kind, label]) => `<label class="field-group"><span class="field-label">${escapeHtml(label)} (one per line)</span>
+        <textarea class="form-control" name="${kind}" rows="6" maxlength="60000" ${canEdit ? '' : 'readonly'} placeholder="e.g. POP done">${escapeHtml(phrases[kind].join('\n'))}</textarea></label>`).join('')}
+    </div><p class="field-help">Up to 50 lines each. Blank and repeated lines are ignored.</p>
+    ${canEdit ? '<div class="accounting-form-actions"><button class="button button-primary" type="submit">Save message lines</button></div>' : ''}</form></section>`;
+}
+
+async function saveSiteWorkPhraseSettings(form) {
+  if (!hasPermission('settings.edit') || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
+    return showToast('Connect with Settings edit access and wait for saving before changing message lines.', true);
+  }
+  const values = new FormData(form);
+  const previous = normalizeSiteWorkPhrases(state.settings.siteWorkPhrases);
+  let next;
+  try {
+    next = normalizeSiteWorkPhrases({ revision: makeId('site-work-phrases'),
+      ancestors: [...previous.ancestors, ...(previous.revision ? [previous.revision] : [])].slice(-999),
+      ...Object.fromEntries(SITE_WORK_PHRASE_KINDS.map(([kind]) => [kind,
+        String(values.get(kind) || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)])) });
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Site work message lines are invalid.', true);
+  }
+  await commitSharedChange((data) => {
+    data.settings.siteWorkPhrases = next;
+    data.settings.updatedAt = new Date(Math.max(Date.now(), (Date.parse(data.settings.updatedAt) || 0) + 1)).toISOString();
+  }, 'Site work message lines saved and verified.', 'settings.edit', 'site work message lines',
+  (data) => [data.settings.siteWorkPhrases]);
+}
+
+window.quoteStudioSiteWorkPhrases = () => {
+  try {
+    return normalizeSiteWorkPhrases(state.settings.siteWorkPhrases);
+  } catch {
+    return emptySiteWorkPhrases();
+  }
+};
+
 function renderInvoiceTeamRoleOptions(roles, selected = '') {
   return `<option value="">No default role</option>${roles.map((role) =>
     `<option value="${escapeHtml(role.id)}" ${role.id === selected ? 'selected' : ''}>${escapeHtml(role.name || '(Enter role name)')}</option>`).join('')}`;
@@ -13228,7 +13304,7 @@ function renderSettings() {
     ${settingsPage === 'library' ? renderCatalog() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
-    ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() : ''}
+    ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() + renderSiteWorkPhraseSettings() : ''}
     ${settingsPage === 'invoice-team' ? renderInvoiceTeamSettings() : ''}
     ${settingsPage === 'invoice-team' ? renderInvoiceProcessSettings() : ''}
     ${settingsPage === 'bookkeeping' ? renderBookkeepingOpeningBalances() + renderBookkeepingSampleCard() : ''}
@@ -17882,6 +17958,10 @@ document.addEventListener('submit', (event) => {
   if (event.target instanceof HTMLFormElement && event.target.id === 'projectMilestoneSettingsForm') {
     event.preventDefault();
     return saveProjectMilestoneSettings(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.id === 'siteWorkPhraseSettingsForm') {
+    event.preventDefault();
+    return void saveSiteWorkPhraseSettings(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'expenseGuideSettingsForm') {
     event.preventDefault();

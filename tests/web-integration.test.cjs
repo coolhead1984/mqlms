@@ -116,6 +116,7 @@ function harness(sessionStorage = storage(), authorized = true, url = 'https://p
     }
   });
   context.window = context;
+  context.location ||= { href: 'https://studio.example/index.html' };
   for (const file of ['web/access.js','web/client.js','web/users.js','web/backups.js','web/site-photos.js','web/site-work.js','web/utility-tools.js','web/whatsapp.js','web/project-files.js','web/bridge.js','web/demo.js','app.js']) {
     if (file==='app.js') vm.runInContext(`const backupInstaller=window.installQuoteStudioBackups;
       window.installQuoteStudioBackups=(options)=>{const api=backupInstaller(options);window.testBackups=api;return api;};`,context);

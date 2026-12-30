@@ -110,6 +110,35 @@ test('late site work responses from a previous account are discarded', async () 
   assert.doesNotMatch(render(), /Private first project/);
 });
 
+test('saved message lines from Settings fill the update and reminder boxes', async () => {
+  const project = {id:'p',name:'House',clientName:'Customer',revision:1,token:null,update:'',
+    reminderAmount:0,reminderMessage:'',assignees:[]};
+  const client = {listSiteWorkProjects:async () => [project], listSiteWorkPeople:async () => []};
+  const {context,handlers,render} = harness(client);
+  context.quoteStudioSiteWorkPhrases = () => ({progress:['POP done','Electrician work is blocked'],update:['Site <ready>'],reminder:[]});
+  context.Event = class { constructor(type) { this.type = type; } };
+  render();
+  await new Promise((resolve) => setImmediate(resolve));
+  const markup = render();
+  assert.match(markup, /data-site-work-phrase="message"[\s\S]*<option value="POP done">POP done<\/option><option value="Electrician work is blocked">/);
+  assert.match(markup, /data-site-work-phrase="update"[\s\S]*Site &lt;ready>/);
+  assert.doesNotMatch(markup, /data-site-work-phrase="reminderMessage"/);
+  const box = {value:'', maxLength:2000, dispatchEvent() {}, focus() {}};
+  const picker = {dataset:{siteWorkPhrase:'message'}, value:'POP done',
+    closest:(selector) => selector === '[data-site-work-phrase]' ? picker : {querySelector:(query) => query === 'textarea[name="message"]' ? box : null}};
+  handlers.change({target:picker});
+  assert.equal(box.value, 'POP done');
+  assert.equal(picker.value, '');
+  picker.value = 'Electrician work is blocked';
+  handlers.change({target:picker});
+  assert.equal(box.value, 'POP done\nElectrician work is blocked');
+  box.maxLength = 30;
+  picker.value = 'Electrician work is blocked';
+  handlers.change({target:picker});
+  assert.equal(box.value, 'POP done\nElectrician work is blocked');
+  assert.match(context.toasts.at(-1)[0], /does not fit/);
+});
+
 test('assigned staff can post and reload a dated update', async () => {
   const posts = [];
   const client = {

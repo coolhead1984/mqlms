@@ -525,3 +525,27 @@ test('merging two copies of a project keeps updates from both and removals from 
   assert.equal(result.same, true);
   assert.equal(result.status, 'active');
 });
+
+test('site work message lines are configured in Settings and merge by revision', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    const defaults = normalizeSiteWorkPhrases(undefined);
+    const newer = { revision: 'b', ancestors: ['a'], progress: ['POP done', 'POP done', ' Electrician work is blocked '], update: [], reminder: ['Pay now'] };
+    const older = { ...newer, revision: 'a', ancestors: [], progress: ['Old line'] };
+    const local = hydrateState({ ...makeDefaultState(), settings: { ...makeDefaultState().settings, siteWorkPhrases: older } });
+    const remote = hydrateState({ ...makeDefaultState(), settings: { ...makeDefaultState().settings, siteWorkPhrases: newer } });
+    const merged = mergeDriveData(local, remote).settings.siteWorkPhrases;
+    let invalid = '';
+    try { normalizeSiteWorkPhrases({ ...newer, progress: [''] }); } catch (error) { invalid = error.message; }
+    settingsPage = 'project-milestones';
+    state.settings.siteWorkPhrases = normalizeSiteWorkPhrases(newer);
+    return JSON.stringify({ defaults: defaults.progress, merged: merged.progress, invalid, html: renderSettings(),
+      exposed: window.quoteStudioSiteWorkPhrases().reminder });
+  })()`, context));
+  assert.ok(result.defaults.includes('POP done') && result.defaults.includes('Electrician work is blocked'));
+  assert.deepEqual(result.merged, ['POP done', 'Electrician work is blocked']);
+  assert.match(result.invalid, /invalid/);
+  assert.match(result.html, /id="siteWorkPhraseSettingsForm"[\s\S]*name="progress"[^>]*>POP done\nElectrician work is blocked<\/textarea>/);
+  assert.deepEqual(result.exposed, ['Pay now']);
+});

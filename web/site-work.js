@@ -76,14 +76,17 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
     if (!loaded && !loading && !error) void refresh();
     const notice = loading ? '<p role="status">Loading assigned projects...</p>' : error
       ? `<p class="report-notice" role="alert">${escapeHtml(error)}</p>` : '';
+    const phrases = window.quoteStudioSiteWorkPhrases?.() || {};
+    const phrasePicker = (kind, field) => phrases[kind]?.length ? `<select class="form-control site-work-phrase" data-site-work-phrase="${field}" aria-label="Insert a saved line">
+      <option value="">Insert a saved line…</option>${phrases[kind].map((line) => `<option value="${escapeHtml(line)}">${escapeHtml(line)}</option>`).join('')}</select>` : '';
     const projectCard = (project) => {
       const progress = `<section class="section-card" data-site-work-updates data-project-id="${escapeHtml(project.id)}">
         <div class="section-card-heading"><strong>Progress updates</strong></div>
         <div class="section-card-body settings-stack">
           <p>Updates are visible to anyone with this project's customer link.</p>
           <form data-site-work-update="true" data-project-id="${escapeHtml(project.id)}" class="settings-stack">
-            <label class="field-group"><span class="field-label">Post a progress update</span>
-              <textarea class="form-control" name="message" maxlength="2000" rows="3" required></textarea></label>
+            <div class="field-group"><span class="field-label">Post a progress update</span>${phrasePicker('progress', 'message')}
+              <textarea class="form-control" name="message" maxlength="2000" rows="3" required aria-label="Post a progress update"></textarea></div>
             <button class="button button-secondary" type="submit">Post update</button>
           </form>
           <div data-site-work-history role="status" aria-live="polite">Open to load updates.</div>
@@ -112,9 +115,9 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
           ${project.token ? `<label class="field-group"><span class="field-label">Private customer link</span><input class="form-control" readonly value="${escapeHtml(portalLink(project))}"></label>
             <div><button class="button button-secondary button-small" type="button" data-site-work-copy="link" data-project-id="${escapeHtml(project.id)}">Copy link</button>
             <button class="button button-secondary button-small" type="button" data-site-work-copy="greeting" data-project-id="${escapeHtml(project.id)}">Copy greeting and link</button></div>` : ''}
-          <label class="field-group"><span class="field-label">Customer-visible project update</span><textarea class="form-control" name="update" maxlength="2000" rows="3">${escapeHtml(project.update)}</textarea></label>
+          <div class="field-group"><span class="field-label">Customer-visible project update</span>${phrasePicker('update', 'update')}<textarea class="form-control" name="update" maxlength="2000" rows="3" aria-label="Customer-visible project update">${escapeHtml(project.update)}</textarea></div>
           <label class="field-group"><span class="field-label">Payment reminder amount (0 means no amount)</span><input class="form-control" name="reminderAmount" type="number" min="0" max="999999999999.99" step="0.01" value="${project.reminderAmount}" required></label>
-          <label class="field-group"><span class="field-label">Payment reminder message</span><textarea class="form-control" name="reminderMessage" maxlength="1000" rows="2">${escapeHtml(project.reminderMessage)}</textarea></label>
+          <div class="field-group"><span class="field-label">Payment reminder message</span>${phrasePicker('reminder', 'reminderMessage')}<textarea class="form-control" name="reminderMessage" maxlength="1000" rows="2" aria-label="Payment reminder message">${escapeHtml(project.reminderMessage)}</textarea></div>
           <button class="button button-secondary" type="submit" ${loading ? 'disabled' : ''}>Save project settings</button>
         </form>
         ${project.revision ? progress + files : '<p>Save project settings to enable progress updates and files.</p>'}</div></details>`;
@@ -222,6 +225,23 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
     if (panel.matches?.('[data-site-work-files]') && panel.open && window.quoteStudioSiteWorkAvailable()) void loadFiles(panel);
   }, true);
   document.addEventListener('change', (event) => {
+    const picker = event.target.closest?.('[data-site-work-phrase]');
+    if (picker) {
+      const box = picker.closest('form')?.querySelector(`textarea[name="${picker.dataset.siteWorkPhrase}"]`);
+      if (box && picker.value) {
+        const current = box.value.trim();
+        // Each picked line goes on its own line so several can be combined, e.g. "POP done" then "Electrician work is blocked".
+        const next = current ? `${current}\n${picker.value}` : picker.value;
+        if (next.length > box.maxLength && box.maxLength > 0) showToast('That line does not fit; shorten the message first.', true);
+        else {
+          box.value = next;
+          box.dispatchEvent(new Event('input', {bubbles:true}));
+          box.focus();
+        }
+      }
+      picker.value = '';
+      return;
+    }
     const form = event.target.closest?.('[data-site-work-upload]');
     if (!form) return;
     if (form.dataset.siteWorkUpload === 'photo' && event.target.name === 'file') {

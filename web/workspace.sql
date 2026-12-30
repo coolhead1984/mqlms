@@ -429,7 +429,7 @@ as $$ select
     (select coalesce(jsonb_object_agg(key,value),'{}'::jsonb)
       from jsonb_each(coalesce(contents->'settings','{}'::jsonb))
       where key <> all(array['roleAssignments','googleDriveClientId']) and (
-        access ? 'settings' or key = any(array['companyName','currency'])
+        access ? 'settings' or key = any(array['companyName','currency','siteWorkPhrases'])
         or (access ?| array['quotes','invoices'] and key = any(array[
           'companyEmail','companyPhone','companyAddress','companyGstin','agreementClauses','agreementTemplate','defaultValidity','defaultTax','authorizedSignatureImage',
           'authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt','googleMapsQrImage','googleMapsQrUpdatedAt',
@@ -527,7 +527,7 @@ begin
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
-      'expenseCategories','deletedLedgerAccountIds','deletedVendorIds','expenseSubheads','expenseGuide','packages','items'] else array['items'] end;
+      'expenseCategories','deletedLedgerAccountIds','deletedVendorIds','expenseSubheads','expenseGuide','siteWorkPhrases','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then
       raise exception 'The role cannot change these settings' using errcode = '42501';
@@ -918,6 +918,11 @@ begin
     and old_data->'settings' ? 'expenseGuide' and not workspace_data->'settings' ? 'expenseGuide' then
     workspace_data := jsonb_set(workspace_data,'{settings}',coalesce(workspace_data->'settings','{}'::jsonb)
       || jsonb_build_object('expenseGuide',old_data->'settings'->'expenseGuide'));
+  end if;
+  if coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','')
+    and old_data->'settings' ? 'siteWorkPhrases' and not workspace_data->'settings' ? 'siteWorkPhrases' then
+    workspace_data := jsonb_set(workspace_data,'{settings}',coalesce(workspace_data->'settings','{}'::jsonb)
+      || jsonb_build_object('siteWorkPhrases',old_data->'settings'->'siteWorkPhrases'));
   end if;
   if old_data is not null and coalesce(old_data->>'workspaceResetId','') = coalesce(workspace_data->>'workspaceResetId','') then
     if coalesce(old_data->>'bookkeepingResetId','') = coalesce(workspace_data->>'bookkeepingResetId','')

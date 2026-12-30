@@ -28,6 +28,10 @@
   padding: 16px;
 }
 
+.site-work-phrase {
+  margin-bottom: 6px;
+}
+
 .site-work-photo-drop:hover,
 .site-work-photo-drop:focus-within {
   border-color: var(--gold);
