@@ -7648,8 +7648,8 @@ td > span.field-help,
 }
 
 .pf-items {
-  min-height: 280px;
-  max-height: 65vh;
+  min-height: clamp(320px, 60vh, 720px);
+  max-height: max(75vh, 420px);
   padding: 12px;
   overflow: auto;
   border-radius: 12px;
@@ -8093,7 +8093,7 @@ td > span.field-help,
   z-index: 2;
   inset: 0;
   display: none;
-  place-items: end center;
+  place-items: center;
   padding: 16px;
   border: 2px dashed var(--gold);
   border-radius: 12px;
