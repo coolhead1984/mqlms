@@ -8647,16 +8647,19 @@ td > span.field-help,
 .agreement-template-locked strong::before { content: "\1F512"; font-size: .85em; }
 .agreement-template-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .agreement-template-chips span { padding: 2px 8px; border-radius: 999px; background: #ebe4d6; font-size: .8em; }
-.spending-pie { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr); gap: 20px; align-items: center; }
-.spending-pie svg { width: 100%; height: auto; }
+.spending-pie { display: flex; flex-wrap: wrap; gap: 16px 20px; align-items: center; justify-content: center; }
+.spending-pie svg { flex: 0 1 150px; min-width: 120px; max-width: 200px; height: auto; }
 .spending-pie svg path, .spending-pie svg circle { stroke: #fff; stroke-width: .6; }
-.spending-pie-legend { display: grid; gap: 8px; font-size: 12px; }
-.spending-pie-legend > div { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 46px; align-items: center; gap: 8px; }
-.spending-pie-legend .dashboard-swatch { width: 10px; height: 10px; border-radius: 50%; }
-.spending-pie-legend em { color: #7c8794; font-style: normal; text-align: right; }
-.spending-pie-legend .spending-pie-total { grid-template-columns: minmax(0, 1fr) auto; padding-top: 8px; border-top: 1px solid #e5ddd0; }
+.spending-pie-legend { flex: 1 1 170px; min-width: 0; display: grid; gap: 10px; font-size: 12px; line-height: 1.35; }
+.spending-pie-legend > div { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; grid-template-areas: "dot name pct" ". amount amount"; align-items: baseline; column-gap: 8px; row-gap: 2px; }
+.spending-pie-legend > div > span:not(.dashboard-swatch) { grid-area: name; overflow-wrap: anywhere; }
+.spending-pie-legend > div > strong { grid-area: amount; white-space: nowrap; }
+.spending-pie-legend .dashboard-swatch { grid-area: dot; align-self: center; width: 10px; height: 10px; border-radius: 50%; }
+.spending-pie-legend em { grid-area: pct; color: #7c8794; font-style: normal; text-align: right; white-space: nowrap; }
+.spending-pie-legend .spending-pie-total { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: none; padding-top: 8px; border-top: 1px solid #e5ddd0; }
+.spending-pie-legend > div.spending-pie-total > span, .spending-pie-legend > div.spending-pie-total > strong { grid-area: auto; }
 .spending-report-chart { max-width: 640px; margin: 12px 0 18px; }
-@media (max-width: 600px) { .spending-pie { grid-template-columns: 1fr; } .spending-pie svg { max-width: 200px; margin: 0 auto; } }
+@media (max-width: 600px) { .spending-pie svg { flex-basis: 180px; } }
 
 /* Milestone approval: checklist per milestone, requests waiting for a Super admin. */
 .project-milestone-checklist-field { grid-column: 2 / -1; }
