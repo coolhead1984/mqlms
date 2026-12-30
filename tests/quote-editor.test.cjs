@@ -99,6 +99,20 @@ test('quotation editor distinguishes and numbers item and heading cards in their
   assert.match(result.after[1], /quote-line-heading[\s\S]*Line 2 · Floor heading/);
 });
 
+test('headline quotation count ignores drafts and counts each customer once', () => {
+  const context = appContext();
+  const count = vm.runInContext(`savedQuotationCustomerCount([
+    {id:'a1', status:'saved', customerId:'c1', clientName:'Asha'},
+    {id:'a2', status:'saved', customerId:'c1', clientName:'Asha'},
+    {id:'b1', status:'saved', clientName:'Ravi', clientPhone:'+91 98450 12345'},
+    {id:'b2', status:'saved', clientName:'Ravi K', clientPhone:'9845012345'},
+    {id:'c1', status:'saved', clientName:' Meena  Rao '},
+    {id:'c2', status:'saved', clientName:'meena rao'},
+    {id:'d1', status:'draft', customerId:'c9', clientName:'Draft only'}
+  ])`, context);
+  assert.equal(count, 3);
+});
+
 test('quotation editor includes current formatted terms separately from historical terms', () => {
   const context = editContext();
   const result = JSON.parse(vm.runInContext(`(() => {

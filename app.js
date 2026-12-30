@@ -4065,6 +4065,18 @@ function quotePageStatus(quote) {
   return quote.status === 'saved' ? 'Saved' : 'Draft';
 }
 
+// Headline quotation count: drafts are ignored and several saved or approved versions for one customer count once.
+function savedQuotationCustomerCount(quotes = state.quotes) {
+  const customers = new Set();
+  quotes.forEach((quote) => {
+    if (quote.status !== 'saved') return;
+    const phone = String(quote.clientPhone || '').replace(/\D/g, '').slice(-10);
+    const name = String(quote.clientName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    customers.add(quote.customerId ? `id:${quote.customerId}` : phone ? `phone:${phone}` : name ? `name:${name}` : `quote:${quote.id}`);
+  });
+  return customers.size;
+}
+
 function quoteGroupId(quote) {
   return quote.quoteGroupId || quote.id;
 }
@@ -4115,7 +4127,7 @@ function updateNavigation() {
       'is-active',
       button.dataset.nav === activeNavigation && (historyAvailable || currentView === 'settings')
     );
-    if (button.dataset.nav === 'quotes') quoteCount.textContent = String(historyAvailable ? state.quotes.length : 0);
+    if (button.dataset.nav === 'quotes') quoteCount.textContent = String(historyAvailable ? savedQuotationCustomerCount() : 0);
     if (button.dataset.nav === 'leads') leadCount.textContent = String(historyAvailable ? state.leads.length : 0);
     if (button.dataset.nav === 'projects') projectCount.textContent = String(historyAvailable ? state.projects.length : 0);
     if (button.dataset.nav === 'invoices') invoiceCount.textContent = String(historyAvailable ? state.invoices.length : 0);
@@ -9500,7 +9512,7 @@ function renderDashboard() {
     </section>
 
     <div class="stat-grid dashboard-summary" aria-label="Workspace summary">
-      ${canQuotes ? `<div class="stat-card dashboard-stat-quoted"><span class="stat-icon" aria-hidden="true">▤</span><div class="stat-copy"><div class="stat-label">Quotations</div><div class="stat-value">${quotes.length}</div><div class="stat-detail">${savedCount} saved</div></div></div>` : ''}
+      ${canQuotes ? `<div class="stat-card dashboard-stat-quoted"><span class="stat-icon" aria-hidden="true">▤</span><div class="stat-copy"><div class="stat-label">Quotations</div><div class="stat-value">${savedQuotationCustomerCount(quotes)}</div><div class="stat-detail">customers · ${savedCount} saved, ${quotes.length - savedCount} draft</div></div></div>` : ''}
       ${canLeads ? `<div class="stat-card"><span class="stat-icon green" aria-hidden="true">✓</span><div class="stat-copy"><div class="stat-label">Active leads</div><div class="stat-value">${activeLeads}</div><div class="stat-detail">${state.leads.length} total</div></div></div>` : ''}
       ${canProjects ? `<div class="stat-card"><span class="stat-icon" aria-hidden="true">✳</span><div class="stat-copy"><div class="stat-label">Active projects</div><div class="stat-value">${activeProjects}</div><div class="stat-detail">${state.projects.length} total</div></div></div>` : ''}
       ${canInvoices ? `<div class="stat-card dashboard-stat-invoiced"><span class="stat-icon green" aria-hidden="true">▧</span><div class="stat-copy"><div class="stat-label">Invoices</div><div class="stat-value">${state.invoices.length}</div><div class="stat-detail">${invoiceStages[2][1]} paid</div></div></div>` : ''}
