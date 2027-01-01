@@ -582,6 +582,10 @@ const ACTION_PERMISSIONS = {
   'bulk-expense-clear': 'accounting.edit',
   'bulk-quick-ledger': 'accounting.edit',
   'bulk-quick-vendor': 'accounting.edit',
+  'toggle-pin-frequent-ledger': 'accounting.edit',
+  'toggle-pin-frequent-vendor': 'accounting.edit',
+  'remove-frequent-ledger': 'accounting.edit',
+  'remove-frequent-vendor': 'accounting.edit',
   'toggle-quick-add-ledger': 'settings.edit',
   'toggle-quick-add-vendor': 'settings.edit',
   'bookkeeping-reopen-day': '*',
@@ -635,6 +639,7 @@ function permissionForInput(target) {
   if (target.closest('#invoiceProcessSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
   if (target.closest('[data-quick-ledger-form]') || target.closest('[data-quick-vendor-form]')) return 'settings.edit';
+  if (target.closest('[data-pin-frequent-form]')) return 'accounting.edit';
   if (target.closest('[data-stock-category-form]')) return 'settings.edit';
   if (target.closest('[data-delete-ledger-form]')) return '*';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
@@ -6973,19 +6978,84 @@ function bookkeepingUsageStats(book = state.bookkeeping) {
   return { ledgerCounts, vendorCounts };
 }
 
+const FREQUENT_BOOK_PINS_KEY = `la-casa-frequent-book-pins-v1${WEB_STORAGE_SUFFIX}`;
+const frequentBookMemoryPins = new Map();
+
+function readFrequentBookPins() {
+  const owner = String(driveAccountEmail || 'default').toLocaleLowerCase();
+  try {
+    const rawText = appStorage.getItem(FREQUENT_BOOK_PINS_KEY);
+    if (rawText) {
+      const raw = JSON.parse(rawText);
+      const record = raw && typeof raw === 'object' && raw[owner] && typeof raw[owner] === 'object' ? raw[owner] : null;
+      if (record) {
+        return {
+          ledgers: Array.isArray(record.ledgers) ? record.ledgers.filter((id) => typeof id === 'string') : null,
+          vendors: Array.isArray(record.vendors) ? record.vendors.filter((id) => typeof id === 'string') : null
+        };
+      }
+    }
+  } catch {
+    // Fall back to in-memory session pins below.
+  }
+  const mem = frequentBookMemoryPins.get(owner) || {};
+  return {
+    ledgers: Array.isArray(mem.ledgers) ? mem.ledgers : null,
+    vendors: Array.isArray(mem.vendors) ? mem.vendors : null
+  };
+}
+
+function writeFrequentBookPins(kind, ids) {
+  const owner = String(driveAccountEmail || 'default').toLocaleLowerCase();
+  const deduped = [...new Set(ids)];
+  const mem = frequentBookMemoryPins.get(owner) || {};
+  frequentBookMemoryPins.set(owner, { ...mem, [kind]: deduped });
+  try {
+    const raw = JSON.parse(appStorage.getItem(FREQUENT_BOOK_PINS_KEY) || '{}');
+    const store = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const current = store[owner] && typeof store[owner] === 'object' ? store[owner] : {};
+    store[owner] = { ...current, [kind]: deduped };
+    appStorage.setItem(FREQUENT_BOOK_PINS_KEY, JSON.stringify(store));
+  } catch {
+    // In-memory session pins already updated.
+  }
+}
+
 function bookkeepingFrequentLedgers(book, allLedgers) {
   const { ledgerCounts } = bookkeepingUsageStats(book);
   const ranked = [...allLedgers].sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0)
     || Number(a.type !== 'expense') - Number(b.type !== 'expense')
     || a.name.localeCompare(b.name));
-  return { ledgerCounts, topLedgers: ranked.slice(0, 6) };
+  const pins = readFrequentBookPins().ledgers;
+  if (pins !== null) {
+    const byId = new Map(allLedgers.map((item) => [item.id, item]));
+    return { ledgerCounts, topLedgers: pins.map((id) => byId.get(id)).filter(Boolean) };
+  }
+  return { ledgerCounts, topLedgers: ranked.slice(0, 5) };
 }
 
 function bookkeepingFrequentVendors(book) {
   const { vendorCounts } = bookkeepingUsageStats(book);
   const ranked = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0)
     || a.name.localeCompare(b.name));
-  return { vendorCounts, topVendors: ranked.slice(0, 6) };
+  const pins = readFrequentBookPins().vendors;
+  if (pins !== null) {
+    const byId = new Map(state.ledgerVendors.map((item) => [item.id, item]));
+    return { vendorCounts, topVendors: pins.map((id) => byId.get(id)).filter(Boolean) };
+  }
+  return { vendorCounts, topVendors: ranked.slice(0, 5) };
+}
+
+function pinFrequentBookItem(kind, itemId, currentTopIds) {
+  const pins = readFrequentBookPins()[kind];
+  const base = pins !== null ? pins : currentTopIds;
+  if (!base.includes(itemId)) writeFrequentBookPins(kind, [...base, itemId]);
+}
+
+function unpinFrequentBookItem(kind, itemId, currentTopIds) {
+  const pins = readFrequentBookPins()[kind];
+  const base = pins !== null ? pins : currentTopIds;
+  writeFrequentBookPins(kind, base.filter((id) => id !== itemId));
 }
 
 function renderBookComboSelect({
@@ -7882,6 +7952,9 @@ function quickAddBookkeepingLedger(form) {
   }
   const book = normalizeBookkeeping(state.bookkeeping);
   if (book) {
+    const activeAll = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type !== 'asset');
+    const existingTop = bookkeepingFrequentLedgers(book, activeAll).topLedgers.map((item) => item.id);
+    pinFrequentBookItem('ledgers', created.id, existingTop.filter((id) => id !== created.id));
     ensureBulkExpenseRows(book);
     const targetRow = resolveTargetBulkRow(bulkExpenseRows);
     if (targetRow) {
@@ -7922,6 +7995,8 @@ async function quickAddBookkeepingVendor(form) {
   if (!saved) return false;
   const book = normalizeBookkeeping(state.bookkeeping);
   if (book) {
+    const existingTop = bookkeepingFrequentVendors(book).topVendors.map((item) => item.id);
+    pinFrequentBookItem('vendors', vendor.id, existingTop.filter((id) => id !== vendor.id));
     ensureBulkExpenseRows(book);
     const targetRow = resolveTargetBulkRow(bulkExpenseRows);
     if (targetRow) {
@@ -7946,12 +8021,61 @@ function resolveTargetBulkRow(rows) {
   return rows.find((row) => !String(row.amount || '').trim()) || rows[0];
 }
 
-function renderBulkQuickAddPanel() {
-  if (!hasPermission('settings.edit') || !quickBookAddMode) return '';
+function renderBulkQuickAddPanel(book, allLedgers = [], topLedgers = [], topVendors = []) {
+  if (!quickBookAddMode) return '';
+  if (quickBookAddMode === 'pin-ledger' && hasPermission('accounting.edit')) {
+    const pinnedSet = new Set(topLedgers.map((item) => item.id));
+    const candidates = allLedgers.filter((item) => !pinnedSet.has(item.id));
+    if (!candidates.length) {
+      return `<div class="bulk-quick-add-card"><div class="bulk-quick-add-head"><strong>Add frequent ledger</strong><button class="button button-secondary button-small" type="button" data-action="toggle-pin-frequent-ledger">Close</button></div><p class="field-help">All active ledger accounts are already in Frequent ledgers.</p></div>`;
+    }
+    return `<form class="bulk-quick-add-card" data-pin-frequent-form="ledgers">
+      <div class="bulk-quick-add-head"><strong>Add frequent ledger</strong><span>Pin an existing ledger account for one-click access</span></div>
+      <div class="bulk-quick-add-grid">
+        ${renderBookComboSelect({
+          label: 'Ledger account',
+          name: 'itemId',
+          selectedValue: candidates[0].id,
+          placeholder: 'Type to search ledger…',
+          required: true,
+          options: candidates.map((item) => ({ value: item.id, label: item.name, meta: BOOK_ACCOUNT_TYPES.find(([t]) => t === item.type)?.[1] || '' }))
+        })}
+        <div class="bulk-quick-add-actions">
+          <button class="button button-primary button-small" type="submit">Add to frequent</button>
+          <button class="button button-secondary button-small" type="button" data-action="toggle-pin-frequent-ledger">Cancel</button>
+        </div>
+      </div>
+    </form>`;
+  }
+  if (quickBookAddMode === 'pin-vendor' && hasPermission('accounting.edit')) {
+    const pinnedSet = new Set(topVendors.map((item) => item.id));
+    const candidates = state.ledgerVendors.filter((item) => !pinnedSet.has(item.id));
+    if (!candidates.length) {
+      return `<div class="bulk-quick-add-card"><div class="bulk-quick-add-head"><strong>Add frequent vendor</strong><button class="button button-secondary button-small" type="button" data-action="toggle-pin-frequent-vendor">Close</button></div><p class="field-help">${state.ledgerVendors.length ? 'All saved vendors are already in Frequent vendors.' : 'No vendors exist yet. Use + New vendor on the right to add one.'}</p></div>`;
+    }
+    return `<form class="bulk-quick-add-card" data-pin-frequent-form="vendors">
+      <div class="bulk-quick-add-head"><strong>Add frequent vendor</strong><span>Pin an existing vendor for one-click access</span></div>
+      <div class="bulk-quick-add-grid">
+        ${renderBookComboSelect({
+          label: 'Vendor',
+          name: 'itemId',
+          selectedValue: candidates[0].id,
+          placeholder: 'Type to search vendor…',
+          required: true,
+          options: candidates.map((vendor) => ({ value: vendor.id, label: vendor.name, meta: vendor.phone || vendor.address || '' }))
+        })}
+        <div class="bulk-quick-add-actions">
+          <button class="button button-primary button-small" type="submit">Add to frequent</button>
+          <button class="button button-secondary button-small" type="button" data-action="toggle-pin-frequent-vendor">Cancel</button>
+        </div>
+      </div>
+    </form>`;
+  }
+  if (!hasPermission('settings.edit')) return '';
   if (quickBookAddMode === 'ledger') {
     const heads = normalizeExpenseSubheads(state.settings.expenseSubheads).filter((head) => head.active);
     return `<form class="bulk-quick-add-card" data-quick-ledger-form>
-      <div class="bulk-quick-add-head"><strong>Quick-add ledger account</strong><span>Saved to Settings › Ledger accounts and selected on your active row</span></div>
+      <div class="bulk-quick-add-head"><strong>New ledger account</strong><span>Saved to Settings › Ledger accounts, pinned to Frequent &amp; selected on active row</span></div>
       <div class="bulk-quick-add-grid">
         <label class="field-group"><span class="field-label">Ledger name *</span><input class="form-control" name="name" maxlength="80" required placeholder="e.g. Site transport, Hardware purchase"></label>
         <label class="field-group"><span class="field-label">Account type</span><select class="form-control" name="type" data-quick-ledger-type><option value="expense">Expense</option><option value="income">Income</option><option value="liability">Liability</option></select></label>
@@ -7966,7 +8090,7 @@ function renderBulkQuickAddPanel() {
   }
   if (quickBookAddMode === 'vendor') {
     return `<form class="bulk-quick-add-card" data-quick-vendor-form>
-      <div class="bulk-quick-add-head"><strong>Quick-add vendor</strong><span>Saved to Settings › Vendors and selected on your active row</span></div>
+      <div class="bulk-quick-add-head"><strong>New vendor</strong><span>Saved to Settings › Vendors, pinned to Frequent &amp; selected on active row</span></div>
       <div class="bulk-quick-add-grid">
         <label class="field-group"><span class="field-label">Vendor name *</span><input class="form-control" name="name" maxlength="120" required placeholder="e.g. Sri Sai Timbers"></label>
         <label class="field-group"><span class="field-label">Phone (optional)</span><input class="form-control" name="phone" type="tel" maxlength="40" placeholder="Phone number"></label>
@@ -8020,17 +8144,19 @@ function bookkeepingBulkExpenseForm(book) {
       <span class="bulk-quick-label">Frequent ledgers:</span>
       <div class="bulk-quick-chips">${topLedgers.map((item) => {
         const isCurrent = activeRow?.ledgerAccountId === item.id;
-        return `<button type="button" tabindex="-1" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-ledger" data-ledger-id="${escapeHtml(item.id)}" data-ledger-type="${escapeHtml(item.type)}" title="Apply ${escapeHtml(item.name)} to active row">${escapeHtml(item.name)}</button>`;
-      }).join('')}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'ledger' ? ' is-open' : ''}" data-action="toggle-quick-add-ledger">+ New ledger</button>` : ''}</div>
+        return `<span class="bulk-quick-chip-pill${isCurrent ? ' is-selected' : ''}"><button type="button" tabindex="-1" class="bulk-quick-chip-select" data-action="bulk-quick-ledger" data-ledger-id="${escapeHtml(item.id)}" data-ledger-type="${escapeHtml(item.type)}" title="Apply ${escapeHtml(item.name)} to active row">${escapeHtml(item.name)}</button><button type="button" tabindex="-1" class="bulk-quick-chip-remove" data-action="remove-frequent-ledger" data-ledger-id="${escapeHtml(item.id)}" title="Remove ${escapeHtml(item.name)} from frequent ledgers" aria-label="Remove ${escapeHtml(item.name)} from frequent ledgers">×</button></span>`;
+      }).join('')}<button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-pin-btn${quickBookAddMode === 'pin-ledger' ? ' is-open' : ''}" data-action="toggle-pin-frequent-ledger">+ Frequent ledger</button></div>
+      ${canConfigure ? `<div class="bulk-quick-corner"><button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'ledger' ? ' is-open' : ''}" data-action="toggle-quick-add-ledger">+ New ledger</button></div>` : ''}
     </div>
-    ${topVendors.length || canConfigure ? `<div class="bulk-quick-group">
+    <div class="bulk-quick-group">
       <span class="bulk-quick-label">Frequent vendors:</span>
       <div class="bulk-quick-chips">${topVendors.map((vendor) => {
         const isCurrent = activeRow?.vendorId === vendor.id;
-        return `<button type="button" tabindex="-1" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Apply ${escapeHtml(vendor.name)} to active row">${escapeHtml(vendor.name)}</button>`;
-      }).join('') || '<span class="field-help">No vendors added yet.</span>'}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'vendor' ? ' is-open' : ''}" data-action="toggle-quick-add-vendor">+ New vendor</button>` : ''}</div>
-    </div>` : ''}
-  </div>${renderBulkQuickAddPanel()}`;
+        return `<span class="bulk-quick-chip-pill${isCurrent ? ' is-selected' : ''}"><button type="button" tabindex="-1" class="bulk-quick-chip-select" data-action="bulk-quick-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Apply ${escapeHtml(vendor.name)} to active row">${escapeHtml(vendor.name)}</button><button type="button" tabindex="-1" class="bulk-quick-chip-remove" data-action="remove-frequent-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Remove ${escapeHtml(vendor.name)} from frequent vendors" aria-label="Remove ${escapeHtml(vendor.name)} from frequent vendors">×</button></span>`;
+      }).join('')}<button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-pin-btn${quickBookAddMode === 'pin-vendor' ? ' is-open' : ''}" data-action="toggle-pin-frequent-vendor">+ Frequent vendor</button></div>
+      ${canConfigure ? `<div class="bulk-quick-corner"><button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'vendor' ? ' is-open' : ''}" data-action="toggle-quick-add-vendor">+ New vendor</button></div>` : ''}
+    </div>
+  </div>${renderBulkQuickAddPanel(book, allLedgers, topLedgers, topVendors)}`;
 
   const sortedVendors = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
 
@@ -19474,15 +19600,40 @@ function handleAction(button) {
     }
     return;
   }
-  if (action === 'toggle-quick-add-ledger' || action === 'toggle-quick-add-vendor') {
+  if (action === 'toggle-quick-add-ledger' || action === 'toggle-quick-add-vendor'
+    || action === 'toggle-pin-frequent-ledger' || action === 'toggle-pin-frequent-vendor') {
     const form = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
     syncBulkExpenseRowsFromDom(form);
-    const mode = action === 'toggle-quick-add-ledger' ? 'ledger' : 'vendor';
+    const modeMap = {
+      'toggle-quick-add-ledger': 'ledger',
+      'toggle-quick-add-vendor': 'vendor',
+      'toggle-pin-frequent-ledger': 'pin-ledger',
+      'toggle-pin-frequent-vendor': 'pin-vendor'
+    };
+    const mode = modeMap[action];
     quickBookAddMode = quickBookAddMode === mode ? '' : mode;
     bulkExpenseOpen = true;
     showView('bookkeeping', { syncDrive: false });
-    if (quickBookAddMode) document.querySelector?.('.bulk-quick-add-card input[name="name"]')?.focus?.();
+    if (quickBookAddMode) {
+      document.querySelector?.('.bulk-quick-add-card input[name="name"], .bulk-quick-add-card [data-book-combo-input]')?.focus?.();
+    }
     return;
+  }
+  if (action === 'remove-frequent-ledger' || action === 'remove-frequent-vendor') {
+    const form = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    if (action === 'remove-frequent-ledger') {
+      const allLedgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type !== 'asset');
+      const topIds = bookkeepingFrequentLedgers(book, allLedgers).topLedgers.map((item) => item.id);
+      unpinFrequentBookItem('ledgers', String(button.dataset.ledgerId || ''), topIds);
+    } else {
+      const topIds = bookkeepingFrequentVendors(book).topVendors.map((item) => item.id);
+      unpinFrequentBookItem('vendors', String(button.dataset.vendorId || ''), topIds);
+    }
+    bulkExpenseOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
   }
   if (action === 'bulk-expense-remove-row') {
     const form = button.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
@@ -20529,6 +20680,49 @@ document.addEventListener('submit', (event) => {
   if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-quick-vendor-form')) {
     event.preventDefault();
     return void quickAddBookkeepingVendor(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-pin-frequent-form')) {
+    event.preventDefault();
+    if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change bookkeeping shortcuts.', true);
+    const bulkForm = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(bulkForm);
+    const kind = event.target.dataset.pinFrequentForm === 'vendors' ? 'vendors' : 'ledgers';
+    const itemId = String(new FormData(event.target).get('itemId') || '').trim();
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!itemId || !book) return;
+    if (kind === 'ledgers') {
+      const allLedgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type !== 'asset');
+      const ledger = allLedgers.find((entry) => entry.id === itemId);
+      if (!ledger) return;
+      const topIds = bookkeepingFrequentLedgers(book, allLedgers).topLedgers.map((item) => item.id);
+      pinFrequentBookItem('ledgers', itemId, topIds);
+      ensureBulkExpenseRows(book);
+      const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+      if (targetRow) {
+        targetRow.entryKind = ledger.type === 'income' ? 'income' : ledger.type === 'liability' ? 'liability-in' : 'expense';
+        targetRow.ledgerAccountId = ledger.id;
+        activeBulkRowId = targetRow.id;
+      }
+    } else {
+      const vendor = state.ledgerVendors.find((entry) => entry.id === itemId);
+      if (!vendor) return;
+      const topIds = bookkeepingFrequentVendors(book).topVendors.map((item) => item.id);
+      pinFrequentBookItem('vendors', itemId, topIds);
+      ensureBulkExpenseRows(book);
+      const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+      if (targetRow) {
+        targetRow.entryKind = 'expense';
+        targetRow.vendorId = vendor.id;
+        if (!String(targetRow.party || '').trim()) targetRow.party = vendor.name;
+        activeBulkRowId = targetRow.id;
+      }
+    }
+    quickBookAddMode = '';
+    showView('bookkeeping', { syncDrive: false });
+    if (typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerJournalForm') {
     event.preventDefault();

@@ -3803,8 +3803,24 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
     const optionTags = [...html.matchAll(/<button[^>]*class="book-combo-option[^"]*"[^>]*>/g)].map((m) => m[0]);
     const noTabbableOptionBtns = optionTags.length > 0 && optionTags.every((tag) => tag.includes('tabindex="-1"'));
 
+    // Verify + Frequent ledger / + Frequent vendor sit in chip list and + New ledger / + New vendor sit in .bulk-quick-corner on extreme right
+    const ledgerPinIdx = html.indexOf('data-action="toggle-pin-frequent-ledger"');
+    const ledgerCornerIdx = html.indexOf('class="bulk-quick-corner"><button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-add-btn" data-action="toggle-quick-add-ledger"');
+    const vendorPinIdx = html.indexOf('data-action="toggle-pin-frequent-vendor"');
+    const vendorCornerIdx = html.indexOf('class="bulk-quick-corner"><button type="button" tabindex="-1" class="bulk-quick-chip bulk-quick-add-btn" data-action="toggle-quick-add-vendor"');
+
+    // Pin & unpin frequent items
+    writeFrequentBookPins('ledgers', ['office-expense']);
+    pinFrequentBookItem('ledgers', 'salary', ['office-expense']);
+    const afterPinLedgers = bookkeepingFrequentLedgers(state.bookkeeping, normalizeExpenseCategories(state.settings.expenseCategories).filter((e) => e.active && e.type !== 'asset')).topLedgers.map((e) => e.id);
+    unpinFrequentBookItem('ledgers', 'office-expense', afterPinLedgers);
+    const afterUnpinLedgers = bookkeepingFrequentLedgers(state.bookkeeping, normalizeExpenseCategories(state.settings.expenseCategories).filter((e) => e.active && e.type !== 'asset')).topLedgers.map((e) => e.id);
+
     return JSON.stringify({
       buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
+      cornerAndFrequentLayout: ledgerPinIdx > 0 && ledgerCornerIdx > ledgerPinIdx && vendorPinIdx > 0 && vendorCornerIdx > vendorPinIdx,
+      afterPinLedgers,
+      afterUnpinLedgers,
       hasSearchCombo: html.includes('data-book-combo-input'),
       hasFrequentChips: html.includes('data-action="bulk-quick-ledger"') && html.includes('data-action="bulk-quick-vendor"'),
       afterQuickChips,
@@ -3824,6 +3840,9 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
   })()`, context));
 
   assert.equal(result.buttonsAtBottom, true);
+  assert.equal(result.cornerAndFrequentLayout, true);
+  assert.deepEqual(result.afterPinLedgers, ['office-expense', 'salary']);
+  assert.deepEqual(result.afterUnpinLedgers, ['salary']);
   assert.equal(result.hasSearchCombo, true);
   assert.equal(result.hasFrequentChips, true);
   assert.equal(result.afterQuickChips.ledgerAccountId, 'office-expense');

@@ -10638,7 +10638,7 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px 10px;
 }
 .bulk-quick-label {
   font-size: 11px;
@@ -10653,6 +10653,57 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.bulk-quick-corner {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+.bulk-quick-chip-pill {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #d6cbb7;
+  border-radius: 999px;
+  background: #fff;
+  color: #3c362b;
+  overflow: hidden;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.bulk-quick-chip-pill:hover {
+  border-color: #8e6229;
+  background: #fdf9f1;
+}
+.bulk-quick-chip-pill.is-selected {
+  border-color: #8e6229;
+  background: #8e6229;
+  color: #fff;
+}
+.bulk-quick-chip-select {
+  padding: 4px 7px 4px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.bulk-quick-chip-remove {
+  padding: 4px 8px 4px 3px;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.55;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.bulk-quick-chip-remove:hover {
+  opacity: 1;
 }
 .bulk-quick-chip {
   padding: 4px 10px;
@@ -10676,15 +10727,26 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   background: #8e6229;
   color: #fff;
 }
-.bulk-quick-add-btn {
+.bulk-quick-pin-btn {
   border-style: dashed;
-  color: #6d4c1d;
+  color: #544b3d;
   background: #fcfaf6;
 }
-.bulk-quick-add-btn.is-open {
+.bulk-quick-pin-btn.is-open {
   border-style: solid;
   border-color: #8e6229;
   background: #f3ead9;
+}
+.bulk-quick-add-btn {
+  border-color: #c7ad82;
+  color: #6d4c1d;
+  background: #fffdf8;
+  font-weight: 600;
+}
+.bulk-quick-add-btn.is-open {
+  border-color: #8e6229;
+  background: #8e6229;
+  color: #fff;
 }
 .bulk-quick-add-card {
   margin-bottom: 14px;
