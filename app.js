@@ -555,6 +555,11 @@ const ACTION_PERMISSIONS = {
   'dashboard-spending-report': 'view.reports',
   'bookkeeping-tab': 'view.accounting',
   'bookkeeping-void': 'accounting.edit',
+  'bookkeeping-void-batch': 'accounting.edit',
+  'bulk-expense-add-row': 'accounting.edit',
+  'bulk-expense-add-five': 'accounting.edit',
+  'bulk-expense-remove-row': 'accounting.edit',
+  'bulk-expense-clear': 'accounting.edit',
   'bookkeeping-reopen-day': '*',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-edit-bill': 'accounting.edit',
@@ -1249,9 +1254,9 @@ function normalizeBookkeeping(value) {
     if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
     if (entry.type === 'void' && !entry.targetId) invalid();
     const links = {};
-    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName', 'assetId', 'sourceId']) {
+    for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName', 'assetId', 'sourceId', 'batchId']) {
       if (entry[key] === undefined) continue;
-      const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80, assetId: 200, sourceId: 300 }[key] || 260;
+      const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80, assetId: 200, sourceId: 300, batchId: 200 }[key] || 260;
       if (typeof entry[key] !== 'string' || entry[key].length > limit) invalid();
       links[key] = entry[key];
     }
@@ -2845,6 +2850,8 @@ let bookkeepingTab = 'accounts';
 let bookkeepingPayBillId = '';
 let bookkeepingEditBillId = '';
 let bookkeepingEditEntryId = '';
+let bulkExpenseRows = [];
+let bulkExpenseOpen = true;
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -5998,7 +6005,8 @@ function bookkeepingEntry(type, values = {}) {
     ...(values.lifeMonths !== undefined ? { lifeMonths: values.lifeMonths } : {}),
     ...(values.assetId !== undefined ? { assetId: values.assetId } : {}),
     ...(values.counts !== undefined ? { counts: values.counts } : {}),
-    ...(values.sourceId ? { sourceId: values.sourceId } : {})
+    ...(values.sourceId ? { sourceId: values.sourceId } : {}),
+    ...(values.batchId ? { batchId: values.batchId } : {})
   };
 }
 
@@ -6606,7 +6614,7 @@ async function correctBookkeepingEntry(form) {
     reason = read('reason');
     if (!reason || reason.length > 300) throw new Error('Enter the reason for the change.');
     const entry = bookkeepingEntryFromValues(book, 'entry', (key) => key === 'entryKind' ? original.type : read(key));
-    corrected = { ...entry, sourceId: `entry-correction:${original.id}` };
+    corrected = { ...entry, sourceId: `entry-correction:${original.id}`, ...(original.batchId ? { batchId: original.batchId } : {}) };
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The entry change could not be validated.', true);
   }
@@ -6656,6 +6664,415 @@ function voidBookkeepingEntry(id) {
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The entry could not be reversed.', true);
   }
+}
+
+function bookkeepingBulkBatches(book) {
+  if (!book) return [];
+  const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+  const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
+  accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
+  const groups = new Map();
+  for (const entry of book.entries) {
+    if (!entry.batchId || entry.type === 'void') continue;
+    let group = groups.get(entry.batchId);
+    if (!group) {
+      group = { id: entry.batchId, createdAt: entry.createdAt, activeEntries: [], totalRecorded: 0 };
+      groups.set(entry.batchId, group);
+    }
+    if (!entry.sourceId?.startsWith('entry-correction:')) group.totalRecorded += 1;
+    if (entry.createdAt > group.createdAt) group.createdAt = entry.createdAt;
+    if (!voided.has(entry.id)) group.activeEntries.push(entry);
+  }
+  return [...groups.values()]
+    .filter((group) => group.activeEntries.length > 0)
+    .map((group) => {
+      const totalCents = group.activeEntries.reduce((sum, item) => sum + item.amountCents, 0);
+      const dates = [...new Set(group.activeEntries.map((item) => item.date))].sort();
+      const accounts = [...new Set(group.activeEntries.map((item) => accountNames.get(item.accountId) || '—'))];
+      return {
+        ...group,
+        totalCents,
+        dateLabel: dates.length === 1 ? dates[0] : `${dates[0]} to ${dates.at(-1)}`,
+        accountsLabel: accounts.join(', ')
+      };
+    })
+    .sort((first, second) => second.createdAt.localeCompare(first.createdAt) || second.id.localeCompare(first.id));
+}
+
+function voidBookkeepingBatch(batchId) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book || !batchId) throw new Error('This bulk expense batch is unavailable.');
+    const voided = new Set(book.entries.filter((item) => item.type === 'void').map((item) => item.targetId));
+    const targets = book.entries.filter((item) => item.batchId === batchId && item.type !== 'void' && !voided.has(item.id));
+    if (!targets.length) throw new Error('All entries in this bulk batch have already been reversed.');
+    if (targets.some((entry) => entry.type === 'day-close'
+      || ((BOOK_OPENING_TYPES.includes(entry.type) || entry.sourceId?.startsWith('balance-adjustment-'))
+        && !(currentRole() === 'admin' && hasPermission('*'))))) {
+      throw new Error('Only an Admin can reverse protected adjustment or opening entries.');
+    }
+    const totalCents = targets.reduce((sum, item) => sum + item.amountCents, 0);
+    if (!Number.isSafeInteger(totalCents)) throw new Error('Batch total exceeds supported precision.');
+    if (!window.confirm(`Reverse all ${targets.length} expense${targets.length === 1 ? '' : 's'} (${money(totalCents / 100, book.currency)}) in this bulk batch? They will be excluded from bank balances and reports.`)) {
+      return false;
+    }
+    const actor = currentActor().actor.slice(0, 160);
+    const reversals = targets.map((item) => bookkeepingEntry('void', {
+      targetId: item.id,
+      party: actor,
+      description: 'Bulk expense batch reversed',
+      batchId
+    }));
+    return saveBookkeeping({ ...book, entries: [...book.entries, ...reversals] },
+      `${targets.length} bulk expense${targets.length === 1 ? '' : 's'} reversed.`);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'The bulk batch could not be reversed.', true);
+  }
+}
+
+function makeBulkExpenseRow(book, defaults = {}) {
+  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
+    .filter((entry) => entry.active && entry.type === 'expense');
+  const validLedger = expenseLedgers.some((entry) => entry.id === defaults.ledgerAccountId)
+    ? defaults.ledgerAccountId
+    : expenseLedgers[0]?.id || '';
+  const validAccount = defaults.accountId === BOOK_OWNER_ACCOUNT_ID || book?.accounts?.some((entry) => entry.id === defaults.accountId)
+    ? defaults.accountId
+    : book?.accounts?.[0]?.id || '';
+  return {
+    id: makeId('bulk-row'),
+    date: validAccountingDate(defaults.date) ? defaults.date : localDateString(),
+    ledgerAccountId: validLedger,
+    accountId: validAccount,
+    amount: String(defaults.amount ?? ''),
+    projectId: String(defaults.projectId ?? ''),
+    vendorId: String(defaults.vendorId ?? ''),
+    party: String(defaults.party ?? ''),
+    description: String(defaults.description ?? '')
+  };
+}
+
+function ensureBulkExpenseRows(book) {
+  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
+    .filter((entry) => entry.active && entry.type === 'expense');
+  if (!bulkExpenseRows.length) {
+    bulkExpenseRows = [makeBulkExpenseRow(book), makeBulkExpenseRow(book), makeBulkExpenseRow(book)];
+    return bulkExpenseRows;
+  }
+  bulkExpenseRows = bulkExpenseRows.map((row) => ({
+    ...row,
+    ledgerAccountId: expenseLedgers.some((entry) => entry.id === row.ledgerAccountId) ? row.ledgerAccountId : expenseLedgers[0]?.id || '',
+    accountId: row.accountId === BOOK_OWNER_ACCOUNT_ID || book.accounts.some((entry) => entry.id === row.accountId)
+      ? row.accountId
+      : book.accounts[0]?.id || ''
+  }));
+  return bulkExpenseRows;
+}
+
+function syncBulkExpenseRowsFromDom(form) {
+  if (!form || typeof form.querySelectorAll !== 'function') return bulkExpenseRows;
+  const nodes = [...form.querySelectorAll('[data-bulk-expense-row]')];
+  if (!nodes.length) return bulkExpenseRows;
+  const read = (node, name) => String(node.querySelector(`[name="${name}"]`)?.value ?? '');
+  bulkExpenseRows = nodes.map((node) => ({
+    id: node.dataset.bulkExpenseRow || makeId('bulk-row'),
+    date: read(node, 'date'),
+    ledgerAccountId: read(node, 'ledgerAccountId'),
+    accountId: read(node, 'accountId'),
+    amount: read(node, 'amount'),
+    projectId: read(node, 'projectId'),
+    vendorId: read(node, 'vendorId'),
+    party: read(node, 'party'),
+    description: read(node, 'description')
+  }));
+  return bulkExpenseRows;
+}
+
+function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
+  const today = localDateString();
+  const currentData = bookkeepingData(baseState, { preset: 'all', start: '', end: '' }, today);
+  const accountEffects = new Map(book.accounts.map((account) => [account.id, {
+    account,
+    beforeCents: currentData.balances.get(account.id) || 0,
+    spendCents: 0,
+    rowCount: 0,
+    futureCents: 0
+  }]));
+  const ownerEffect = { spendCents: 0, rowCount: 0 };
+  const entries = [];
+  const rowErrors = [];
+  let filledCount = 0;
+  let totalSpendCents = 0;
+
+  rows.forEach((row, index) => {
+    const isBlank = !String(row.amount ?? '').trim()
+      && !String(row.party ?? '').trim()
+      && !String(row.description ?? '').trim()
+      && !String(row.vendorId ?? '').trim()
+      && !String(row.projectId ?? '').trim();
+    if (isBlank) return;
+    filledCount += 1;
+
+    let parsedCents = 0;
+    const rawAmount = String(row.amount ?? '').trim();
+    if (rawAmount) {
+      try { parsedCents = bookkeepingAmount(rawAmount); } catch { parsedCents = 0; }
+    }
+    if (parsedCents > 0) {
+      totalSpendCents += parsedCents;
+      if (!Number.isSafeInteger(totalSpendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+      if (row.accountId === BOOK_OWNER_ACCOUNT_ID) {
+        ownerEffect.spendCents += parsedCents;
+        ownerEffect.rowCount += 1;
+        if (!Number.isSafeInteger(ownerEffect.spendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+      } else if (accountEffects.has(row.accountId)) {
+        const eff = accountEffects.get(row.accountId);
+        eff.spendCents += parsedCents;
+        eff.rowCount += 1;
+        if (!Number.isSafeInteger(eff.spendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+        const rowDate = String(row.date || '');
+        if (validAccountingDate(rowDate) && rowDate > today) eff.futureCents += parsedCents;
+      }
+    }
+
+    try {
+      const entry = bookkeepingEntryFromValues(book, 'entry', (key) => key === 'entryKind' ? 'expense' : String(row[key] ?? '').trim());
+      entries.push(entry);
+    } catch (error) {
+      rowErrors.push({
+        rowNumber: index + 1,
+        rowId: row.id,
+        message: error instanceof Error ? error.message : 'Enter valid expense details.'
+      });
+    }
+  });
+
+  const accounts = [...accountEffects.values()].map((eff) => {
+    const afterCents = eff.beforeCents - eff.spendCents;
+    if (!Number.isSafeInteger(afterCents)) throw new Error('Bookkeeping balances exceed the supported precision.');
+    return { ...eff, afterCents };
+  });
+  const totalBeforeCents = accounts.reduce((sum, eff) => sum + eff.beforeCents, 0);
+  const totalBusinessSpendCents = accounts.reduce((sum, eff) => sum + eff.spendCents, 0);
+  const totalAfterCents = totalBeforeCents - totalBusinessSpendCents;
+  if (![totalBeforeCents, totalBusinessSpendCents, totalAfterCents].every(Number.isSafeInteger)) {
+    throw new Error('Bookkeeping balances exceed the supported precision.');
+  }
+  const closedError = entries.length
+    ? closedBooksError(baseState, { ...baseState, bookkeeping: { ...book, entries: [...book.entries, ...entries] } })
+    : '';
+
+  return {
+    filledCount,
+    entries,
+    rowErrors,
+    closedError,
+    totalSpendCents,
+    accounts,
+    ownerEffect,
+    totalBeforeCents,
+    totalBusinessSpendCents,
+    totalAfterCents
+  };
+}
+
+function renderBulkExpenseImpact(book, evaluation) {
+  const format = (cents) => money(cents / 100, book.currency);
+  const accountCards = evaluation.accounts.map((eff) => {
+    const affected = eff.spendCents > 0;
+    const negative = eff.afterCents < 0;
+    return `<div class="bulk-impact-account${affected ? ' is-affected' : ''}${negative ? ' is-negative' : ''}" data-bulk-impact-account="${escapeHtml(eff.account.id)}">
+      <div class="bulk-impact-account-head">
+        <strong>${escapeHtml(eff.account.name)}</strong>
+        ${negative ? '<span class="status-pill status-unpaid">Negative / overdraft</span>'
+          : affected ? `<span class="status-pill status-partial">${eff.rowCount} ${eff.rowCount === 1 ? 'entry' : 'entries'}</span>` : ''}
+      </div>
+      <div class="bulk-impact-line"><span>Current</span><span>${format(eff.beforeCents)}</span></div>
+      <div class="bulk-impact-line"><span>Outflow</span><span class="${affected ? 'record-due' : ''}">${affected ? `−${format(eff.spendCents)}` : 'No change'}</span></div>
+      <div class="bulk-impact-line bulk-impact-after"><span>Balance after</span><strong class="${negative ? 'record-due' : ''}">${format(eff.afterCents)}</strong></div>
+      ${eff.futureCents ? `<small class="field-help">Includes ${format(eff.futureCents)} dated after today.</small>` : ''}
+    </div>`;
+  }).join('');
+
+  return `<div class="bulk-impact-head">
+      <p class="eyebrow">Live balance preview</p>
+      <h3>Bank &amp; cash impact</h3>
+      <p class="bulk-impact-summary">${evaluation.filledCount
+        ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'}</strong> · Total <strong>${format(evaluation.totalSpendCents)}</strong>`
+        : 'Enter amounts on the left to see how each bank or cash balance changes before saving.'}</p>
+    </div>
+    <div class="bulk-impact-accounts">${accountCards}</div>
+    <div class="bulk-impact-total">
+      <div><span>Total bank &amp; cash before</span><strong>${format(evaluation.totalBeforeCents)}</strong></div>
+      <div><span>Bank &amp; cash outflow</span><strong class="${evaluation.totalBusinessSpendCents ? 'record-due' : ''}">${evaluation.totalBusinessSpendCents ? `−${format(evaluation.totalBusinessSpendCents)}` : format(0)}</strong></div>
+      <div><span>Total bank &amp; cash after</span><strong class="${evaluation.totalAfterCents < 0 ? 'record-due' : ''}">${format(evaluation.totalAfterCents)}</strong></div>
+    </div>
+    ${evaluation.ownerEffect.spendCents ? `<p class="bulk-impact-owner"><strong>${escapeHtml(BOOK_OWNER_MODE)}:</strong> ${format(evaluation.ownerEffect.spendCents)} (${evaluation.ownerEffect.rowCount} ${evaluation.ownerEffect.rowCount === 1 ? 'entry' : 'entries'}) — recorded as an owner contribution; business bank &amp; cash balances stay unchanged.</p>` : ''}
+    ${evaluation.closedError ? `<p class="report-notice" role="alert">${escapeHtml(evaluation.closedError)}</p>` : ''}
+    ${evaluation.rowErrors.length ? `<ul class="payment-inbox-notes" role="status">${evaluation.rowErrors.map((err) =>
+      `<li class="record-due">Row ${err.rowNumber}: ${escapeHtml(err.message)}</li>`).join('')}</ul>` : ''}`;
+}
+
+function updateBulkExpensePreview(form, changedTarget = null) {
+  if (!form || !state.bookkeeping) return;
+  if (changedTarget?.name === 'ledgerAccountId') {
+    const rowNode = changedTarget.closest?.('[data-bulk-expense-row]');
+    const projectSelect = rowNode?.querySelector?.('select[name="projectId"]');
+    if (projectSelect) {
+      const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === changedTarget.value);
+      const required = ledgerProjectRule('expense', ledger) === 'required';
+      projectSelect.disabled = !required;
+      projectSelect.required = required;
+      if (!required) projectSelect.value = '';
+      if (projectSelect.options?.[0]) projectSelect.options[0].textContent = required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED;
+    }
+  }
+  syncBulkExpenseRowsFromDom(form);
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (!book) return;
+  const sidebar = form.closest('.bulk-expense-workspace')?.querySelector('[data-bulk-expense-sidebar]')
+    || document.querySelector('[data-bulk-expense-sidebar]');
+  const submit = form.querySelector?.('[data-bulk-expense-submit]');
+  try {
+    const evaluation = evaluateBulkExpenses(book, bulkExpenseRows, state);
+    if (sidebar) sidebar.innerHTML = renderBulkExpenseImpact(book, evaluation);
+    if (submit) {
+      submit.textContent = evaluation.filledCount
+        ? `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'} (${money(evaluation.totalSpendCents / 100, book.currency)})`
+        : 'Save bulk expenses';
+    }
+  } catch (error) {
+    if (sidebar) {
+      sidebar.innerHTML = `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Balance preview could not be calculated.')}</p>`;
+    }
+  }
+}
+
+function saveBulkExpenses(form) {
+  if (!hasPermission('accounting.edit') || !driveHistoryReady || !navigator.onLine) {
+    return showToast('A connected bookkeeping editor is required.', true);
+  }
+  try {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) throw new Error('Set up opening balances first.');
+    syncBulkExpenseRowsFromDom(form);
+    const evaluation = evaluateBulkExpenses(book, bulkExpenseRows, state);
+    if (!evaluation.filledCount) throw new Error('Enter at least one expense to save.');
+    if (evaluation.rowErrors.length) {
+      const first = evaluation.rowErrors[0];
+      throw new Error(`Row ${first.rowNumber}: ${first.message}`);
+    }
+    const batchId = makeId('bulk-expense');
+    const batchEntries = evaluation.entries.map((entry) => ({ ...entry, batchId }));
+    const saved = saveBookkeeping({ ...book, entries: [...book.entries, ...batchEntries] },
+      `${batchEntries.length} bulk expense${batchEntries.length === 1 ? '' : 's'} recorded.`);
+    if (!saved) return false;
+    bulkExpenseRows = [makeBulkExpenseRow(state.bookkeeping), makeBulkExpenseRow(state.bookkeeping), makeBulkExpenseRow(state.bookkeeping)];
+    showView('bookkeeping', { syncDrive: false });
+    return true;
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'Bulk expenses could not be saved.', true);
+    return false;
+  }
+}
+
+function renderBulkExpenseBatches(book) {
+  const batches = bookkeepingBulkBatches(book);
+  if (!batches.length) return '';
+  const canEdit = hasPermission('accounting.edit');
+  const format = (cents) => money(cents / 100, book.currency);
+  const accountNames = new Map(book.accounts.map((account) => [account.id, account.name]));
+  accountNames.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
+  return `<div class="bulk-batch-history" data-bulk-batch-history>
+    <div class="bulk-batch-heading"><h3>Saved bulk expense batches</h3><p class="field-help">Reverse an entire batch in one click if it was entered in error.</p></div>
+    <div class="bulk-batch-list">${batches.map((batch) => `<div class="bulk-batch-card" data-bulk-batch="${escapeHtml(batch.id)}">
+      <div class="bulk-batch-row">
+        <div>
+          <strong>${escapeHtml(batch.dateLabel)} · ${batch.activeEntries.length} ${batch.activeEntries.length === 1 ? 'expense' : 'expenses'}${batch.totalRecorded > batch.activeEntries.length ? ` (of ${batch.totalRecorded})` : ''}</strong>
+          <div class="field-help">${escapeHtml(batch.accountsLabel)} · Total <strong class="record-due">${format(batch.totalCents)}</strong></div>
+        </div>
+        ${canEdit ? `<button class="button button-danger button-small" type="button" data-action="bookkeeping-void-batch" data-batch-id="${escapeHtml(batch.id)}">Reverse batch (${batch.activeEntries.length})</button>` : ''}
+      </div>
+      <details class="bulk-batch-items"><summary>Show ${batch.activeEntries.length} ${batch.activeEntries.length === 1 ? 'entry' : 'entries'}</summary>
+        <ul>${batch.activeEntries.map((item) => `<li>${escapeHtml(item.date)} · <strong>${escapeHtml(bookkeepingLedgerName(item))}</strong> · ${format(item.amountCents)} from ${escapeHtml(accountNames.get(item.accountId) || '—')}${item.projectName ? ` · ${escapeHtml(item.projectName)}` : ''}${item.party ? ` · ${escapeHtml(item.party)}` : ''}${item.description ? ` — ${escapeHtml(item.description)}` : ''}</li>`).join('')}</ul>
+      </details>
+    </div>`).join('')}</div>
+  </div>`;
+}
+
+function bookkeepingBulkExpenseForm(book) {
+  const batchesMarkup = renderBulkExpenseBatches(book);
+  if (!hasPermission('accounting.edit')) return batchesMarkup ? `<section class="section-card"><div class="section-card-body">${batchesMarkup}</div></section>` : '';
+  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
+    .filter((entry) => entry.active && entry.type === 'expense');
+  if (!expenseLedgers.length) {
+    return `<details class="section-card bookkeeping-entry-choice" ${bulkExpenseOpen ? 'open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Bulk expenses</strong><small>Add many expenses at once</small></span></summary><div class="section-card-body"><p class="report-notice">No active expense ledger accounts are available. Ask an Admin to add or enable one in Settings &gt; Ledger accounts.</p>${batchesMarkup}</div></details>`;
+  }
+  const rows = ensureBulkExpenseRows(book);
+  const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const projects = hasPermission('view.projects') ? state.projects : [];
+  const allAccounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)];
+  let evaluation;
+  try {
+    evaluation = evaluateBulkExpenses(book, rows, state);
+  } catch (error) {
+    evaluation = null;
+  }
+  const submitLabel = evaluation?.filledCount
+    ? `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'} (${money(evaluation.totalSpendCents / 100, book.currency)})`
+    : 'Save bulk expenses';
+
+  const rowMarkup = rows.map((row, index) => {
+    const ledger = expenseLedgers.find((entry) => entry.id === row.ledgerAccountId) || expenseLedgers[0];
+    const projectRequired = ledgerProjectRule('expense', ledger, heads) === 'required';
+    return `<div class="bulk-expense-row" data-bulk-expense-row="${escapeHtml(row.id)}">
+      <div class="bulk-expense-row-head">
+        <span class="bulk-expense-row-number">Expense #${index + 1}</span>
+        <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove expense row ${index + 1}">Remove</button>
+      </div>
+      <div class="bulk-expense-row-grid">
+        <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-bulk-expense-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
+        <label class="field-group"><span class="field-label">Expense ledger</span><select class="form-control" name="ledgerAccountId" data-bulk-expense-input>${expenseLedgers.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}" ${entry.id === ledger.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Paid from</span><select class="form-control" name="accountId" data-bulk-expense-input>${allAccounts.map((account) =>
+          `<option value="${escapeHtml(account.id)}" ${account.id === row.accountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
+        <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId" data-bulk-expense-input ${projectRequired ? 'required' : 'disabled'}><option value="">${projectRequired ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${projects.map((project) =>
+          `<option value="${escapeHtml(project.id)}" ${projectRequired && project.id === row.projectId ? 'selected' : ''}>${escapeHtml(project.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId" data-bulk-expense-input><option value="">None</option>${state.ledgerVendors.map((vendor) =>
+          `<option value="${escapeHtml(vendor.id)}" ${vendor.id === row.vendorId ? 'selected' : ''}>${escapeHtml(vendor.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Paid to (optional)</span><input class="form-control" name="party" data-bulk-expense-input maxlength="160" placeholder="Payee name" value="${escapeHtml(row.party)}"></label>
+        <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" data-bulk-expense-input maxlength="500" placeholder="What was paid for" value="${escapeHtml(row.description)}"></label>
+      </div>
+    </div>`;
+  }).join('');
+
+  return `<details class="section-card bookkeeping-entry-choice" data-bulk-expense-section ${bulkExpenseOpen ? 'open' : ''}>
+    <summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Bulk expenses</strong><small>Add many expenses at once with live bank &amp; cash balance preview</small></span></summary>
+    <div class="section-card-body">
+      <div class="bulk-expense-workspace">
+        <form data-bookkeeping-form="bulk-expense" class="bulk-expense-main" novalidate>
+          <div class="bulk-expense-toolbar">
+            <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-row">+ Add row</button>
+            <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-five">+ Add 5 rows</button>
+            <button class="button button-small" type="button" data-action="bulk-expense-clear">Clear rows</button>
+            <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Untouched blank rows are skipped automatically.</span>
+          </div>
+          <div class="bulk-expense-rows" data-bulk-expense-rows>${rowMarkup}</div>
+          <div class="accounting-form-actions">
+            <button class="button button-primary" type="submit" data-bulk-expense-submit>${escapeHtml(submitLabel)}</button>
+          </div>
+        </form>
+        <aside class="bulk-expense-sidebar" data-bulk-expense-sidebar aria-live="polite">
+          ${evaluation ? renderBulkExpenseImpact(book, evaluation) : '<p class="report-notice" role="alert">Balance preview could not be calculated.</p>'}
+        </aside>
+      </div>
+      ${batchesMarkup}
+    </div>
+  </details>`;
 }
 
 function bookkeepingCustomerInvoice(data, projectId, book) {
@@ -8055,6 +8472,7 @@ function renderBookkeeping() {
     }
     return history.length ? `<details><summary>Edit history (${history.length})</summary><ul>${history.join('')}</ul></details>` : '';
   };
+  const activeBatchCounts = new Map(bookkeepingBulkBatches(book).map((batch) => [batch.id, batch.activeEntries.length]));
   // Transfers show one Amount column; other lists split Money in / Money out so their totals mean something.
   const recordSection = (title, items, { transfer = false, ledger = false, exportAction = '' } = {}) => {
     const sorted = [...items].sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -8070,13 +8488,14 @@ function renderBookkeeping() {
       const moneyIn = isMoneyIn(item);
       const editable = canEdit && !receipt && bookkeepingEntryEditable(item);
       const editing = editable && bookkeepingEditEntryId === item.id;
+      const batchCount = item.batchId ? activeBatchCounts.get(item.batchId) || 0 : 0;
       return `<tr${editing ? ' class="record-open"' : ''}><td data-mobile-label="Date">${escapeHtml(item.date || 'Not recorded')}${receipt && item.date && item.date < book.openingDate ? '<div class="field-help">Before bookkeeping opening</div>' : ''}</td>
         <td data-mobile-label="Name"><strong>${escapeHtml(item.party || '—')}</strong>${!ledger && kind ? `<div class="field-help">${escapeHtml(kind)}</div>` : ''}${receipt ? '' : entryHistory(item)}</td>
         ${ledger ? `<td data-mobile-label="Project">${escapeHtml(item.projectName || '—')}</td><td data-mobile-label="Income / expense">${escapeHtml(kind || '—')}</td>` : ''}
-        <td data-mobile-label="Details">${escapeHtml(receipt ? (showInvoice ? `Invoice ${item.number}` : 'Customer payment') : item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : transfer ? 'Transfer' : '—'))}${!ledger && (item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type)) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}</td>
+        <td data-mobile-label="Details">${escapeHtml(receipt ? (showInvoice ? `Invoice ${item.number}` : 'Customer payment') : item.description || (ledgerTypes.includes(item.type) ? bookkeepingLedgerName(item) : transfer ? 'Transfer' : '—'))}${!ledger && (item.projectName || ['vendor-payment', 'vendor-expense'].includes(item.type)) ? `<div class="field-help">Project: ${escapeHtml(item.projectName || 'Unassigned (legacy entry)')}</div>` : ''}${batchCount > 1 ? `<div class="field-help">Bulk batch · ${batchCount} active entries</div>` : ''}</td>
         <td data-mobile-label="${transfer ? 'From → To' : 'Account'}">${escapeHtml(account)}</td>
         ${transfer ? moneyCell('Amount', item.amountCents) : `${moneyCell('Money in', moneyIn ? item.amountCents : 0, 'record-in')}${moneyCell('Money out', moneyIn ? 0 : item.amountCents, 'record-due')}`}
-        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `${editable ? `<button class="table-action" type="button" data-action="bookkeeping-edit-entry" data-entry-id="${escapeHtml(item.id)}" aria-expanded="${editing}">${editing ? 'Close' : 'Edit'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>`}</div></td>` : ''}</tr>${editing ? entryEditForm(item, columns) : ''}`;
+        ${canEdit ? `<td><div class="table-actions">${receipt ? (showInvoice ? 'Edit on invoice' : 'Invoice access required') : `${editable ? `<button class="table-action" type="button" data-action="bookkeeping-edit-entry" data-entry-id="${escapeHtml(item.id)}" aria-expanded="${editing}">${editing ? 'Close' : 'Edit'}</button>` : ''}<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void" data-entry-id="${escapeHtml(item.id)}">Reverse</button>${batchCount > 1 ? `<button class="table-action table-action-danger" type="button" data-action="bookkeeping-void-batch" data-batch-id="${escapeHtml(item.batchId)}">Reverse batch (${batchCount})</button>` : ''}`}</div></td>` : ''}</tr>${editing ? entryEditForm(item, columns) : ''}`;
     }).join('');
     const headingTotals = transfer
       ? ` · Total moved <strong class="record-total">${amount(sum(() => true))}</strong>`
@@ -8102,7 +8521,7 @@ function renderBookkeeping() {
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
   } else if (bookkeepingTab === 'entries') {
-    content = `<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}
+    content = `<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}${bookkeepingBulkExpenseForm(book)}
       <p class="field-help">Customer payments are shown from invoices, not posted a second time. Payments received ahead of work may be customer advances, not earned income. Edit them on the invoice. The history includes receipts before bookkeeping opened, future-dated receipts and receipts without dates; those are not necessarily included in current balances.</p>
       ${recordSection('Income, expenses and liabilities', bookkeepingLedgerRecords(data), { ledger: true, exportAction: 'bookkeeping-export-entries' })}`;
   } else if (bookkeepingTab === 'vendors') {
@@ -8573,9 +8992,9 @@ function addSampleBookkeeping(sample) {
       create('vendor-payment', { vendorId: bill.vendorId, ...projectLink, accountId: 'bank1', billId: bill.id,
         party: bill.party, description: 'Part payment for sample materials', amountCents: 1000000 }),
       ...ledgerEntry('expense', ledgerFor('expense', 0, 'vendor-expense'), { vendorId: sample.ledgerVendors[1].id, ...projectLink, accountId: 'cash',
-        party: 'Sample Supplier', description: 'Fictional supplies', amountCents: 50000 }),
+        party: 'Sample Supplier', description: 'Fictional supplies', amountCents: 50000, batchId: 'sample-bulk-expenses' }),
       ...ledgerEntry('expense', ledgerFor('expense', 1, 'office-expense'), { accountId: 'cash', party: 'Sample Landlord',
-        description: 'Fictional office maintenance', amountCents: 50000 }),
+        description: 'Fictional office maintenance', amountCents: 50000, batchId: 'sample-bulk-expenses' }),
       ...ledgerEntry('expense', ledgerFor('expense', 2, 'salary'), { accountId: 'bank1', party: 'Sample Employee',
         description: 'Fictional monthly salary', amountCents: 500000 }),
       ...ledgerEntry('income', ledgerFor('income'), { accountId: 'bank2', party: 'Sample Client',
@@ -8721,8 +9140,8 @@ function makeSampleBooks(data, today = localDateString()) {
   ledger('liability-in', 'sample-book-director-loan', 55, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan received', amountCents: 30000000 });
   ledger('liability-out', 'sample-book-director-loan', 115, { accountId: 'bank2', party: 'Sample Director', description: 'Director loan repaid', amountCents: 10000000 });
   ledger('expense', 'sample-book-marketing', 45, { accountId: BOOK_OWNER_ACCOUNT_ID, party: 'Sample Media', description: 'Social media campaign paid personally by owner', amountCents: 4000000 });
-  ledger('expense', 'sample-book-professional', 95, { accountId: 'bank2', party: 'Sample Auditor', description: 'Accounting fees', amountCents: 2500000 });
-  ledger('expense', 'sample-book-repairs', 110, { accountId: 'cash', party: 'Sample Repairs', description: 'Office AC service', amountCents: 1200000 });
+  ledger('expense', 'sample-book-professional', 95, { accountId: 'bank2', party: 'Sample Auditor', description: 'Accounting fees', amountCents: 2500000, batchId: 'sample-book-bulk-expenses' });
+  ledger('expense', 'sample-book-repairs', 110, { accountId: 'cash', party: 'Sample Repairs', description: 'Office AC service', amountCents: 1200000, batchId: 'sample-book-bulk-expenses' });
   ledger('expense', 'office-expense', 50, { accountId: 'cash', party: 'Sample Stationers', description: 'Stationery and printing', amountCents: 900000 });
   ledger('expense', 'vendor-expense', 80, { vendorId: vendor(1).id, ...projectLink(1), accountId: 'cash', party: vendor(1).name,
     description: 'Hinges bought at the counter', amountCents: 1800000 });
@@ -16585,6 +17004,7 @@ async function resetBookkeeping(sample = false) {
     const verified = await loadDriveBackup(token, file);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error('The reset could not be verified.');
     state = verified;
+    bulkExpenseRows = [];
     if (!saveState({ syncDrive: false })) throw new Error('Bookkeeping was reset, but local settings could not be saved.');
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
@@ -17398,6 +17818,36 @@ function handleAction(button) {
   }
   if (action === 'bookkeeping-export-entries') return exportBookkeepingEntriesToExcel();
   if (action === 'bookkeeping-void') return voidBookkeepingEntry(button.dataset.entryId);
+  if (action === 'bookkeeping-void-batch') return voidBookkeepingBatch(button.dataset.batchId);
+  if (action === 'bulk-expense-add-row' || action === 'bulk-expense-add-five') {
+    const form = button.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    if (bulkExpenseRows.length >= 100) return showToast('Save the current batch before adding more than 100 rows.', true);
+    const last = bulkExpenseRows.at(-1) || {};
+    const count = action === 'bulk-expense-add-five' ? Math.min(5, 100 - bulkExpenseRows.length) : 1;
+    for (let index = 0; index < count; index += 1) {
+      bulkExpenseRows.push(makeBulkExpenseRow(book, { date: last.date, accountId: last.accountId, ledgerAccountId: last.ledgerAccountId }));
+    }
+    bulkExpenseOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'bulk-expense-remove-row') {
+    const form = button.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    if (bulkExpenseRows.length <= 1) return;
+    bulkExpenseRows = bulkExpenseRows.filter((row) => row.id !== button.dataset.rowId);
+    bulkExpenseOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'bulk-expense-clear') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    bulkExpenseRows = [makeBulkExpenseRow(book), makeBulkExpenseRow(book), makeBulkExpenseRow(book)];
+    bulkExpenseOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
+  }
   if (action === 'bookkeeping-reopen-day') return reopenBookkeepingDay(button.dataset.entryId);
   if (action === 'settings-edit-record') {
     settingsEditRecord = settingsEditRecord === button.dataset.recordKey ? '' : String(button.dataset.recordKey || '');
@@ -18141,6 +18591,10 @@ document.addEventListener('change', (event) => {
     }
     return;
   }
+  if (target?.dataset?.bulkExpenseInput !== undefined && typeof target.closest === 'function') {
+    updateBulkExpensePreview(target.closest('[data-bookkeeping-form="bulk-expense"]'), target);
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.name === 'entryKind') {
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change bookkeeping entries.', true);
     const type = target.value.split('-')[0];
@@ -18329,6 +18783,7 @@ document.addEventListener('submit', (event) => {
     if (event.target.dataset.bookkeepingForm === 'bill-correction') return void correctVendorBill(event.target);
     if (event.target.dataset.bookkeepingForm === 'entry-correction') return void correctBookkeepingEntry(event.target);
     if (event.target.dataset.bookkeepingForm === 'customer-payment') return void saveBookkeepingCustomerPayment(event.target);
+    if (event.target.dataset.bookkeepingForm === 'bulk-expense') return saveBulkExpenses(event.target);
     return submitBookkeeping(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.dataset.bookkeepingAsset !== undefined) {
@@ -18505,6 +18960,10 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.dayCloseInput !== undefined) {
     updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
+    return;
+  }
+  if (target.dataset.bulkExpenseInput !== undefined) {
+    updateBulkExpensePreview(target.closest('[data-bookkeeping-form="bulk-expense"]'), target);
     return;
   }
 

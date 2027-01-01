@@ -3352,3 +3352,184 @@ test('customer search filters by customer details and permitted linked documents
   assert.equal(result.clearedOnLeave, '');
 });
 
+test('bulk expenses dynamically preview bank balance effects, save atomically, and reverse in one click', async () => {
+  const context = appContext();
+  context.FormData = class { constructor(form) { this.values = form.values || {}; } get(key) { return this.values[key] ?? ''; } };
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    state = hydrateState(makeDefaultState());
+    driveHistoryReady = true;
+    hasPermission = () => true;
+    saveState = () => true;
+    showView = () => {};
+    let lastMessage = '';
+    showToast = (message) => { lastMessage = message; };
+    HTMLElement = class {};
+    HTMLInputElement = class extends HTMLElement {};
+    HTMLSelectElement = class extends HTMLElement {};
+
+    const today = localDateString();
+    state.projects = [{ id: 'proj-1', name: 'Skyline Villa', status: 'active', budget: 100000, payments: [], progress: { history: [], deletedIds: [] }, tasks: [], updatedAt: '2026-01-01' }];
+    state.ledgerVendors = normalizeLedgerVendors([{ id: 'ven-1', name: 'Shankar Timbers', phone: '', email: '', address: '', updatedAt: '2026-01-01T00:00:00.000Z' }]);
+    state.settings.expenseSubheads = [
+      { id: 'head-project', name: 'Project costs', general: false, active: true, updatedAt: '' },
+      { id: 'head-office', name: 'Office costs', general: true, active: true, updatedAt: '' }
+    ];
+    state.settings.expenseCategories = normalizeExpenseCategories([
+      ...state.settings.expenseCategories.map((entry) => entry.id === 'vendor-expense'
+        ? { ...entry, expenseSubheadId: 'head-project' }
+        : entry.id === 'office-expense' ? { ...entry, expenseSubheadId: 'head-office' } : entry)
+    ]);
+    state.bookkeeping = normalizeBookkeeping({
+      version: 1, openingDate: '2025-01-01', currency: 'INR',
+      accounts: [
+        { id: 'bank1', name: 'HDFC Bank', openingCents: 1000000 },
+        { id: 'bank2', name: 'ICICI Bank', openingCents: 500000 },
+        { id: 'cash', name: 'Petty Cash', openingCents: 100000 }
+      ],
+      entries: []
+    });
+
+    bookkeepingTab = 'entries';
+    const initialHtml = renderBookkeeping();
+    handleAction({ dataset: { action: 'bulk-expense-add-five' } });
+    const afterAddFive = bulkExpenseRows.length;
+    handleAction({ dataset: { action: 'bulk-expense-remove-row', rowId: bulkExpenseRows[0].id } });
+    const afterRemove = bulkExpenseRows.length;
+    handleAction({ dataset: { action: 'bulk-expense-clear' } });
+    const afterClear = bulkExpenseRows.length;
+
+    // Live DOM input & change preview check (including overdraft, Owner account, and dynamic project requirement)
+    const sidebar = { innerHTML: '' };
+    const submitBtn = { textContent: '' };
+    const projectSelect = { value: '', disabled: true, required: false, options: [{ textContent: '' }] };
+    const makeRowNode = (row, includeProjectSelect = false) => ({
+      dataset: { bulkExpenseRow: row.id },
+      querySelector(selector) {
+        if (includeProjectSelect && selector === 'select[name="projectId"]') return projectSelect;
+        const match = selector.match(/\\[name="([^"]+)"\\]/);
+        return match ? { value: row[match[1]] ?? '' } : null;
+      }
+    });
+    const rowData = [
+      { id: 'r1', date: today, ledgerAccountId: 'vendor-expense', accountId: 'bank1', amount: '12000', projectId: '', vendorId: 'ven-1', party: '', description: 'Plywood sheets' },
+      { id: 'r2', date: today, ledgerAccountId: 'office-expense', accountId: 'cash', amount: '350.50', projectId: '', vendorId: '', party: 'Stationers', description: 'Printer paper' },
+      { id: 'r3', date: today, ledgerAccountId: 'office-expense', accountId: BOOK_OWNER_MODE === 'Owner account' ? BOOK_OWNER_ACCOUNT_ID : 'owner', amount: '200', projectId: '', vendorId: '', party: 'Courier', description: 'Paid personally' },
+      { id: 'r4', date: today, ledgerAccountId: 'office-expense', accountId: 'bank2', amount: '', projectId: '', vendorId: '', party: '', description: '' }
+    ];
+    const formMock = {
+      dataset: { bookkeepingForm: 'bulk-expense' },
+      querySelectorAll: () => [makeRowNode(rowData[0], true), makeRowNode(rowData[1]), makeRowNode(rowData[2]), makeRowNode(rowData[3])],
+      querySelector: (sel) => sel === '[data-bulk-expense-submit]' ? submitBtn : null,
+      closest: () => ({ querySelector: (sel) => sel === '[data-bulk-expense-sidebar]' ? sidebar : null })
+    };
+    const ledgerChangeTarget = Object.assign(new HTMLSelectElement(), {
+      name: 'ledgerAccountId', value: 'vendor-expense', dataset: { bulkExpenseInput: '' },
+      closest: (sel) => sel === '[data-bulk-expense-row]' ? makeRowNode(rowData[0], true) : formMock
+    });
+    listeners.change.forEach((handler) => handler({ target: ledgerChangeTarget }));
+    const missingProjectSidebar = sidebar.innerHTML;
+    const missingProjectSave = saveBulkExpenses(formMock);
+    const missingProjectToast = lastMessage;
+    const preservedDraftCount = bulkExpenseRows.filter((row) => row.amount).length;
+
+    // Fix project on row 1 and adjust Bank 1 amount to valid non-overdraft to check exact math too, after verifying overdraft badge
+    rowData[0].projectId = 'proj-1';
+    const amountInputTarget = Object.assign(new HTMLInputElement(), {
+      name: 'amount', value: '12000', dataset: { bulkExpenseInput: '' },
+      closest: () => formMock
+    });
+    listeners.input.forEach((handler) => handler({ target: amountInputTarget }));
+    const liveSidebarOverdraft = sidebar.innerHTML;
+    const liveSubmitLabel = submitBtn.textContent;
+
+    rowData[0].amount = '2500';
+    const savedOk = saveBulkExpenses(formMock);
+    const afterSaveBalances = [...bookkeepingData(state, { preset: 'all', start: '', end: '' }, today).balances];
+    const savedBatches = bookkeepingBulkBatches(state.bookkeeping);
+    const batchId = savedBatches[0].id;
+    const hydrated = hydrateState(JSON.parse(JSON.stringify(state)));
+    const batchSurvivesHydrate = bookkeepingBulkBatches(hydrated.bookkeeping).some((b) => b.id === batchId && b.activeEntries.length === 3);
+
+    // Edit one entry in the batch and verify batchId stays linked
+    const firstBatchEntry = state.bookkeeping.entries.find((e) => e.batchId === batchId && e.accountId === 'cash');
+    let remoteCopy = hydrateState(JSON.parse(JSON.stringify(state)));
+    getDriveAccessToken = async () => 'token';
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'file' });
+    loadDriveBackup = async () => hydrateState(JSON.parse(JSON.stringify(remoteCopy)));
+    uploadDriveFile = async (_t, _f, _n, content) => { remoteCopy = hydrateState(JSON.parse(content)); return { id: 'file' }; };
+    await correctBookkeepingEntry({
+      reportValidity: () => true,
+      values: { entryId: firstBatchEntry.id, entryKind: 'expense', ledgerAccountId: 'office-expense', date: today, amount: '400.00', accountId: 'cash', party: 'Stationers', description: 'Printer paper + toner', reason: 'Added toner' }
+    });
+    const afterEditBalances = [...bookkeepingData(state, { preset: 'all', start: '', end: '' }, today).balances];
+    const htmlWithBatch = renderBookkeeping();
+
+    // Cancel confirmation leaves batch intact
+    window.confirm = () => false;
+    const cancelledReverse = voidBookkeepingBatch(batchId);
+    const stillActive = bookkeepingBulkBatches(state.bookkeeping)[0].activeEntries.length;
+
+    // Closed day blocks batch reversal until reopened
+    window.confirm = () => true;
+    const curBalances = bookkeepingData(state, { preset: 'all', start: '', end: '' }, today).balances;
+    const closeEntry = bookkeepingEntry('day-close', {
+      date: today, party: 'Admin', description: 'Closed',
+      counts: state.bookkeeping.accounts.map((acc) => ({ accountId: acc.id, cents: curBalances.get(acc.id) }))
+    });
+    state.bookkeeping = normalizeBookkeeping({ ...state.bookkeeping, entries: [...state.bookkeeping.entries, closeEntry] });
+    const blockedByClose = voidBookkeepingBatch(batchId);
+    const closeErrorToast = lastMessage;
+    state.bookkeeping = normalizeBookkeeping({ ...state.bookkeeping, entries: [...state.bookkeeping.entries, bookkeepingEntry('void', { targetId: closeEntry.id })] });
+
+    // Reverse entire batch in one click
+    const reversedOk = handleAction({ dataset: { action: 'bookkeeping-void-batch', batchId } });
+    const restoredBalances = [...bookkeepingData(state, { preset: 'all', start: '', end: '' }, today).balances];
+    const remainingBatches = bookkeepingBulkBatches(state.bookkeeping).length;
+    const spendingAfterReverse = bookkeepingData(state, { preset: 'all', start: '', end: '' }, today).spendingCents;
+
+    return JSON.stringify({
+      initialHtml, afterAddFive, afterRemove, afterClear,
+      projectEnabled: !projectSelect.disabled && projectSelect.required,
+      missingProjectSidebar, missingProjectSave, missingProjectToast, preservedDraftCount,
+      liveSidebarOverdraft, liveSubmitLabel,
+      savedOk, afterSaveBalances, batchCount: savedBatches[0].activeEntries.length, batchSurvivesHydrate,
+      afterEditBalances, htmlWithBatch,
+      cancelledReverse, stillActive,
+      blockedByClose, closeErrorToast,
+      reversedOk, restoredBalances, remainingBatches, spendingAfterReverse
+    });
+  })()`, context));
+
+  assert.match(result.initialHtml, /data-bookkeeping-form="bulk-expense"/);
+  assert.match(result.initialHtml, /data-bulk-expense-sidebar/);
+  assert.equal(result.afterAddFive, 8);
+  assert.equal(result.afterRemove, 7);
+  assert.equal(result.afterClear, 3);
+  assert.equal(result.projectEnabled, true);
+  assert.match(result.missingProjectSidebar, /Row 1: Choose the project for this expense/);
+  assert.equal(result.missingProjectSave, false);
+  assert.match(result.missingProjectToast, /Row 1: Choose the project for this expense/);
+  assert.equal(result.preservedDraftCount, 3);
+  assert.match(result.liveSidebarOverdraft, /Negative \/ overdraft/);
+  assert.match(result.liveSidebarOverdraft, /-₹2,000\.00/);
+  assert.match(result.liveSidebarOverdraft, /Owner account:[\s\S]*₹200\.00/);
+  assert.match(result.liveSubmitLabel, /Save 3 expenses \(₹12,550\.50\)/);
+  assert.equal(result.savedOk, true);
+  assert.equal(result.batchCount, 3);
+  assert.equal(result.batchSurvivesHydrate, true);
+  assert.deepEqual(result.afterSaveBalances, [['bank1', 750000], ['bank2', 500000], ['cash', 64950]]);
+  assert.deepEqual(result.afterEditBalances, [['bank1', 750000], ['bank2', 500000], ['cash', 60000]]);
+  assert.match(result.htmlWithBatch, /data-action="bookkeeping-void-batch"/);
+  assert.match(result.htmlWithBatch, /Reverse batch \(3\)/);
+  assert.equal(result.cancelledReverse, false);
+  assert.equal(result.stillActive, 3);
+  assert.equal(result.blockedByClose, false);
+  assert.match(result.closeErrorToast, /Books are closed through/);
+  assert.equal(result.reversedOk, true);
+  assert.deepEqual(result.restoredBalances, [['bank1', 1000000], ['bank2', 500000], ['cash', 100000]]);
+  assert.equal(result.remainingBatches, 0);
+  assert.equal(result.spendingAfterReverse, 0);
+});
+
+

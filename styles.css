@@ -10535,6 +10535,154 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
 .payment-inbox-formats { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.8; }
 .payment-inbox-formats code { padding: 1px 6px; border-radius: 4px; background: #f3efe6; font-size: 12px; }
 .payment-inbox-paste { margin-top: 14px; }
+/* Bulk expenses workspace & live balance impact side screen (Bookkeeping). */
+.bulk-expense-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 18px;
+  align-items: start;
+}
+.bulk-expense-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.bulk-expense-rows {
+  display: grid;
+  gap: 12px;
+}
+.bulk-expense-row {
+  padding: 12px 14px;
+  border: 1px solid var(--line, #ddd6c8);
+  border-radius: 10px;
+  background: #fcfaf6;
+}
+.bulk-expense-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.bulk-expense-row-number {
+  font-size: 12px;
+  font-weight: 700;
+  color: #655b4b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.bulk-expense-row-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.bulk-expense-sidebar {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #d9cbb1;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #faf6ee 0%, #f5efe2 100%);
+  box-shadow: 0 4px 16px rgba(38, 30, 16, 0.05);
+}
+.bulk-impact-head h3 { margin: 2px 0 6px; font-size: 16px; }
+.bulk-impact-summary { margin: 0; font-size: 13px; color: #544b3d; }
+.bulk-impact-accounts { display: grid; gap: 8px; }
+.bulk-impact-account {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #ddd6c8);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+}
+.bulk-impact-account.is-affected {
+  border-color: #c39c57;
+  background: #fffdf8;
+}
+.bulk-impact-account.is-negative {
+  border-color: var(--red, #c9574a);
+  background: #fff7f6;
+}
+.bulk-impact-account-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.bulk-impact-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.bulk-impact-line > span:first-child { color: #6d6455; font-size: 12px; }
+.bulk-impact-after {
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px dashed #e6decb;
+}
+.bulk-impact-total {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #efe7d6;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bulk-impact-total > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bulk-impact-owner {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line, #ddd6c8);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  color: #544b3d;
+}
+.bulk-batch-history {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line, #ddd6c8);
+}
+.bulk-batch-heading h3 { margin: 0 0 4px; font-size: 15px; }
+.bulk-batch-list { display: grid; gap: 10px; margin-top: 10px; }
+.bulk-batch-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line, #ddd6c8);
+  border-radius: 10px;
+  background: #fff;
+}
+.bulk-batch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bulk-batch-items { margin-top: 8px; font-size: 13px; }
+.bulk-batch-items > summary { cursor: pointer; color: #655b4b; font-weight: 600; }
+.bulk-batch-items ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; }
+@media (max-width: 1060px) {
+  .bulk-expense-workspace { grid-template-columns: 1fr; }
+  .bulk-expense-sidebar { position: static; }
+  .bulk-expense-row-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .bulk-expense-row-grid { grid-template-columns: 1fr; }
+}
 .app-update-banner {
   position: fixed; left: 50%; bottom: 20px; z-index: 1000; transform: translateX(-50%);
   display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 32px);
