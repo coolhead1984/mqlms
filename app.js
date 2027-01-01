@@ -577,8 +577,13 @@ const ACTION_PERMISSIONS = {
   'bookkeeping-void-batch': 'accounting.edit',
   'bulk-expense-add-row': 'accounting.edit',
   'bulk-expense-add-five': 'accounting.edit',
+  'bulk-expense-copy-row': 'accounting.edit',
   'bulk-expense-remove-row': 'accounting.edit',
   'bulk-expense-clear': 'accounting.edit',
+  'bulk-quick-ledger': 'accounting.edit',
+  'bulk-quick-vendor': 'accounting.edit',
+  'toggle-quick-add-ledger': 'settings.edit',
+  'toggle-quick-add-vendor': 'settings.edit',
   'bookkeeping-reopen-day': '*',
   'bookkeeping-pay-bill': 'accounting.edit',
   'bookkeeping-edit-bill': 'accounting.edit',
@@ -629,6 +634,7 @@ function permissionForInput(target) {
   if (target.closest('#invoiceTeamSettingsForm')) return 'settings.edit';
   if (target.closest('#invoiceProcessSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
+  if (target.closest('[data-quick-ledger-form]') || target.closest('[data-quick-vendor-form]')) return 'settings.edit';
   if (target.closest('[data-stock-category-form]')) return 'settings.edit';
   if (target.closest('[data-delete-ledger-form]')) return '*';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
@@ -2901,6 +2907,8 @@ let bookkeepingEditBillId = '';
 let bookkeepingEditEntryId = '';
 let bulkExpenseRows = [];
 let bulkExpenseOpen = true;
+let activeBulkRowId = '';
+let quickBookAddMode = '';
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -5003,6 +5011,7 @@ document.addEventListener('pointerenter', (event) => {
   help.open = true;
 }, true);
 document.addEventListener('pointerdown', (event) => {
+  closeAllBookCombos(event.target.closest?.('[data-book-combo]') || null);
   document.querySelectorAll('[data-info-tip][open]').forEach((tip) => {
     if (!tip.contains(event.target)) tip.open = false;
   });
@@ -6939,12 +6948,95 @@ function bookkeepingVendorProject(read, bill = null) {
   return { vendorId, projectId, projectName: bill?.projectName || project?.name || 'Removed project', party: bill?.vendorId ? bill.party : vendor.name };
 }
 
+function bookkeepingUsageStats(book = state.bookkeeping) {
+  const normalized = normalizeBookkeeping(book);
+  const ledgerCounts = new Map();
+  const vendorCounts = new Map();
+  if (!normalized) return { ledgerCounts, vendorCounts };
+  const voided = new Set(normalized.entries.filter((entry) => entry.type === 'void').map((entry) => entry.targetId));
+  for (const entry of normalized.entries) {
+    if (entry.type === 'void' || voided.has(entry.id)) continue;
+    const ledgerId = entry.ledgerAccountId || entry.expenseCategoryId || '';
+    if (ledgerId) ledgerCounts.set(ledgerId, (ledgerCounts.get(ledgerId) || 0) + 1);
+    if (entry.vendorId) vendorCounts.set(entry.vendorId, (vendorCounts.get(entry.vendorId) || 0) + 1);
+  }
+  return { ledgerCounts, vendorCounts };
+}
+
+function bookkeepingFrequentLedgers(book, allLedgers) {
+  const { ledgerCounts } = bookkeepingUsageStats(book);
+  const ranked = [...allLedgers].sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0)
+    || Number(a.type !== 'expense') - Number(b.type !== 'expense')
+    || a.name.localeCompare(b.name));
+  return { ledgerCounts, topLedgers: ranked.slice(0, 6) };
+}
+
+function bookkeepingFrequentVendors(book) {
+  const { vendorCounts } = bookkeepingUsageStats(book);
+  const ranked = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0)
+    || a.name.localeCompare(b.name));
+  return { vendorCounts, topVendors: ranked.slice(0, 6) };
+}
+
+function renderBookComboSelect({
+  label,
+  name,
+  options,
+  selectedValue = '',
+  placeholder = 'Type to search…',
+  disabled = false,
+  required = false,
+  extraSelectAttrs = '',
+  nextFocusSelector = ''
+}) {
+  const current = options.find((opt) => opt.value === selectedValue) || options[0] || { value: '', label: '' };
+  const displayValue = current.value ? current.label : '';
+  return `<div class="field-group book-combo-field" data-book-combo ${nextFocusSelector ? `data-next-focus="${escapeHtml(nextFocusSelector)}"` : ''}>
+    <span class="field-label">${label}</span>
+    <div class="book-combo-control">
+      <input class="form-control book-combo-input" type="text" data-book-combo-input value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" aria-label="${escapeHtml(label)}" ${disabled ? 'disabled' : ''}>
+      <span class="book-combo-chevron" aria-hidden="true">▾</span>
+    </div>
+    <select class="form-control book-combo-native" name="${escapeHtml(name)}" ${extraSelectAttrs} ${required ? 'required' : ''} ${disabled ? 'disabled' : ''} tabindex="-1" aria-hidden="true">${options.map((opt) =>
+      `<option value="${escapeHtml(opt.value)}" ${opt.value === current.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`).join('')}</select>
+    <div class="catalog-results book-combo-results" data-book-combo-results role="listbox" hidden>${options.map((opt) =>
+      `<button type="button" role="option" class="book-combo-option${opt.value === current.value ? ' is-selected' : ''}" data-book-combo-value="${escapeHtml(opt.value)}" data-book-combo-label="${escapeHtml(opt.label)}" data-book-combo-search="${escapeHtml(`${opt.label} ${opt.meta || ''}`.toLocaleLowerCase())}">
+        <span class="book-combo-option-main">${escapeHtml(opt.label)}${opt.frequent ? '<span class="book-combo-badge">★ Frequent</span>' : ''}</span>
+        ${opt.meta ? `<small class="book-combo-option-meta">${escapeHtml(opt.meta)}</small>` : ''}
+      </button>`).join('')}
+      <span class="catalog-no-results" data-book-combo-empty hidden>No matching ${escapeHtml(label.toLowerCase())}</span>
+    </div>
+  </div>`;
+}
+
 function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
-  const selector = (name, label, items, selected) => `<label class="field-group"><span class="field-label">${label}</span>
-    ${selected ? `<input type="hidden" name="${name}" value="${escapeHtml(selected)}"><input class="form-control" readonly value="${escapeHtml(name === 'vendorId' ? bill.party : bill.projectName || 'Linked project')}">`
-      : `<select class="form-control" name="${name}" required ${disabled ? 'disabled' : ''}><option value="">Choose ${label.toLowerCase()}</option>${items.map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select>`}</label>`;
-  return selector('vendorId', 'Vendor', state.ledgerVendors, bill.vendorId)
-    + selector('projectId', 'Project', state.projects, bill.projectId);
+  const { vendorCounts } = bookkeepingFrequentVendors(state.bookkeeping);
+  const vendorField = bill.vendorId
+    ? `<label class="field-group"><span class="field-label">Vendor</span><input type="hidden" name="vendorId" value="${escapeHtml(bill.vendorId)}"><input class="form-control" readonly value="${escapeHtml(bill.party)}"></label>`
+    : renderBookComboSelect({
+        label: 'Vendor',
+        name: 'vendorId',
+        selectedValue: '',
+        placeholder: 'Type vendor name…',
+        disabled,
+        required: true,
+        nextFocusSelector: 'select[name="projectId"], input[name="amount"]',
+        options: [
+          { value: '', label: 'Choose vendor' },
+          ...[...state.ledgerVendors]
+            .sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name))
+            .map((vendor) => ({
+              value: vendor.id,
+              label: vendor.name,
+              meta: vendor.phone || vendor.address || '',
+              frequent: (vendorCounts.get(vendor.id) || 0) > 0
+            }))
+        ]
+      });
+  const projectField = `<label class="field-group"><span class="field-label">Project</span>
+    ${bill.projectId ? `<input type="hidden" name="projectId" value="${escapeHtml(bill.projectId)}"><input class="form-control" readonly value="${escapeHtml(bill.projectName || 'Linked project')}">`
+      : `<select class="form-control" name="projectId" required ${disabled ? 'disabled' : ''}><option value="">Choose project</option>${state.projects.map((entry) => `<option value="${escapeHtml(entry.id)}">${escapeHtml(entry.name)}</option>`).join('')}</select>`}</label>`;
+  return vendorField + projectField;
 }
 
 function saveBookkeeping(next, message) {
@@ -7633,6 +7725,218 @@ function renderBulkExpenseBatches(book) {
   </div>`;
 }
 
+function syncBookComboDisplay(combo) {
+  const input = combo?.querySelector?.('[data-book-combo-input]');
+  const select = combo?.querySelector?.('select');
+  if (!input || !select) return;
+  const selectedOption = [...(select.options || [])].find((opt) => opt.value === select.value) || select.options?.[0];
+  input.value = selectedOption && selectedOption.value ? selectedOption.textContent : '';
+}
+
+function closeAllBookCombos(exceptCombo = null) {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  document.querySelectorAll('[data-book-combo]').forEach((combo) => {
+    if (combo === exceptCombo) return;
+    const results = combo.querySelector?.('[data-book-combo-results]');
+    if (results && !results.hidden) {
+      results.hidden = true;
+      syncBookComboDisplay(combo);
+    }
+  });
+}
+
+function filterBookCombo(combo, queryText = '', showAll = false) {
+  const results = combo?.querySelector?.('[data-book-combo-results]');
+  if (!results) return;
+  closeAllBookCombos(combo);
+  const terms = showAll ? [] : String(queryText || '').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const buttons = [...results.querySelectorAll('[data-book-combo-value]')];
+  let visibleCount = 0;
+  let firstVisible = null;
+  for (const btn of buttons) {
+    const hay = btn.dataset.bookComboSearch || '';
+    const match = !terms.length || terms.every((term) => hay.includes(term));
+    btn.hidden = !match;
+    btn.classList.remove('is-highlighted');
+    if (match) {
+      visibleCount += 1;
+      if (!firstVisible) firstVisible = btn;
+    }
+  }
+  const empty = results.querySelector('[data-book-combo-empty]');
+  if (empty) empty.hidden = visibleCount > 0;
+  if (firstVisible) firstVisible.classList.add('is-highlighted');
+  results.hidden = false;
+}
+
+function selectBookComboOption(combo, optionBtn) {
+  if (!combo || !optionBtn) return;
+  const select = combo.querySelector('select');
+  const input = combo.querySelector('[data-book-combo-input]');
+  const results = combo.querySelector('[data-book-combo-results]');
+  const nextVal = optionBtn.dataset.bookComboValue ?? '';
+  const nextLabel = optionBtn.dataset.bookComboLabel ?? '';
+  if (select) {
+    const changed = select.value !== nextVal;
+    select.value = nextVal;
+    for (const opt of select.options || []) {
+      opt.selected = opt.value === nextVal;
+    }
+    if (input) input.value = nextVal ? nextLabel : '';
+    if (results) {
+      results.querySelectorAll('[data-book-combo-value]').forEach((btn) => {
+        btn.classList.toggle('is-selected', btn === optionBtn);
+      });
+      results.hidden = true;
+    }
+    if (select.name === 'vendorId' && nextVal) {
+      const row = combo.closest?.('[data-bulk-expense-row]');
+      const partyInput = row?.querySelector?.('input[name="party"]');
+      if (partyInput && !partyInput.value.trim()) partyInput.value = nextLabel;
+    }
+    if (changed && typeof Event === 'function') {
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+  const nextSelector = combo.dataset?.nextFocus;
+  if (nextSelector) {
+    const scope = combo.closest?.('[data-bulk-expense-row], form') || combo.parentElement;
+    const nextField = [...(scope?.querySelectorAll?.(nextSelector) || [])].find((el) => !el.disabled && !el.hidden);
+    nextField?.focus?.();
+  }
+}
+
+function quickAddBookkeepingLedger(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure ledger accounts.', true);
+  if (!form.reportValidity()) return false;
+  const bulkForm = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+  syncBulkExpenseRowsFromDom(bulkForm);
+  const values = new FormData(form);
+  const name = String(values.get('name') || '').trim();
+  const type = String(values.get('type') || 'expense');
+  const expenseSubheadId = type === 'expense' ? String(values.get('expenseSubheadId') || '') : '';
+  let categories, created;
+  try {
+    const current = normalizeExpenseCategories(state.settings.expenseCategories);
+    created = {
+      id: makeId('ledger-account'),
+      name,
+      type,
+      active: true,
+      ...(expenseSubheadId ? { expenseSubheadId } : {}),
+      updatedAt: new Date().toISOString()
+    };
+    categories = normalizeExpenseCategories([...current, created]);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Enter a unique ledger account name.', true);
+  }
+  const previous = state.settings;
+  state.settings = { ...previous, expenseCategories: categories, updatedAt: new Date().toISOString() };
+  if (!saveState()) {
+    state.settings = previous;
+    return showToast('Ledger account could not be saved.', true);
+  }
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (book) {
+    ensureBulkExpenseRows(book);
+    const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+    if (targetRow) {
+      targetRow.entryKind = type === 'income' ? 'income' : type === 'liability' ? 'liability-in' : 'expense';
+      targetRow.ledgerAccountId = created.id;
+      activeBulkRowId = targetRow.id;
+    }
+  }
+  quickBookAddMode = '';
+  showView('bookkeeping', { syncDrive: false });
+  if (typeof CSS !== 'undefined' && CSS.escape) {
+    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] input[name="amount"]`)?.focus?.();
+  }
+  showToast(`Ledger account "${created.name}" added and selected.`);
+  return true;
+}
+
+async function quickAddBookkeepingVendor(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can add vendors.', true);
+  if (!form.reportValidity()) return false;
+  const bulkForm = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+  syncBulkExpenseRowsFromDom(bulkForm);
+  const values = new FormData(form);
+  const name = String(values.get('name') || '').trim();
+  const phone = String(values.get('phone') || '').trim();
+  const address = String(values.get('address') || '').trim();
+  if (!name || name.length > 120 || phone.length > 40 || address.length > 260) {
+    return showToast('Enter a valid vendor name and optional contact details.', true);
+  }
+  const normalizedKey = name.replace(/\s+/g, ' ').toLocaleLowerCase();
+  if (state.ledgerVendors.some((v) => v.name.trim().replace(/\s+/g, ' ').toLocaleLowerCase() === normalizedKey)) {
+    return showToast(`Vendor "${name}" already exists.`, true);
+  }
+  const vendor = { id: makeId('vendor'), name, phone, email: '', address, updatedAt: new Date().toISOString() };
+  const saved = await commitLedgerChange((data) => {
+    data.ledgerVendors = normalizeLedgerVendors([...data.ledgerVendors, vendor]);
+  }, `Vendor "${name}" added and selected.`, 'settings.edit');
+  if (!saved) return false;
+  const book = normalizeBookkeeping(state.bookkeeping);
+  if (book) {
+    ensureBulkExpenseRows(book);
+    const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+    if (targetRow) {
+      targetRow.entryKind = 'expense';
+      targetRow.vendorId = vendor.id;
+      if (!targetRow.party.trim()) targetRow.party = vendor.name;
+      activeBulkRowId = targetRow.id;
+    }
+  }
+  quickBookAddMode = '';
+  showView('bookkeeping', { syncDrive: false });
+  if (typeof CSS !== 'undefined' && CSS.escape) {
+    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] input[name="amount"]`)?.focus?.();
+  }
+  return true;
+}
+
+function resolveTargetBulkRow(rows) {
+  if (!rows.length) return null;
+  const active = rows.find((row) => row.id === activeBulkRowId);
+  if (active) return active;
+  return rows.find((row) => !String(row.amount || '').trim()) || rows[0];
+}
+
+function renderBulkQuickAddPanel() {
+  if (!hasPermission('settings.edit') || !quickBookAddMode) return '';
+  if (quickBookAddMode === 'ledger') {
+    const heads = normalizeExpenseSubheads(state.settings.expenseSubheads).filter((head) => head.active);
+    return `<form class="bulk-quick-add-card" data-quick-ledger-form>
+      <div class="bulk-quick-add-head"><strong>Quick-add ledger account</strong><span>Saved to Settings › Ledger accounts and selected on your active row</span></div>
+      <div class="bulk-quick-add-grid">
+        <label class="field-group"><span class="field-label">Ledger name *</span><input class="form-control" name="name" maxlength="80" required placeholder="e.g. Site transport, Hardware purchase"></label>
+        <label class="field-group"><span class="field-label">Account type</span><select class="form-control" name="type" data-quick-ledger-type><option value="expense">Expense</option><option value="income">Income</option><option value="liability">Liability</option></select></label>
+        <label class="field-group" data-quick-ledger-head><span class="field-label">Expense header</span><select class="form-control" name="expenseSubheadId"><option value="">Unassigned (no project required)</option>${heads.map((head) =>
+          `<option value="${escapeHtml(head.id)}">${escapeHtml(head.name)}${head.general ? '' : ' · Project required'}</option>`).join('')}</select></label>
+        <div class="bulk-quick-add-actions">
+          <button class="button button-primary button-small" type="submit">Add &amp; select</button>
+          <button class="button button-secondary button-small" type="button" data-action="toggle-quick-add-ledger">Cancel</button>
+        </div>
+      </div>
+    </form>`;
+  }
+  if (quickBookAddMode === 'vendor') {
+    return `<form class="bulk-quick-add-card" data-quick-vendor-form>
+      <div class="bulk-quick-add-head"><strong>Quick-add vendor</strong><span>Saved to Settings › Vendors and selected on your active row</span></div>
+      <div class="bulk-quick-add-grid">
+        <label class="field-group"><span class="field-label">Vendor name *</span><input class="form-control" name="name" maxlength="120" required placeholder="e.g. Sri Sai Timbers"></label>
+        <label class="field-group"><span class="field-label">Phone (optional)</span><input class="form-control" name="phone" type="tel" maxlength="40" placeholder="Phone number"></label>
+        <label class="field-group"><span class="field-label">Address / area (optional)</span><input class="form-control" name="address" maxlength="260" placeholder="Area or city"></label>
+        <div class="bulk-quick-add-actions">
+          <button class="button button-primary button-small" type="submit">Add &amp; select</button>
+          <button class="button button-secondary button-small" type="button" data-action="toggle-quick-add-vendor">Cancel</button>
+        </div>
+      </div>
+    </form>`;
+  }
+  return '';
+}
+
 function bookkeepingBulkExpenseForm(book) {
   const batchesMarkup = renderBulkExpenseBatches(book);
   if (!hasPermission('accounting.edit')) return batchesMarkup ? `<section class="section-card"><div class="section-card-body">${batchesMarkup}</div></section>` : '';
@@ -7648,9 +7952,17 @@ function bookkeepingBulkExpenseForm(book) {
     return `<details class="section-card bookkeeping-entry-choice" ${bulkExpenseOpen ? 'open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expenses, other income &amp; liabilities</strong><small>Record single or multiple entries</small></span></summary><div class="section-card-body"><p class="report-notice">No active ledger accounts are available. Ask an Admin to add or enable one in Settings &gt; Ledger accounts.</p>${batchesMarkup}</div></details>`;
   }
   const rows = ensureBulkExpenseRows(book);
+  if (!activeBulkRowId || !rows.some((row) => row.id === activeBulkRowId)) {
+    activeBulkRowId = resolveTargetBulkRow(rows)?.id || rows[0]?.id || '';
+  }
+  const activeRow = rows.find((row) => row.id === activeBulkRowId) || rows[0];
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const headMap = new Map(heads.map((head) => [head.id, head]));
   const projects = hasPermission('view.projects') ? state.projects : [];
   const allAccounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)];
+  const { ledgerCounts, topLedgers } = bookkeepingFrequentLedgers(book, allLedgers);
+  const { vendorCounts, topVendors } = bookkeepingFrequentVendors(book);
+  const canConfigure = hasPermission('settings.edit');
   let evaluation;
   try {
     evaluation = evaluateBulkExpenses(book, rows, state);
@@ -7659,31 +7971,91 @@ function bookkeepingBulkExpenseForm(book) {
   }
   const submitLabel = bulkSubmitButtonLabel(book, evaluation);
 
+  const quickBar = `<div class="bulk-quick-bar" aria-label="Quick ledger and vendor shortcuts">
+    <div class="bulk-quick-group">
+      <span class="bulk-quick-label">Frequent ledgers:</span>
+      <div class="bulk-quick-chips">${topLedgers.map((item) => {
+        const isCurrent = activeRow?.ledgerAccountId === item.id;
+        return `<button type="button" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-ledger" data-ledger-id="${escapeHtml(item.id)}" data-ledger-type="${escapeHtml(item.type)}" title="Apply ${escapeHtml(item.name)} to active row">${escapeHtml(item.name)}</button>`;
+      }).join('')}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'ledger' ? ' is-open' : ''}" data-action="toggle-quick-add-ledger">+ New ledger</button>` : ''}</div>
+    </div>
+    ${topVendors.length || canConfigure ? `<div class="bulk-quick-group">
+      <span class="bulk-quick-label">Frequent vendors:</span>
+      <div class="bulk-quick-chips">${topVendors.map((vendor) => {
+        const isCurrent = activeRow?.vendorId === vendor.id;
+        return `<button type="button" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Apply ${escapeHtml(vendor.name)} to active row">${escapeHtml(vendor.name)}</button>`;
+      }).join('') || '<span class="field-help">No vendors added yet.</span>'}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'vendor' ? ' is-open' : ''}" data-action="toggle-quick-add-vendor">+ New vendor</button>` : ''}</div>
+    </div>` : ''}
+  </div>${renderBulkQuickAddPanel()}`;
+
+  const sortedVendors = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
+
   const rowMarkup = rows.map((row, index) => {
     const entryKind = availableKinds.some(([kind]) => kind === row.entryKind) ? row.entryKind : availableKinds[0][0];
     const ledgerType = bulkEntryLedgerType(entryKind);
-    const kindLedgers = allLedgers.filter((entry) => entry.type === ledgerType);
+    const kindLedgers = [...allLedgers.filter((entry) => entry.type === ledgerType)]
+      .sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
     const ledger = kindLedgers.find((entry) => entry.id === row.ledgerAccountId) || kindLedgers[0];
     const projectRequired = ledgerProjectRule(entryKind, ledger, heads) === 'required';
     const isInflow = BOOK_MONEY_IN_TYPES.includes(entryKind);
-    return `<div class="bulk-expense-row" data-bulk-expense-row="${escapeHtml(row.id)}">
+    const ledgerOptions = kindLedgers.map((entry) => {
+      const head = entry.expenseSubheadId ? headMap.get(entry.expenseSubheadId) : null;
+      const needsProj = ledgerProjectRule(entryKind, entry, heads) === 'required';
+      const metaParts = [head?.name || '', needsProj ? 'Project required' : ''].filter(Boolean);
+      return {
+        value: entry.id,
+        label: entry.name,
+        meta: metaParts.join(' · '),
+        frequent: (ledgerCounts.get(entry.id) || 0) > 0
+      };
+    });
+    const vendorOptions = [
+      { value: '', label: 'None' },
+      ...sortedVendors.map((vendor) => ({
+        value: vendor.id,
+        label: vendor.name,
+        meta: vendor.phone || vendor.address || '',
+        frequent: (vendorCounts.get(vendor.id) || 0) > 0
+      }))
+    ];
+    return `<div class="bulk-expense-row${row.id === activeBulkRowId ? ' is-active-row' : ''}" data-bulk-expense-row="${escapeHtml(row.id)}">
       <div class="bulk-expense-row-head">
-        <span class="bulk-expense-row-number">Entry #${index + 1}</span>
-        <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove entry row ${index + 1}">Remove</button>
+        <div class="bulk-expense-row-title">
+          <span class="bulk-expense-row-number">Entry #${index + 1}</span>
+          <select class="form-control bulk-kind-select" name="entryKind" data-bulk-expense-input aria-label="Entry type for row ${index + 1}">${availableKinds.map(([kind, label]) =>
+            `<option value="${escapeHtml(kind)}" ${kind === entryKind ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>
+        </div>
+        <div class="bulk-expense-row-actions">
+          <button class="table-action" type="button" data-action="bulk-expense-copy-row" data-row-id="${escapeHtml(row.id)}" title="Duplicate this row">Duplicate</button>
+          <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove entry row ${index + 1}">Remove</button>
+        </div>
       </div>
       <div class="bulk-expense-row-grid">
-        <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="entryKind" data-bulk-expense-input>${availableKinds.map(([kind, label]) =>
-          `<option value="${escapeHtml(kind)}" ${kind === entryKind ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-bulk-expense-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
-        <label class="field-group"><span class="field-label">Ledger account</span><select class="form-control" name="ledgerAccountId" data-bulk-expense-input>${kindLedgers.map((entry) =>
-          `<option value="${escapeHtml(entry.id)}" ${entry.id === ledger?.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+        ${renderBookComboSelect({
+          label: 'Ledger account',
+          name: 'ledgerAccountId',
+          options: ledgerOptions,
+          selectedValue: ledger?.id || '',
+          placeholder: 'Search ledger…',
+          extraSelectAttrs: 'data-bulk-expense-input',
+          nextFocusSelector: 'input[name="amount"]'
+        })}
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         <label class="field-group"><span class="field-label">${isInflow ? 'Received in' : 'Paid from'}</span><select class="form-control" name="accountId" data-bulk-expense-input>${allAccounts.map((account) =>
           `<option value="${escapeHtml(account.id)}" ${account.id === row.accountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId" data-bulk-expense-input ${projectRequired ? 'required' : 'disabled'}><option value="">${projectRequired ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${projects.map((project) =>
           `<option value="${escapeHtml(project.id)}" ${projectRequired && project.id === row.projectId ? 'selected' : ''}>${escapeHtml(project.name)}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId" data-bulk-expense-input ${entryKind !== 'expense' ? 'disabled' : ''}><option value="">None</option>${state.ledgerVendors.map((vendor) =>
-          `<option value="${escapeHtml(vendor.id)}" ${entryKind === 'expense' && vendor.id === row.vendorId ? 'selected' : ''}>${escapeHtml(vendor.name)}</option>`).join('')}</select></label>
+        ${renderBookComboSelect({
+          label: 'Vendor (optional)',
+          name: 'vendorId',
+          options: vendorOptions,
+          selectedValue: entryKind === 'expense' ? row.vendorId : '',
+          placeholder: 'Search vendor…',
+          disabled: entryKind !== 'expense',
+          extraSelectAttrs: 'data-bulk-expense-input',
+          nextFocusSelector: 'input[name="party"]'
+        })}
         <label class="field-group"><span class="field-label">${isInflow ? 'Received from (optional)' : 'Paid to (optional)'}</span><input class="form-control" name="party" data-bulk-expense-input maxlength="160" placeholder="${isInflow ? 'Payer name' : 'Payee name'}" value="${escapeHtml(row.party)}"></label>
         <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" data-bulk-expense-input maxlength="500" placeholder="Description or reference" value="${escapeHtml(row.description)}"></label>
       </div>
@@ -7691,19 +8063,22 @@ function bookkeepingBulkExpenseForm(book) {
   }).join('');
 
   return `<details class="section-card bookkeeping-entry-choice" data-bulk-expense-section ${bulkExpenseOpen ? 'open' : ''}>
-    <summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expenses, other income &amp; liabilities</strong><small>Record a single entry or multiple entries at once with live bank &amp; cash balance preview</small></span></summary>
+    <summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expenses, other income &amp; liabilities</strong><small>Fast single or multi-row voucher entry with searchable ledgers, quick-picks &amp; live balance preview</small></span></summary>
     <div class="section-card-body">
+      ${quickBar}
       <div class="bulk-expense-workspace">
         <form data-bookkeeping-form="bulk-expense" class="bulk-expense-main" novalidate>
-          <div class="bulk-expense-toolbar">
-            <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-row">+ Add row</button>
-            <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-five">+ Add 5 rows</button>
-            <button class="button button-small" type="button" data-action="bulk-expense-clear">Clear rows</button>
-            <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Fill one row for a single entry or multiple rows at once; blank rows are skipped automatically.</span>
-          </div>
           <div class="bulk-expense-rows" data-bulk-expense-rows>${rowMarkup}</div>
-          <div class="accounting-form-actions">
-            <button class="button button-primary" type="submit" data-bulk-expense-submit>${escapeHtml(submitLabel)}</button>
+          <div class="bulk-expense-footer">
+            <div class="bulk-expense-toolbar">
+              <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-row" title="Add another row (Alt+N)">+ Add row</button>
+              <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-five">+ Add 5 rows</button>
+              <button class="button button-small" type="button" data-action="bulk-expense-clear">Clear rows</button>
+              <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Blank rows skipped · Ctrl+Enter to save</span>
+            </div>
+            <div class="accounting-form-actions">
+              <button class="button button-primary" type="submit" data-bulk-expense-submit title="Save entries (Ctrl+Enter)">${escapeHtml(submitLabel)}</button>
+            </div>
           </div>
         </form>
         <aside class="bulk-expense-sidebar" data-bulk-expense-sidebar aria-live="polite">
@@ -9222,19 +9597,44 @@ function renderBookkeeping() {
     const type = item.type.split('-')[0];
     const ledgers = ledgerAccounts.filter((entry) => entry.type === type && (entry.active || entry.id === item.ledgerAccountId));
     const ledger = ledgers.find((entry) => entry.id === item.ledgerAccountId);
+    const { ledgerCounts, vendorCounts } = bookkeepingUsageStats(book);
+    const sortedLedgers = [...ledgers].sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
+    const sortedVendors = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
     return `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-form="entry-correction">
       <input type="hidden" name="entryId" value="${escapeHtml(item.id)}"><input type="hidden" name="entryKind" value="${escapeHtml(item.type)}">
       <p class="record-form-title">Edit <strong>${escapeHtml(bookkeepingEntryKind(item))}: ${escapeHtml(bookkeepingLedgerName(item))}</strong></p>
       <div class="form-grid form-grid-three">
-        <label class="field-group"><span class="field-label">Ledger account</span><select class="form-control" name="ledgerAccountId" required>${ledgers.map((entry) =>
-          `<option value="${escapeHtml(entry.id)}"${entry.id === item.ledgerAccountId ? ' selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+        ${renderBookComboSelect({
+          label: 'Ledger account',
+          name: 'ledgerAccountId',
+          selectedValue: item.ledgerAccountId || '',
+          placeholder: 'Search ledger…',
+          required: true,
+          nextFocusSelector: 'input[name="amount"]',
+          options: sortedLedgers.map((entry) => ({
+            value: entry.id,
+            label: entry.name,
+            frequent: (ledgerCounts.get(entry.id) || 0) > 0
+          }))
+        })}
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${escapeHtml(item.date)}" min="${escapeHtml(book.openingDate)}" required></label>
         <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="1000000000" value="${(item.amountCents / 100).toFixed(2)}" required></label>
         <label class="field-group"><span class="field-label">Account</span><select class="form-control" name="accountId" required>${bookkeepingAccountOptions(book, item.accountId)}</select></label>
         <label class="field-group"><span class="field-label">Paid to / received from (optional)</span><input class="form-control" name="party" maxlength="160" value="${escapeHtml(item.party || '')}"></label>
         ${entryProjectField(item.type, ledger, 'field-group', item.projectId || '')}
-        ${item.type === 'expense' ? `<label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId"><option value="">None</option>${state.ledgerVendors.map((entry) =>
-          `<option value="${escapeHtml(entry.id)}"${entry.id === item.vendorId ? ' selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>` : ''}
+        ${item.type === 'expense' ? renderBookComboSelect({
+          label: 'Vendor (optional)',
+          name: 'vendorId',
+          selectedValue: item.vendorId || '',
+          placeholder: 'Search vendor…',
+          nextFocusSelector: 'input[name="description"]',
+          options: [{ value: '', label: 'None' }, ...sortedVendors.map((entry) => ({
+            value: entry.id,
+            label: entry.name,
+            meta: entry.phone || entry.address || '',
+            frequent: (vendorCounts.get(entry.id) || 0) > 0
+          }))]
+        }) : ''}
         <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500" value="${escapeHtml(item.description || '')}"></label>
         <label class="field-group"><span class="field-label">Reason for change</span><input class="form-control" name="reason" maxlength="300" required></label>
       </div><p class="field-help">The original entry is kept in edit history. Account balances, reports, the dashboard and the books are recalculated with the new values.</p>
@@ -18952,17 +19352,100 @@ function handleAction(button) {
     if (bulkExpenseRows.length >= 100) return showToast('Save the current batch before adding more than 100 rows.', true);
     const last = bulkExpenseRows.at(-1) || {};
     const count = action === 'bulk-expense-add-five' ? Math.min(5, 100 - bulkExpenseRows.length) : 1;
+    let firstAddedId = '';
     for (let index = 0; index < count; index += 1) {
-      bulkExpenseRows.push(makeBulkExpenseRow(book, { date: last.date, accountId: last.accountId, ledgerAccountId: last.ledgerAccountId }));
+      const created = makeBulkExpenseRow(book, {
+        entryKind: last.entryKind,
+        date: last.date,
+        accountId: last.accountId,
+        ledgerAccountId: last.ledgerAccountId
+      });
+      if (!firstAddedId) firstAddedId = created.id;
+      bulkExpenseRows.push(created);
     }
+    if (firstAddedId) activeBulkRowId = firstAddedId;
     bulkExpenseOpen = true;
-    return showView('bookkeeping', { syncDrive: false });
+    showView('bookkeeping', { syncDrive: false });
+    if (firstAddedId && typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(firstAddedId)}"] [data-book-combo-input], [data-bulk-expense-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'bulk-expense-copy-row') {
+    const form = button.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    if (bulkExpenseRows.length >= 100) return showToast('Save the current batch before adding more than 100 rows.', true);
+    const idx = bulkExpenseRows.findIndex((row) => row.id === button.dataset.rowId);
+    const source = idx >= 0 ? bulkExpenseRows[idx] : bulkExpenseRows.at(-1);
+    if (!source) return;
+    const copy = makeBulkExpenseRow(book, { ...source });
+    bulkExpenseRows.splice((idx >= 0 ? idx : bulkExpenseRows.length - 1) + 1, 0, copy);
+    activeBulkRowId = copy.id;
+    bulkExpenseOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(copy.id)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'bulk-quick-ledger') {
+    const form = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    ensureBulkExpenseRows(book);
+    const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+    if (!targetRow) return;
+    const type = button.dataset.ledgerType || 'expense';
+    targetRow.entryKind = type === 'income' ? 'income' : type === 'liability' ? 'liability-in' : 'expense';
+    targetRow.ledgerAccountId = String(button.dataset.ledgerId || '');
+    activeBulkRowId = targetRow.id;
+    bulkExpenseOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(targetRow.id)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'bulk-quick-vendor') {
+    const form = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    ensureBulkExpenseRows(book);
+    const targetRow = resolveTargetBulkRow(bulkExpenseRows);
+    const vendor = state.ledgerVendors.find((item) => item.id === button.dataset.vendorId);
+    if (!targetRow || !vendor) return;
+    targetRow.entryKind = 'expense';
+    targetRow.vendorId = vendor.id;
+    if (!String(targetRow.party || '').trim()) targetRow.party = vendor.name;
+    activeBulkRowId = targetRow.id;
+    bulkExpenseOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (typeof CSS !== 'undefined' && CSS.escape) {
+      const selector = !String(targetRow.amount || '').trim() ? 'input[name="amount"]' : 'input[name="description"]';
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(targetRow.id)}"] ${selector}`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'toggle-quick-add-ledger' || action === 'toggle-quick-add-vendor') {
+    const form = document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+    syncBulkExpenseRowsFromDom(form);
+    const mode = action === 'toggle-quick-add-ledger' ? 'ledger' : 'vendor';
+    quickBookAddMode = quickBookAddMode === mode ? '' : mode;
+    bulkExpenseOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (quickBookAddMode) document.querySelector?.('.bulk-quick-add-card input[name="name"]')?.focus?.();
+    return;
   }
   if (action === 'bulk-expense-remove-row') {
     const form = button.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
     syncBulkExpenseRowsFromDom(form);
     if (bulkExpenseRows.length <= 1) return;
     bulkExpenseRows = bulkExpenseRows.filter((row) => row.id !== button.dataset.rowId);
+    if (activeBulkRowId === button.dataset.rowId) activeBulkRowId = bulkExpenseRows[0]?.id || '';
     bulkExpenseOpen = true;
     return showView('bookkeeping', { syncDrive: false });
   }
@@ -18970,6 +19453,7 @@ function handleAction(button) {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) return;
     bulkExpenseRows = [makeBulkExpenseRow(book), makeBulkExpenseRow(book), makeBulkExpenseRow(book)];
+    activeBulkRowId = bulkExpenseRows[0]?.id || '';
     bulkExpenseOpen = true;
     return showView('bookkeeping', { syncDrive: false });
   }
@@ -19572,6 +20056,12 @@ document.addEventListener('click', (event) => {
     return;
   }
 
+  const comboOption = event.target.closest?.('[data-book-combo-value]');
+  if (comboOption) {
+    selectBookComboOption(comboOption.closest('[data-book-combo]'), comboOption);
+    return;
+  }
+
   const sortButton = event.target.closest?.('.column-sort-btn[data-column-sort]');
   if (sortButton) {
     handleColumnSortClick(sortButton);
@@ -19963,6 +20453,14 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     return saveStockCategoryForm(event.target);
   }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-quick-ledger-form')) {
+    event.preventDefault();
+    return quickAddBookkeepingLedger(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-quick-vendor-form')) {
+    event.preventDefault();
+    return void quickAddBookkeepingVendor(event.target);
+  }
   if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerJournalForm') {
     event.preventDefault();
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot post journals.', true);
@@ -20083,7 +20581,7 @@ document.addEventListener('selectionchange', () => {
 });
 
 document.addEventListener('mousedown', (event) => {
-  if (event.target.closest('[data-terms-command]')) event.preventDefault();
+  if (event.target.closest?.('[data-terms-command], [data-book-combo-value]')) event.preventDefault();
 });
 
 document.addEventListener('click', (event) => {
@@ -20138,6 +20636,16 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.dayCloseInput !== undefined) {
     updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
+    return;
+  }
+  if (target.dataset.bookComboInput !== undefined) {
+    const combo = target.closest?.('[data-book-combo]');
+    if (combo) filterBookCombo(combo, target.value, false);
+    return;
+  }
+  if (target.dataset?.quickLedgerType !== undefined) {
+    const headField = target.closest?.('[data-quick-ledger-form]')?.querySelector?.('[data-quick-ledger-head]');
+    if (headField) headField.hidden = target.value !== 'expense';
     return;
   }
   if (target.dataset.bulkExpenseInput !== undefined) {
@@ -20659,10 +21167,43 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('focusin', (event) => {
-  const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
-  if (event.target instanceof HTMLInputElement && event.target.dataset.catalogSearch && hasPermission(permission)) {
-    updateCatalogResults(event.target);
+  const target = event.target;
+  if (target instanceof HTMLElement) {
+    const bulkRow = target.closest?.('[data-bulk-expense-row]');
+    if (bulkRow && bulkRow.dataset.bulkExpenseRow) {
+      activeBulkRowId = bulkRow.dataset.bulkExpenseRow;
+      document.querySelectorAll?.('[data-bulk-expense-row]').forEach((row) => {
+        row.classList.toggle('is-active-row', row === bulkRow);
+      });
+    }
+    if (target.dataset?.bookComboInput !== undefined && !target.disabled) {
+      const combo = target.closest?.('[data-book-combo]');
+      if (combo) {
+        filterBookCombo(combo, target.value, true);
+        if (typeof target.select === 'function') window.setTimeout(() => target.select(), 0);
+      }
+    }
   }
+  const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
+  if (target instanceof HTMLInputElement && target.dataset.catalogSearch && hasPermission(permission)) {
+    updateCatalogResults(target);
+  }
+});
+
+document.addEventListener('focusout', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const combo = target.closest?.('[data-book-combo]');
+  if (!combo) return;
+  const related = event.relatedTarget;
+  if (related instanceof Node && combo.contains(related)) return;
+  window.setTimeout(() => {
+    if (!combo.contains(document.activeElement)) {
+      const results = combo.querySelector?.('[data-book-combo-results]');
+      if (results) results.hidden = true;
+      syncBookComboDisplay(combo);
+    }
+  }, 80);
 });
 
 document.addEventListener('dragstart', (event) => {
@@ -20717,6 +21258,51 @@ document.addEventListener('dragend', () => {
 document.addEventListener('keydown', (event) => {
   const target = event.target;
   if (event.key === 'Escape' && phoneSheetOpen) return closePhoneSheet();
+  if (target instanceof HTMLElement) {
+    const combo = target.closest?.('[data-book-combo]');
+    if (combo && target.dataset?.bookComboInput !== undefined) {
+      const results = combo.querySelector?.('[data-book-combo-results]');
+      const visible = results ? [...results.querySelectorAll('[data-book-combo-value]')].filter((btn) => !btn.hidden) : [];
+      if (event.key === 'Escape' && results && !results.hidden) {
+        event.preventDefault();
+        results.hidden = true;
+        syncBookComboDisplay(combo);
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (results?.hidden) filterBookCombo(combo, target.value, true);
+        const shown = results ? [...results.querySelectorAll('[data-book-combo-value]')].filter((btn) => !btn.hidden) : [];
+        if (!shown.length) return;
+        const curIdx = shown.findIndex((btn) => btn.classList.contains('is-highlighted'));
+        const nextIdx = event.key === 'ArrowDown'
+          ? (curIdx < 0 ? 0 : Math.min(curIdx + 1, shown.length - 1))
+          : (curIdx <= 0 ? 0 : curIdx - 1);
+        shown.forEach((btn, idx) => btn.classList.toggle('is-highlighted', idx === nextIdx));
+        shown[nextIdx]?.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+      if (event.key === 'Enter' && results && !results.hidden) {
+        event.preventDefault();
+        const highlighted = visible.find((btn) => btn.classList.contains('is-highlighted')) || visible[0];
+        if (highlighted) selectBookComboOption(combo, highlighted);
+        return;
+      }
+    }
+    const bulkForm = target.closest?.('[data-bookkeeping-form="bulk-expense"]');
+    if (bulkForm && hasPermission('accounting.edit')) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        saveBulkExpenses(bulkForm);
+        return;
+      }
+      if (event.altKey && (event.key === 'n' || event.key === 'N')) {
+        event.preventDefault();
+        handleAction({ dataset: { action: 'bulk-expense-add-row' }, closest: () => bulkForm });
+        return;
+      }
+    }
+  }
   const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
   if (!(target instanceof HTMLElement) || !['builder', 'invoice'].includes(currentView) || !hasPermission(permission)) return;
   const picker = target.closest('.catalog-picker');

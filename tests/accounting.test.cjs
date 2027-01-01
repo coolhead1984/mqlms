@@ -3671,4 +3671,134 @@ test('bulk expenses dynamically preview bank balance effects, save atomically, a
   assert.equal(result.spendingAfterReverse, 0);
 });
 
+test('bookkeeping voucher entry places row buttons at bottom, provides searchable ledger/vendor comboboxes, ranks frequent chips, duplicates rows and supports inline quick-add', async () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values || {}; }
+    get(key) { return this.values[key] || ''; }
+  };
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    state = makeSampleHistory(makeDefaultState());
+    driveHistoryReady = true;
+    hasPermission = () => true;
+    saveState = () => true;
+    showView = () => {};
+    showToast = () => {};
+    let remoteCopy = hydrateState(JSON.parse(JSON.stringify(state)));
+    getDriveAccessToken = async () => 'token';
+    findOrCreateDriveFolder = async () => ({ id: 'folder' });
+    findDriveFile = async () => ({ id: 'file' });
+    loadDriveBackup = async () => hydrateState(JSON.parse(JSON.stringify(remoteCopy)));
+    uploadDriveFile = async (_t, _f, _n, content) => { remoteCopy = hydrateState(JSON.parse(content)); return { id: 'file' }; };
+
+    // Add 3 extra entries on 'office-expense' and vendor[1] so they rank #1 in frequent chips
+    const favVendor = state.ledgerVendors[1];
+    for (let i = 0; i < 3; i += 1) {
+      state.bookkeeping.entries.push(bookkeepingEntry('expense', {
+        date: localDateString(),
+        accountId: 'bank1',
+        ledgerAccountId: 'office-expense',
+        ledgerAccountName: 'Office expense',
+        vendorId: favVendor.id,
+        party: favVendor.name,
+        description: 'Repeat purchase',
+        amountCents: 10000
+      }));
+    }
+
+    bookkeepingTab = 'entries';
+    bulkExpenseRows = [];
+    const html = renderBookkeeping();
+    const rowsIndex = html.indexOf('data-bulk-expense-rows');
+    const toolbarIndex = html.indexOf('class="bulk-expense-toolbar"');
+    const submitIndex = html.indexOf('data-bulk-expense-submit');
+
+    // Frequent ledger & vendor chips apply in 1 click to active row
+    activeBulkRowId = bulkExpenseRows[0].id;
+    bulkExpenseRows[0].amount = '750';
+    handleAction({ dataset: { action: 'bulk-quick-ledger', ledgerId: 'office-expense', ledgerType: 'expense' } });
+    handleAction({ dataset: { action: 'bulk-quick-vendor', vendorId: favVendor.id } });
+    const afterQuickChips = { ...bulkExpenseRows[0] };
+
+    // Duplicate row copies values right after row 0
+    handleAction({ dataset: { action: 'bulk-expense-copy-row', rowId: bulkExpenseRows[0].id } });
+    const copiedRow = { ...bulkExpenseRows[1] };
+
+    // Inline quick-add ledger & quick-add vendor preserve typed rows and select new records on active row
+    activeBulkRowId = bulkExpenseRows[2].id;
+    quickAddBookkeepingLedger({ reportValidity: () => true, values: { name: 'Courier & Freight', type: 'expense', expenseSubheadId: '' } });
+    const newLedger = state.settings.expenseCategories.find((c) => c.name === 'Courier & Freight');
+    const rowLedgerAfterAdd = bulkExpenseRows[2].ledgerAccountId;
+
+    await quickAddBookkeepingVendor({ reportValidity: () => true, values: { name: 'Rapid Logistics', phone: '9876500001', address: 'Peenya' } });
+    const newVendor = state.ledgerVendors.find((v) => v.name === 'Rapid Logistics');
+    const rowVendorAfterAdd = bulkExpenseRows[2].vendorId;
+    const rowPartyAfterAdd = bulkExpenseRows[2].party;
+
+    // Searchable combobox filter narrows options by typed words
+    const makeBtn = (value, label, meta) => ({
+      hidden: false,
+      dataset: { bookComboValue: value, bookComboLabel: label, bookComboSearch: (label + ' ' + meta).toLowerCase() },
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        toggle(c, f) { if (f) this._set.add(c); else this._set.delete(c); },
+        contains(c) { return this._set.has(c); }
+      }
+    });
+    const b1 = makeBtn('l1', 'Office expense', 'Admin overhead');
+    const b2 = makeBtn('l2', 'Site labour', 'Site execution · Project required');
+    const emptyEl = { hidden: true };
+    const selectEl = { name: 'ledgerAccountId', value: 'l1', options: [{ value: 'l1', selected: true }, { value: 'l2', selected: false }], dispatchEvent() {} };
+    const inputEl = { value: 'Office expense' };
+    const comboMock = {
+      dataset: {},
+      querySelector(sel) {
+        if (sel === '[data-book-combo-results]') return {
+          hidden: true,
+          querySelectorAll: () => [b1, b2],
+          querySelector: () => emptyEl
+        };
+        if (sel === 'select') return selectEl;
+        if (sel === '[data-book-combo-input]') return inputEl;
+        return null;
+      }
+    };
+    filterBookCombo(comboMock, 'site req', false);
+    const filteredVisible = [b1, b2].filter((b) => !b.hidden).map((b) => b.dataset.bookComboValue);
+    selectBookComboOption(comboMock, b2);
+
+    return JSON.stringify({
+      buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
+      hasSearchCombo: html.includes('data-book-combo-input'),
+      hasFrequentChips: html.includes('data-action="bulk-quick-ledger"') && html.includes('data-action="bulk-quick-vendor"'),
+      afterQuickChips,
+      copiedRow,
+      totalRowsAfterCopy: bulkExpenseRows.length,
+      addedLedgerSelected: Boolean(newLedger && rowLedgerAfterAdd === newLedger.id),
+      addedVendorSelected: Boolean(newVendor && rowVendorAfterAdd === newVendor.id && rowPartyAfterAdd === 'Rapid Logistics'),
+      preservedFirstRowAmount: bulkExpenseRows[0].amount,
+      filteredVisible,
+      comboSelectedValue: selectEl.value,
+      comboDisplayText: inputEl.value
+    });
+  })()`, context));
+
+  assert.equal(result.buttonsAtBottom, true);
+  assert.equal(result.hasSearchCombo, true);
+  assert.equal(result.hasFrequentChips, true);
+  assert.equal(result.afterQuickChips.ledgerAccountId, 'office-expense');
+  assert.equal(result.afterQuickChips.party.length > 0, true);
+  assert.equal(result.copiedRow.amount, '750');
+  assert.equal(result.copiedRow.ledgerAccountId, 'office-expense');
+  assert.equal(result.totalRowsAfterCopy, 4);
+  assert.equal(result.addedLedgerSelected, true);
+  assert.equal(result.addedVendorSelected, true);
+  assert.equal(result.preservedFirstRowAmount, '750');
+  assert.deepEqual(result.filteredVisible, ['l2']);
+  assert.equal(result.comboSelectedValue, 'l2');
+  assert.equal(result.comboDisplayText, 'Site labour');
+});
+
 
