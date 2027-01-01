@@ -805,6 +805,7 @@ test('terms images and invoice teams follow document read and settings write per
   await db.query('insert into auth.users values ($1)', [designer]);
   await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
   const settings = {
+    agreementClausesHtml: '<ol><li><strong>Clause 1</strong></li></ol>',
     termsImage: 'data:image/png;base64,b25l', termsImageUpdatedAt: '2026-01-01',
     invoiceTeam: { revision: 'team', ancestors: [], employees: [{ id: 'e', name: 'Sample', phone: '1234567890' }], roles: [] },
     invoiceProcess: { revision: 'process', ancestors: [], title: 'Project Crew Process',
@@ -815,6 +816,7 @@ test('terms images and invoice teams follow document read and settings write per
   await db.query(`select public.quote_studio_configure_role('designer','Designer','{"quotes":"view"}')`);
   await asUser(db, designer);
   const quoteSettings = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings;
+  assert.equal(quoteSettings.agreementClausesHtml, settings.agreementClausesHtml);
   assert.equal(quoteSettings.termsImage, settings.termsImage);
   assert.equal(quoteSettings.invoiceTeam, undefined);
   assert.equal(quoteSettings.invoiceProcess, undefined);

@@ -991,6 +991,61 @@ test('the agreement template edits only its wording and shows invoice and custom
   assert.match(result.quoteAgreement, /Custom footer/);
 });
 
+test('client agreement template provides rich formatting tools and freezes formatted clauses on invoice conversion', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = hydrateState(makeSampleHistory(makeDefaultState()));
+    state.invoices = [];
+    saveState = () => true;
+    sanitizeTermsHtml = (html) => html;
+    settingsPage = 'agreement';
+    const settingsHtml = renderSettings();
+    const editor = { innerText: 'Scope of work\\nPayment terms', innerHTML: '<ol><li><strong>Scope of work</strong></li><li><u>Payment terms</u></li></ol>' };
+    saveAgreementClausesEditor(editor);
+    const savedHtml = state.settings.agreementClausesHtml;
+    const restored = hydrateState(JSON.parse(JSON.stringify(state)));
+    const source = state.quotes[0];
+    validateForPrint = () => true;
+    window.confirm = () => true;
+    pageContent.querySelector = (selector) => selector === '[data-invoice-package]' ? { value: source.packageId } : null;
+    createInvoiceFromQuote(source.id);
+    const invoice = state.invoices[0];
+    state.settings.agreementClauses = 'Updated clause';
+    state.settings.agreementClausesHtml = '<ul><li><em>Updated clause</em></li></ul>';
+    const invoiceAgreement = renderAgreementDocument(agreementSource('invoice:' + invoice.id));
+    const quoteAgreement = renderAgreementDocument(agreementSource('quote:' + source.id));
+    const overLimit = saveAgreementClausesEditor({ innerText: 'x'.repeat(12001), innerHTML: '<p>too long</p>' });
+    handleAction({ dataset: { action: 'reset-agreement-clauses' } });
+    return JSON.stringify({
+      settingsHtml,
+      savedHtml,
+      restoredHtml: restored.settings.agreementClausesHtml,
+      frozenRecordHtml: invoice.agreement.clausesHtml,
+      invoiceAgreement,
+      quoteAgreement,
+      overLimit,
+      afterResetHtml: state.settings.agreementClausesHtml
+    });
+  })()`, context));
+  assert.match(result.settingsHtml, /aria-label="Agreement terms formatting"/);
+  assert.match(result.settingsHtml, /data-terms-command="bold" data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /data-terms-command="italic" data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /data-terms-command="underline" data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /data-terms-command="insertUnorderedList" data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /data-terms-command="insertOrderedList" data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /data-terms-color data-rich-editor="agreementClausesEditor"/);
+  assert.match(result.settingsHtml, /id="agreementClausesEditor"[^>]*contenteditable="true"/);
+  assert.equal(result.savedHtml, '<ol><li><strong>Scope of work</strong></li><li><u>Payment terms</u></li></ol>');
+  assert.equal(result.restoredHtml, result.savedHtml);
+  assert.equal(result.frozenRecordHtml, result.savedHtml);
+  assert.match(result.invoiceAgreement, /class="agreement-clauses agreement-clauses-rich"><ol><li><strong>Scope of work<\/strong><\/li><li><u>Payment terms<\/u><\/li><\/ol><\/div>/);
+  assert.doesNotMatch(result.invoiceAgreement, /Updated clause/);
+  assert.match(result.quoteAgreement, /class="agreement-clauses agreement-clauses-rich"><ul><li><em>Updated clause<\/em><\/li><\/ul><\/div>/);
+  assert.equal(result.overLimit, false);
+  assert.equal(result.afterResetHtml, null);
+  assert.throws(() => vm.runInContext('hydrateState({ ...makeDefaultState(), settings: { ...makeDefaultState().settings, agreementClausesHtml: 99 } })', context), /formatted agreement clauses are invalid/);
+});
+
 test('invoices can be searched on every screen size', () => {
   const context = appContext();
   const result = JSON.parse(vm.runInContext(`(() => {

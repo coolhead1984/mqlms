@@ -730,8 +730,15 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, r
         const bottomRows = range ? Math.ceil(list.length / range.columns) - range.last : 0;
         const bottom = range ? Math.max(0, bottomRows * range.pitch - (view === 'grid' ? 8 : 0)) : 0;
         const scrollTop = host.scrollTop;
-        const header = (key, label) => `<button type="button" class="pf-sort" data-project-files-action="sort" data-id="${key}"
-          aria-sort="${sort.key === key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${label}${sort.key === key ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</button>`;
+        const header = (key, label) => {
+          const isSorted = sort.key === key;
+          const nextDir = isSorted ? -sort.dir : (key === 'size' || key === 'modified' ? -1 : 1);
+          const hint = key === 'size' ? (nextDir < 0 ? 'high to low' : 'low to high')
+            : key === 'modified' ? `by date (${nextDir < 0 ? 'newest first' : 'oldest first'})`
+            : (nextDir > 0 ? 'A to Z' : 'Z to A');
+          return `<button type="button" class="pf-sort column-sort-btn" data-project-files-action="sort" data-id="${key}" title="${label} — click to sort ${hint}"
+          aria-sort="${isSorted ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}">${label}<i class="column-sort-icon" aria-hidden="true">${isSorted ? (sort.dir > 0 ? '▲' : '▼') : '↕'}</i></button>`;
+        };
         host.innerHTML = `${view === 'list' ? `<div class="pf-head" role="presentation">${header('name', 'Name')}${header('type', 'Type')}${header('size', 'Size')}${header('modified', 'Modified')}</div>` : ''}
           ${unitForm ? unitFormMarkup() : ''}
           ${creating ? `<div class="pf-item is-folder is-selected" role="option" aria-selected="true">
@@ -1265,7 +1272,8 @@ window.installQuoteStudioProjectFiles = ({ client, isAdmin, userId, workspace, r
             try { localStorage.setItem(viewKey, view); } catch { /* The view still changes for this visit. */ }
             render();
           } else if (action === 'sort') {
-            sort.dir = sort.key === id ? -sort.dir : 1;
+            const initialDir = id === 'size' || id === 'modified' ? -1 : 1;
+            sort.dir = sort.key === id ? -sort.dir : initialDir;
             sort.key = id;
             renderItems();
           } else if (action === 'open-selected') openItem(chosen[0]);

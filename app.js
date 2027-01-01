@@ -343,6 +343,25 @@ function currentTermsHtml() {
     : sanitizeTermsHtml(state.settings.termsHtml);
 }
 
+function currentAgreementEditorHtml(settings = state.settings) {
+  if (settings.agreementClausesHtml !== null && settings.agreementClausesHtml !== undefined) {
+    return sanitizeTermsHtml(settings.agreementClausesHtml);
+  }
+  return legacyTermsHtml(settings.agreementClauses);
+}
+
+function renderRichFormattingToolbar(editorId, label) {
+  const disabled = hasPermission('settings.edit') ? '' : 'disabled';
+  return `<div class="terms-toolbar" role="toolbar" aria-label="${escapeHtml(label)}">
+    <button type="button" data-terms-command="bold" data-rich-editor="${editorId}" title="Bold" aria-label="Bold" ${disabled}><strong>B</strong></button>
+    <button type="button" data-terms-command="italic" data-rich-editor="${editorId}" title="Italic" aria-label="Italic" ${disabled}><em>I</em></button>
+    <button type="button" data-terms-command="underline" data-rich-editor="${editorId}" title="Underline" aria-label="Underline" ${disabled}><u>U</u></button>
+    <button type="button" data-terms-command="insertUnorderedList" data-rich-editor="${editorId}" title="Bullet list" aria-label="Bullet list" ${disabled}>• List</button>
+    <button type="button" data-terms-command="insertOrderedList" data-rich-editor="${editorId}" title="Numbered list" aria-label="Numbered list" ${disabled}>1. List</button>
+    <label class="terms-color">Text color <input type="color" data-terms-color data-rich-editor="${editorId}" value="#000000" aria-label="Text color" ${disabled}></label>
+  </div>`;
+}
+
 function packageFinishOptions(entry) {
   const legacyDescription = String(entry.description || '')
     .split(/\r?\n/)
@@ -616,6 +635,7 @@ function permissionForInput(target) {
     || target.dataset.invoiceAddress !== undefined || target.dataset.invoiceLocation !== undefined) return 'invoices.edit';
   if (target.closest('#roleAssignmentForm') || target.closest('#salesExecutiveForm') || target.closest('#leadStageForm') || target.closest('[data-document-template-form]') || target.closest('[data-watermark-form]')
     || target.closest('#termsEditor')
+    || target.closest('#agreementClausesEditor')
     || target.dataset.termsColor !== undefined
     || target.dataset.settingField
     || target.dataset.agreementTemplateField
@@ -2445,6 +2465,7 @@ function makeDefaultState() {
       companyAddress: window.quoteStudioWebEnabled ? '' : 'Bengaluru, Karnataka 560091',
       companyGstin: '',
       agreementClauses: DEFAULT_AGREEMENT_CLAUSES.join('\n'),
+      agreementClausesHtml: null,
       agreementTemplate: normalizeAgreementTemplate({}),
       currency: 'INR',
       defaultValidity: 30,
@@ -2846,6 +2867,7 @@ let cashbookPeriod = { preset: 'this-month', ...reportPresetDates('this-month') 
 let editingAccountingEntryId = '';
 let accountingTab = 'ledger';
 let businessReportTab = 'invoices';
+let businessReportProjectFilter = '';
 let bookkeepingTab = 'accounts';
 let bookkeepingPayBillId = '';
 let bookkeepingEditBillId = '';
@@ -2960,6 +2982,10 @@ function hydrateState(value) {
   if (value.settings.termsHtml != null
     && (typeof value.settings.termsHtml !== 'string' || value.settings.termsHtml.length > TERMS_HTML_LIMIT)) {
     throw new Error('The saved formatted terms are invalid. Restore a valid workspace backup.');
+  }
+  if (value.settings.agreementClausesHtml != null
+    && (typeof value.settings.agreementClausesHtml !== 'string' || value.settings.agreementClausesHtml.length > TERMS_HTML_LIMIT)) {
+    throw new Error('The saved formatted agreement clauses are invalid. Restore a valid workspace backup.');
   }
   if (value.ledgerEnabled !== undefined && typeof value.ledgerEnabled !== 'boolean') throw new Error('Ledger activation status is invalid.');
   const ledgerAccounts = normalizeLedgerAccounts(value.ledgerAccounts);
@@ -3345,6 +3371,7 @@ function hydrateState(value) {
       companyAddress: String(value.settings.companyAddress || ''),
       companyGstin: normalizeGstin(value.settings.companyGstin),
       agreementClauses: String(value.settings.agreementClauses ?? defaults.settings.agreementClauses).slice(0, AGREEMENT_CLAUSES_LIMIT),
+      agreementClausesHtml: value.settings.agreementClausesHtml ?? null,
       agreementTemplate: normalizeAgreementTemplate(value.settings.agreementTemplate),
       currency: CURRENCY_OPTIONS.some(([code]) => code === value.settings.currency)
         ? value.settings.currency
@@ -4407,6 +4434,7 @@ function applyRoleUi() {
   });
   enhanceDateInputs();
   updateMobileLayout();
+  enhanceSortableColumns();
 }
 
 function updateMobileLayout() {
@@ -4424,7 +4452,7 @@ function updateMobileLayout() {
       for (const row of section.rows) {
         let column = 0;
         for (const cell of row.cells) {
-          cell.dataset.mobileLabel = headers[column]?.textContent.trim() || '';
+          cell.dataset.mobileLabel = headers[column]?.dataset?.columnLabel || headers[column]?.textContent.trim() || '';
           column += cell.colSpan;
         }
       }
@@ -4433,6 +4461,505 @@ function updateMobileLayout() {
   updatePhoneRows();
   updatePhoneListFolds();
   markPhoneFabDuplicates();
+}
+
+const columnSortState = new Map();
+const columnSortCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+let columnSortApplying = false;
+
+function isSortMissing(value) {
+  const text = String(value ?? '').trim();
+  return !text || /^(?:—|-|–|not recorded|not set|unknown time|unavailable|n\/a)$/i.test(text);
+}
+
+function parseSortDate(raw) {
+  const text = String(raw ?? '').trim();
+  if (isSortMissing(text)) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|\s*UTC)?)?/i.exec(text);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    const hour = Number(iso[4] || 0);
+    const min = Number(iso[5] || 0);
+    const sec = Number(iso[6] || 0);
+    const stamp = Date.UTC(year, month - 1, day, hour, min, sec);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && Number.isFinite(stamp)) return stamp;
+  }
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(text);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    const hour = Number(dmy[4] || 0);
+    const min = Number(dmy[5] || 0);
+    const sec = Number(dmy[6] || 0);
+    const stamp = Date.UTC(year, month - 1, day, hour, min, sec);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && Number.isFinite(stamp)) return stamp;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    const parsed = Date.parse(text);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function parseSortNumber(raw, allowPlainUnit = false) {
+  const text = String(raw ?? '').replace(/\u2212/g, '-').replace(/\u00a0/g, ' ').trim();
+  if (isSortMissing(text)) return null;
+  if (/^not depreciated$/i.test(text)) return 0;
+  const strict = /^(?:(Dr|Cr)\s+)?([+-])?\s*(?:(?:INR|USD|GBP|AED|[₹$£€])\s*)?([+-])?\s*(\d[\d,]*(?:\.\d+)?)(?:\s*(?:%|paid|due|yrs?|years?|\/\s*[a-zA-Z][a-zA-Z\s.]*))?$/i.exec(text);
+  if (strict) {
+    const negative = strict[2] === '-' || strict[3] === '-' || /^cr$/i.test(strict[1] || '');
+    const num = Number(strict[4].replace(/,/g, ''));
+    return Number.isFinite(num) ? (negative ? -num : num) : null;
+  }
+  const signedWithUnit = /^([+-])\s*(\d[\d,]*(?:\.\d+)?)\s+[a-zA-Z][a-zA-Z\s.]*$/.exec(text);
+  if (signedWithUnit) {
+    const num = Number(signedWithUnit[2].replace(/,/g, ''));
+    return Number.isFinite(num) ? (signedWithUnit[1] === '-' ? -num : num) : null;
+  }
+  if (allowPlainUnit) {
+    const plainWithUnit = /^(\d[\d,]*(?:\.\d+)?)\s+[a-zA-Z][a-zA-Z\s.]*$/.exec(text);
+    if (plainWithUnit) {
+      const num = Number(plainWithUnit[1].replace(/,/g, ''));
+      return Number.isFinite(num) ? num : null;
+    }
+  }
+  return null;
+}
+
+function readSortNodeText(node, skipSecondary = false) {
+  if (!node) return '';
+  if (node.nodeType === 3) return node.nodeValue || '';
+  if (node.nodeType !== 1) return '';
+  if (node.matches?.('.phone-row-only, .table-actions, details, .column-sort-icon')) return '';
+  if (skipSecondary && node.matches?.('.field-help, .project-risk-badge, .project-pending-badge')) return '';
+  let out = '';
+  for (const child of node.childNodes || []) {
+    const chunk = readSortNodeText(child, skipSecondary);
+    if (chunk) out += (out && !/\s$/.test(out) && !/^\s/.test(chunk) ? ' ' : '') + chunk;
+  }
+  return out;
+}
+
+function extractSortCellTexts(cell) {
+  if (!cell) return { primary: '', full: '' };
+  if (cell.dataset?.sortValue !== undefined) {
+    const val = String(cell.dataset.sortValue).trim();
+    return { primary: val, full: val };
+  }
+  const control = cell.querySelector?.('input:not([type="hidden"]):not([data-bulk-select]), select, textarea');
+  if (control) {
+    const val = control.type === 'checkbox' ? (control.checked ? '1' : '0') : String(control.value ?? '').trim();
+    return { primary: val, full: val };
+  }
+  const primary = readSortNodeText(cell, true).replace(/\s+/g, ' ').trim();
+  const full = readSortNodeText(cell, false).replace(/\s+/g, ' ').trim();
+  return { primary: primary || full, full };
+}
+
+function isNumericHeaderHint(label, headerEl) {
+  if (headerEl?.matches?.('.record-money, .text-right, .project-invoice-amount')) return true;
+  return /\b(total|amount|balance|due|pending|credit|paid|invoiced|budget|cost|value|price|available|quantity|work done|conversion|useful life|rate|sft|remaining|overrun)\b|%|^(?:invoices|quotations|projects|converted|on)$/i.test(label);
+}
+
+function detectColumnSortType(label, headerEl, sampleEntries) {
+  const explicit = headerEl?.dataset?.sortType;
+  if (explicit === 'date' || explicit === 'number' || explicit === 'text') return explicit;
+  if (/\b(?:phone|contact|gstin)\b/i.test(label)) return 'text';
+  const dateHeader = /\b(?:date|dated|follow-up|closed through|modified)\b/i.test(label);
+  const numericHeader = isNumericHeaderHint(label, headerEl);
+  const nonMissing = sampleEntries
+    .filter((entry) => entry && !entry.spanned)
+    .map((entry) => extractSortCellTexts(entry.cell).primary)
+    .filter((val) => !isSortMissing(val));
+  if (nonMissing.length) {
+    if (nonMissing.every((val) => parseSortDate(val) !== null)) return 'date';
+    if (dateHeader && nonMissing.some((val) => parseSortDate(val) !== null)) return 'date';
+    if (nonMissing.every((val) => parseSortNumber(val, numericHeader) !== null)) return 'number';
+  } else {
+    if (dateHeader) return 'date';
+    if (numericHeader) return 'number';
+  }
+  return 'text';
+}
+
+function cellAtVisualColumn(row, targetCol) {
+  let col = 0;
+  for (const cell of row.cells || []) {
+    const span = cell.colSpan || 1;
+    if (targetCol >= col && targetCol < col + span) {
+      return { cell, spanned: span > 1 };
+    }
+    col += span;
+  }
+  return null;
+}
+
+function isPlaceholderTableRow(row) {
+  return row.cells?.length === 1 && (row.cells[0].colSpan || 1) > 1 && row.cells[0].tagName === 'TD';
+}
+
+function isSectionHeaderTableRow(row) {
+  return row.cells?.length === 1 && row.cells[0].tagName === 'TH' && !row.classList.contains('quote-group-row');
+}
+
+function isSectionSubtotalTableRow(row) {
+  if (!row.cells?.length || row.cells[0].tagName !== 'TD') return false;
+  const firstText = String(row.cells[0].textContent || '').trim();
+  return /^total\b/i.test(firstText) && Boolean(row.cells[0].querySelector?.('strong'));
+}
+
+function isIndentedChildTableRow(row) {
+  return Boolean(row.cells?.length && /^\u00a0{2,}/.test(row.cells[0].textContent || ''));
+}
+
+function compareSortUnits(unitA, unitB, type, dir, allowPlainUnit) {
+  const textsA = unitA.entry ? extractSortCellTexts(unitA.entry.cell) : { primary: '', full: '' };
+  const textsB = unitB.entry ? extractSortCellTexts(unitB.entry.cell) : { primary: '', full: '' };
+  let valA = null;
+  let valB = null;
+  if (type === 'date') {
+    valA = unitA.entry?.spanned ? null : parseSortDate(textsA.primary);
+    valB = unitB.entry?.spanned ? null : parseSortDate(textsB.primary);
+  } else if (type === 'number') {
+    valA = unitA.entry?.spanned ? null : parseSortNumber(textsA.primary, allowPlainUnit);
+    valB = unitB.entry?.spanned ? null : parseSortNumber(textsB.primary, allowPlainUnit);
+  } else {
+    valA = isSortMissing(textsA.full) ? null : textsA.full;
+    valB = isSortMissing(textsB.full) ? null : textsB.full;
+  }
+  if (valA === null && valB === null) return unitA.index - unitB.index;
+  if (valA === null) return 1;
+  if (valB === null) return -1;
+  const diff = type === 'text' ? columnSortCollator.compare(valA, valB) : valA - valB;
+  if (diff !== 0) return dir === 'asc' ? diff : -diff;
+  if (type !== 'text') {
+    const tie = columnSortCollator.compare(textsA.full, textsB.full);
+    if (tie !== 0) return tie;
+  }
+  return unitA.index - unitB.index;
+}
+
+function sortTableBodyByColumn(tbody, colIndex, type, dir, allowPlainUnit) {
+  const rows = [...(tbody.rows || [])];
+  if (rows.length <= 1) return;
+  if (rows.some((row) => row.classList.contains('quote-group-row'))) {
+    const groups = [];
+    let current = null;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (row.classList.contains('quote-group-row')) {
+        current = { header: row, units: [], index: groups.length };
+        groups.push(current);
+        continue;
+      }
+      if (!current) {
+        current = { header: null, units: [], index: groups.length };
+        groups.push(current);
+      }
+      const trailing = [];
+      while (i + 1 < rows.length && rows[i + 1].classList.contains('record-form-row')) {
+        trailing.push(rows[i + 1]);
+        i += 1;
+      }
+      current.units.push({ row, trailing, entry: cellAtVisualColumn(row, colIndex), index: current.units.length });
+    }
+    for (const group of groups) {
+      group.units.sort((a, b) => compareSortUnits(a, b, type, dir, allowPlainUnit));
+    }
+    groups.sort((a, b) => {
+      if (!a.units.length && !b.units.length) return a.index - b.index;
+      if (!a.units.length) return 1;
+      if (!b.units.length) return -1;
+      return compareSortUnits({ ...a.units[0], index: a.index }, { ...b.units[0], index: b.index }, type, dir, allowPlainUnit);
+    });
+    for (const group of groups) {
+      if (group.header) tbody.appendChild(group.header);
+      for (const unit of group.units) {
+        tbody.appendChild(unit.row);
+        for (const extra of unit.trailing) tbody.appendChild(extra);
+      }
+    }
+    return;
+  }
+
+  if (rows.some(isSectionHeaderTableRow)) {
+    const segments = [];
+    let bucket = [];
+    const flushBucket = () => {
+      if (!bucket.length) return;
+      segments.push({ kind: 'units', units: bucket });
+      bucket = [];
+    };
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (isSectionHeaderTableRow(row) || isSectionSubtotalTableRow(row) || isPlaceholderTableRow(row)) {
+        flushBucket();
+        segments.push({ kind: 'fixed', row });
+        continue;
+      }
+      const children = [];
+      while (i + 1 < rows.length && isIndentedChildTableRow(rows[i + 1])) {
+        children.push({ row: rows[i + 1], trailing: [], entry: cellAtVisualColumn(rows[i + 1], colIndex), index: children.length });
+        i += 1;
+      }
+      const trailing = [];
+      while (i + 1 < rows.length && rows[i + 1].classList.contains('record-form-row')) {
+        trailing.push(rows[i + 1]);
+        i += 1;
+      }
+      bucket.push({ row, children, trailing, entry: cellAtVisualColumn(row, colIndex), index: bucket.length });
+    }
+    flushBucket();
+    for (const segment of segments) {
+      if (segment.kind === 'fixed') {
+        tbody.appendChild(segment.row);
+      } else {
+        for (const unit of segment.units) {
+          if (unit.children.length > 1) {
+            unit.children.sort((a, b) => compareSortUnits(a, b, type, dir, allowPlainUnit));
+          }
+        }
+        segment.units.sort((a, b) => compareSortUnits(a, b, type, dir, allowPlainUnit));
+        for (const unit of segment.units) {
+          tbody.appendChild(unit.row);
+          for (const child of unit.children) tbody.appendChild(child.row);
+          for (const extra of unit.trailing) tbody.appendChild(extra);
+        }
+      }
+    }
+    return;
+  }
+
+  const units = [];
+  const fixedRows = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (isPlaceholderTableRow(row)) {
+      fixedRows.push(row);
+      continue;
+    }
+    const trailing = [];
+    while (i + 1 < rows.length && rows[i + 1].classList.contains('record-form-row')) {
+      trailing.push(rows[i + 1]);
+      i += 1;
+    }
+    units.push({ row, trailing, entry: cellAtVisualColumn(row, colIndex), index: units.length });
+  }
+  if (units.length <= 1) return;
+  units.sort((a, b) => compareSortUnits(a, b, type, dir, allowPlainUnit));
+  for (const unit of units) {
+    tbody.appendChild(unit.row);
+    for (const extra of unit.trailing) tbody.appendChild(extra);
+  }
+  for (const row of fixedRows) tbody.appendChild(row);
+}
+
+function columnSortTitle(label, type, currentDir) {
+  const nextDir = currentDir ? (currentDir === 'asc' ? 'desc' : 'asc') : (type === 'text' ? 'asc' : 'desc');
+  if (type === 'number') return `${label} — click to sort ${nextDir === 'desc' ? 'high to low' : 'low to high'}`;
+  if (type === 'date') return `${label} — click to sort by date (${nextDir === 'desc' ? 'newest first' : 'oldest first'})`;
+  return `${label} — click to sort ${nextDir === 'asc' ? 'A to Z' : 'Z to A'}`;
+}
+
+function getSortableContainerKey(container, labels, fallbackIndex) {
+  const host = container.closest?.('.section-card, .panel, [id]') || container.parentElement;
+  const heading = host?.querySelector?.('h1, h2, h3');
+  const headingText = heading ? readSortNodeText(heading, true).slice(0, 60) : (host?.id || String(fallbackIndex));
+  const subKey = currentView === 'reports' ? businessReportTab
+    : currentView === 'bookkeeping' ? bookkeepingTab
+    : currentView === 'settings' ? settingsPage : '';
+  return `${currentView}:${subKey}:${headingText}:${labels.join('|')}`;
+}
+
+function updateSortHeaderIndicators(headerDefs, active) {
+  for (const def of headerDefs) {
+    const isSorted = Boolean(active && active.colIndex === def.colIndex);
+    const aria = isSorted ? (active.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+    def.cell.setAttribute('aria-sort', aria);
+    def.cell.classList.toggle('is-sorted', isSorted);
+    if (def.button) {
+      def.button.title = columnSortTitle(def.label, def.type, isSorted ? active.dir : '');
+      def.button.setAttribute('aria-label', def.button.title);
+      const icon = def.button.querySelector('.column-sort-icon');
+      if (icon) icon.textContent = isSorted ? (active.dir === 'asc' ? '▲' : '▼') : '↕';
+    }
+  }
+}
+
+function enhanceSortableTable(table, tableIndex) {
+  if (table.closest?.('.quotation-paper, .project-invoice-paper, .pdf-render')) return;
+  const headRow = table.tHead?.rows?.[0];
+  if (!headRow || table.tHead.rows.length !== 1 || !table.tBodies?.length) return;
+  const allRows = [...table.tBodies].flatMap((tbody) => [...(tbody.rows || [])])
+    .filter((row) => !row.classList.contains('record-form-row')
+      && !row.classList.contains('quote-group-row')
+      && !isPlaceholderTableRow(row)
+      && !isSectionHeaderTableRow(row)
+      && !isSectionSubtotalTableRow(row));
+  const headerDefs = [];
+  const allLabels = [];
+  let visualCol = 0;
+  for (const th of headRow.cells || []) {
+    const span = th.colSpan || 1;
+    const colIndex = visualCol;
+    visualCol += span;
+    const existingLabel = th.dataset?.columnLabel;
+    const rawLabel = (existingLabel !== undefined ? existingLabel : readSortNodeText(th, false)).replace(/\s+/g, ' ').trim();
+    allLabels.push(rawLabel);
+    if (span !== 1) continue;
+    if (th.querySelector?.('input, select, textarea, a, button:not(.column-sort-btn)')) continue;
+    if (!rawLabel || /^actions?$/i.test(rawLabel)) continue;
+    th.dataset.columnLabel = rawLabel;
+    const samples = allRows.map((row) => cellAtVisualColumn(row, colIndex)).filter(Boolean);
+    const type = detectColumnSortType(rawLabel, th, samples);
+    const allowPlainUnit = isNumericHeaderHint(rawLabel, th);
+    let btn = th.querySelector?.('.column-sort-btn');
+    if (!btn) {
+      th.innerHTML = `<button type="button" class="column-sort-btn" data-column-sort="${colIndex}">${escapeHtml(rawLabel)}<i class="column-sort-icon" aria-hidden="true">↕</i></button>`;
+      btn = th.querySelector?.('.column-sort-btn');
+    } else {
+      btn.dataset.columnSort = String(colIndex);
+    }
+    headerDefs.push({ cell: th, button: btn, colIndex, label: rawLabel, type, allowPlainUnit });
+  }
+  if (!headerDefs.length) return;
+  const stateKey = getSortableContainerKey(table, allLabels, tableIndex);
+  table.dataset.sortTableKey = stateKey;
+  table._sortHeaderDefs = headerDefs;
+  const saved = columnSortState.get(stateKey);
+  const matchingDef = saved ? headerDefs.find((def) => def.colIndex === saved.colIndex) : null;
+  if (saved && matchingDef) {
+    for (const tbody of table.tBodies) {
+      sortTableBodyByColumn(tbody, matchingDef.colIndex, matchingDef.type, saved.dir, matchingDef.allowPlainUnit);
+    }
+    updateSortHeaderIndicators(headerDefs, { colIndex: matchingDef.colIndex, dir: saved.dir, type: matchingDef.type });
+  } else {
+    updateSortHeaderIndicators(headerDefs, null);
+  }
+}
+
+function sortGridRowsByColumn(rowsHost, colIndex, type, dir, allowPlainUnit) {
+  const allRows = [...(rowsHost.querySelectorAll?.(':scope > .catalog-item-row') || [])];
+  if (allRows.length <= 1) return;
+  const pinnedTop = allRows.filter((row) => row.classList.contains('stock-item-new'));
+  const sortable = allRows.filter((row) => !row.classList.contains('stock-item-new'));
+  if (sortable.length <= 1) return;
+  const units = sortable.map((row, index) => {
+    const fields = [...(row.querySelectorAll?.(':scope > .field-group') || [])];
+    return { row, entry: fields[colIndex] ? { cell: fields[colIndex], spanned: false } : null, index };
+  });
+  units.sort((a, b) => compareSortUnits(a, b, type, dir, allowPlainUnit));
+  for (const row of pinnedTop) rowsHost.appendChild(row);
+  for (const unit of units) rowsHost.appendChild(unit.row);
+}
+
+function enhanceSortableGridList(headings, gridIndex) {
+  const rowsHost = headings.parentElement?.querySelector?.('#catalogRows, #stockRows');
+  if (!rowsHost) return;
+  headings.setAttribute('role', 'row');
+  const dataRows = [...(rowsHost.querySelectorAll?.(':scope > .catalog-item-row:not(.stock-item-new)') || [])];
+  const headerDefs = [];
+  const allLabels = [];
+  const cells = [...(headings.children || [])];
+  cells.forEach((cell, colIndex) => {
+    const existingLabel = cell.dataset?.columnLabel;
+    const rawLabel = (existingLabel !== undefined ? existingLabel : readSortNodeText(cell, false)).replace(/\s+/g, ' ').trim();
+    allLabels.push(rawLabel);
+    if (!rawLabel || /^actions?$/i.test(rawLabel)) return;
+    cell.dataset.columnLabel = rawLabel;
+    cell.setAttribute('role', 'columnheader');
+    const samples = dataRows.map((row) => {
+      const fields = [...(row.querySelectorAll?.(':scope > .field-group') || [])];
+      return fields[colIndex] ? { cell: fields[colIndex], spanned: false } : null;
+    }).filter(Boolean);
+    const type = detectColumnSortType(rawLabel, cell, samples);
+    const allowPlainUnit = isNumericHeaderHint(rawLabel, cell);
+    let btn = cell.querySelector?.('.column-sort-btn');
+    if (!btn) {
+      cell.innerHTML = `<button type="button" class="column-sort-btn" data-column-sort="${colIndex}">${escapeHtml(rawLabel)}<i class="column-sort-icon" aria-hidden="true">↕</i></button>`;
+      btn = cell.querySelector?.('.column-sort-btn');
+    } else {
+      btn.dataset.columnSort = String(colIndex);
+    }
+    headerDefs.push({ cell, button: btn, colIndex, label: rawLabel, type, allowPlainUnit });
+  });
+  if (!headerDefs.length) return;
+  const stateKey = `grid:${getSortableContainerKey(headings, allLabels, gridIndex)}`;
+  headings.dataset.sortGridKey = stateKey;
+  headings._sortHeaderDefs = headerDefs;
+  headings._sortRowsHost = rowsHost;
+  const saved = columnSortState.get(stateKey);
+  const matchingDef = saved ? headerDefs.find((def) => def.colIndex === saved.colIndex) : null;
+  if (saved && matchingDef) {
+    sortGridRowsByColumn(rowsHost, matchingDef.colIndex, matchingDef.type, saved.dir, matchingDef.allowPlainUnit);
+    updateSortHeaderIndicators(headerDefs, { colIndex: matchingDef.colIndex, dir: saved.dir, type: matchingDef.type });
+  } else {
+    updateSortHeaderIndicators(headerDefs, null);
+  }
+}
+
+function enhanceSortableColumns(root = pageContent) {
+  if (columnSortApplying || !root || typeof root.querySelectorAll !== 'function') return;
+  columnSortApplying = true;
+  try {
+    root.querySelectorAll('table').forEach((table, index) => enhanceSortableTable(table, index));
+    root.querySelectorAll('.catalog-headings').forEach((headings, index) => enhanceSortableGridList(headings, index));
+  } finally {
+    columnSortApplying = false;
+  }
+}
+
+function handleColumnSortClick(button) {
+  const colIndex = Number(button.dataset.columnSort);
+  if (!Number.isInteger(colIndex)) return;
+  const table = button.closest?.('table[data-sort-table-key]');
+  if (table && table._sortHeaderDefs) {
+    const def = table._sortHeaderDefs.find((entry) => entry.colIndex === colIndex);
+    if (!def) return;
+    const key = table.dataset.sortTableKey;
+    const prev = columnSortState.get(key);
+    const initialDir = def.type === 'text' ? 'asc' : 'desc';
+    const dir = prev && prev.colIndex === colIndex ? (prev.dir === 'asc' ? 'desc' : 'asc') : initialDir;
+    const next = { colIndex, dir, type: def.type };
+    columnSortState.set(key, next);
+    columnSortApplying = true;
+    try {
+      for (const tbody of table.tBodies) {
+        sortTableBodyByColumn(tbody, def.colIndex, def.type, dir, def.allowPlainUnit);
+      }
+      updateSortHeaderIndicators(table._sortHeaderDefs, next);
+    } finally {
+      columnSortApplying = false;
+    }
+    return;
+  }
+  const headings = button.closest?.('.catalog-headings[data-sort-grid-key]');
+  if (headings && headings._sortHeaderDefs && headings._sortRowsHost) {
+    const def = headings._sortHeaderDefs.find((entry) => entry.colIndex === colIndex);
+    if (!def) return;
+    const key = headings.dataset.sortGridKey;
+    const prev = columnSortState.get(key);
+    const initialDir = def.type === 'text' ? 'asc' : 'desc';
+    const dir = prev && prev.colIndex === colIndex ? (prev.dir === 'asc' ? 'desc' : 'asc') : initialDir;
+    const next = { colIndex, dir, type: def.type };
+    columnSortState.set(key, next);
+    columnSortApplying = true;
+    try {
+      sortGridRowsByColumn(headings._sortRowsHost, def.colIndex, def.type, dir, def.allowPlainUnit);
+      updateSortHeaderIndicators(headings._sortHeaderDefs, next);
+    } finally {
+      columnSortApplying = false;
+    }
+  }
+}
+
+if (typeof MutationObserver !== 'undefined' && typeof Node !== 'undefined' && pageContent instanceof Node) {
+  new MutationObserver(() => {
+    if (!columnSortApplying) enhanceSortableColumns(pageContent);
+  }).observe(pageContent, { childList: true, subtree: true });
 }
 
 window.addEventListener('resize', updateMobileLayout);
@@ -4841,7 +5368,7 @@ function renderStockLibrary({ stock, items, canEdit, today, format, priceRows })
       <div class="panel-body">
         <p class="field-help">${canEdit ? 'Choose Edit to change the price of a material. Record stock in and out in the Stock Register.' : 'Ask an Admin or editor to add materials or change prices.'}</p>
         <div class="catalog-fields">
-        <div class="catalog-headings stock-headings" aria-hidden="true"><span>Material</span><span>Category</span><span>Unit</span><span>Price / unit</span><span>Available</span><span>Stock value</span><span></span></div>
+        <div class="catalog-headings stock-headings"><span>Material</span><span>Category</span><span>Unit</span><span>Price / unit</span><span>Available</span><span>Stock value</span><span></span></div>
         <div id="stockRows">${addRow}${rows || (adding ? '' : '<div class="search-empty">Your stock item library is empty. Add a material or import a CSV.</div>')}</div>
         ${items.length ? `<div class="stock-library-total"><span>Total stock value in store</span><strong>${format(stock.total)}</strong></div>` : ''}
         </div>
@@ -7289,6 +7816,150 @@ function bookkeepingVendorReportData(data, period, through) {
   return { groups: [...groups.values()], accounts: [...accounts.values()], totals };
 }
 
+function bookkeepingProjectCostReportData(data, period, through, projectFilter = '') {
+  const canProjects = hasPermission('view.projects');
+  const ledgerAccounts = new Map(normalizeExpenseCategories(state.settings.expenseCategories).map((account) => [account.id, account]));
+  const expenseHeads = new Map(normalizeExpenseSubheads(state.settings.expenseSubheads).map((head) => [head.id, head]));
+  const projectsMap = new Map();
+  const ensureProject = (key, name, clientName = '', estimatedCents = null) => {
+    if (!projectsMap.has(key)) {
+      projectsMap.set(key, {
+        key,
+        name,
+        clientName,
+        estimatedCents,
+        billsCents: 0,
+        directCents: 0,
+        incurredCents: 0,
+        periodBillsCents: 0,
+        periodDirectCents: 0,
+        periodIncurredCents: 0,
+        paidCents: 0,
+        pendingCents: 0
+      });
+    }
+    return projectsMap.get(key);
+  };
+  if (canProjects) {
+    for (const project of state.projects) {
+      const estimatedCents = project.internalCostEstimate != null ? Math.round(project.internalCostEstimate * 100) : null;
+      ensureProject(project.id, project.name || 'Unnamed project', project.clientName || '', estimatedCents);
+    }
+  }
+  const allEntries = [];
+  for (const bill of data.billRows) {
+    const key = bill.projectId || '__unassigned__';
+    const linked = canProjects && bill.projectId ? state.projects.find((item) => item.id === bill.projectId) : null;
+    const label = linked?.name || bill.projectName || (bill.projectId === OLD_DUES_PROJECT.id ? OLD_DUES_PROJECT.name : 'Unassigned (legacy bill)');
+    const group = ensureProject(key, label, linked?.clientName || '');
+    const inPeriod = bill.date >= data.book.openingDate && dateInReportPeriod(bill.date, period);
+    group.billsCents += bill.amountCents;
+    group.incurredCents += bill.amountCents;
+    group.paidCents += bill.paidCents;
+    group.pendingCents += bill.dueCents;
+    if (inPeriod) {
+      group.periodBillsCents += bill.amountCents;
+      group.periodIncurredCents += bill.amountCents;
+    }
+    allEntries.push({
+      id: bill.id,
+      date: bill.date,
+      inPeriod,
+      projectKey: key,
+      project: group.name,
+      kind: 'Vendor bill',
+      categoryKey: 'vendor-bills',
+      category: 'Vendor bills',
+      vendor: state.ledgerVendors.find((vendor) => vendor.id === bill.vendorId)?.name || bill.party || '—',
+      details: bill.description || 'Vendor bill',
+      incurredCents: bill.amountCents,
+      paidCents: bill.paidCents,
+      pendingCents: bill.dueCents
+    });
+  }
+  const directExpenses = data.entries.filter((entry) => entry.date <= through
+    && entry.type !== 'vendor-payment'
+    && BOOK_EXPENSE_TYPES.includes(entry.type)
+    && Boolean(entry.projectId || entry.type === 'vendor-expense'));
+  for (const entry of directExpenses) {
+    const key = entry.projectId || '__unassigned__';
+    const linked = canProjects && entry.projectId ? state.projects.find((item) => item.id === entry.projectId) : null;
+    const label = linked?.name || entry.projectName || 'Unassigned (legacy entry)';
+    const group = ensureProject(key, label, linked?.clientName || '');
+    const inPeriod = entry.date >= data.book.openingDate && dateInReportPeriod(entry.date, period);
+    group.directCents += entry.amountCents;
+    group.incurredCents += entry.amountCents;
+    group.paidCents += entry.amountCents;
+    if (inPeriod) {
+      group.periodDirectCents += entry.amountCents;
+      group.periodIncurredCents += entry.amountCents;
+    }
+    const ledgerId = entry.ledgerAccountId || entry.expenseCategoryId || entry.type;
+    const ledger = ledgerAccounts.get(ledgerId);
+    const head = ledger?.expenseSubheadId ? expenseHeads.get(ledger.expenseSubheadId) : null;
+    const ledgerName = bookkeepingLedgerName(entry);
+    const categoryLabel = head ? `${head.name} · ${ledgerName}` : ledgerName;
+    allEntries.push({
+      id: entry.id,
+      date: entry.date,
+      inPeriod,
+      projectKey: key,
+      project: group.name,
+      kind: 'Direct expense',
+      categoryKey: `ledger:${ledgerId}`,
+      category: categoryLabel,
+      vendor: state.ledgerVendors.find((vendor) => vendor.id === entry.vendorId)?.name || entry.party || '—',
+      details: entry.description || ledgerName,
+      incurredCents: entry.amountCents,
+      paidCents: entry.amountCents,
+      pendingCents: 0
+    });
+  }
+  const allProjects = [...projectsMap.values()].sort((a, b) => b.incurredCents - a.incurredCents || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const activeFilter = allProjects.some((item) => item.key === projectFilter) ? projectFilter : '';
+  const projects = activeFilter ? allProjects.filter((item) => item.key === activeFilter) : allProjects;
+  const scopedEntries = allEntries.filter((entry) => !activeFilter || entry.projectKey === activeFilter);
+  const categoryMap = new Map();
+  for (const entry of scopedEntries) {
+    const category = categoryMap.get(entry.categoryKey) || { label: entry.category, totalCents: 0, periodCents: 0, paidCents: 0, pendingCents: 0 };
+    category.totalCents += entry.incurredCents;
+    category.paidCents += entry.paidCents;
+    category.pendingCents += entry.pendingCents;
+    if (entry.inPeriod) category.periodCents += entry.incurredCents;
+    categoryMap.set(entry.categoryKey, category);
+  }
+  const categories = [...categoryMap.values()].sort((a, b) => b.totalCents - a.totalCents || a.label.localeCompare(b.label));
+  const periodEntries = scopedEntries.filter((entry) => entry.inPeriod)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.incurredCents - a.incurredCents);
+  const totals = {
+    estimatedCents: 0,
+    estimatedCount: 0,
+    billsCents: 0,
+    directCents: 0,
+    incurredCents: 0,
+    periodIncurredCents: 0,
+    paidCents: 0,
+    pendingCents: 0,
+    varianceCents: 0
+  };
+  for (const item of projects) {
+    for (const field of ['billsCents', 'directCents', 'incurredCents', 'periodIncurredCents', 'paidCents', 'pendingCents']) {
+      if (!Number.isSafeInteger(item[field])) throw new Error('Project cost totals exceed supported precision.');
+      totals[field] += item[field];
+      if (!Number.isSafeInteger(totals[field])) throw new Error('Project cost totals exceed supported precision.');
+    }
+    if (item.estimatedCents !== null) {
+      totals.estimatedCount += 1;
+      totals.estimatedCents += item.estimatedCents;
+      totals.varianceCents += item.estimatedCents - item.incurredCents;
+      if (!Number.isSafeInteger(totals.estimatedCents) || !Number.isSafeInteger(totals.varianceCents)) {
+        throw new Error('Project cost estimate totals exceed supported precision.');
+      }
+    }
+  }
+  return { allProjects, activeFilter, projects, categories, periodEntries, totals, canProjects };
+}
+
 function renderBookkeepingOpeningBalances() {
   if (!hasPermission('view.accounting')) return '<p class="report-notice">Your assigned role cannot view bookkeeping opening balances.</p>';
   const book = normalizeBookkeeping(state.bookkeeping);
@@ -8250,7 +8921,7 @@ function renderPaymentInbox(book, data) {
   };
   const body = shown.map((row) => {
     const open = paymentInboxOpen === row.message.id && row.status === 'new';
-    return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Received">${escapeHtml(when(row.message.at))}</td>
+    return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Received" data-sort-value="${escapeHtml(row.message.at)}">${escapeHtml(when(row.message.at))}</td>
       <td data-mobile-label="From"><strong>${escapeHtml(row.message.from)}</strong>${row.message.remote ? '' : `<div class="field-help">${row.message.sample ? 'Sample' : 'Pasted'}</div>`}</td>
       <td data-mobile-label="Message"><span class="payment-inbox-text">${escapeHtml(row.message.body)}</span></td>
       <td data-mobile-label="Reads as">${readsAs(row)}${row.draft.problems.length && row.status === 'new' ? `<div class="field-help record-due">${escapeHtml(row.draft.problems[0])}</div>` : ''}</td>
@@ -8689,6 +9360,49 @@ function renderBookkeepingReport(tab, period) {
         <h3>Liability entries in period</h3>${table(itemRows(movements, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Movement</th>',
           `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(sum(movements))}</strong></td><td colspan="2"></td></tr>`)}
         <p class="field-help">Vendor bills due are listed in the Vendors report.</p>`;
+    } else if (tab === 'project-costs') {
+      title = 'Project costs';
+      const report = bookkeepingProjectCostReportData(data, period, through, businessReportProjectFilter);
+      if (businessReportProjectFilter !== report.activeFilter) businessReportProjectFilter = report.activeFilter;
+      const varianceLabel = (cents) => cents === null ? '—' : cents >= 0 ? format(cents) : `−${format(Math.abs(cents))}`;
+      const projectRows = report.projects.map((item) => {
+        const variance = item.estimatedCents !== null ? item.estimatedCents - item.incurredCents : null;
+        return `<tr><td><strong>${escapeHtml(item.name)}</strong>${item.clientName ? `<div class="field-help">${escapeHtml(item.clientName)}</div>` : ''}</td>${report.canProjects ? `<td>${item.estimatedCents !== null ? format(item.estimatedCents) : '—'}</td>` : ''}<td>${format(item.billsCents)}</td><td>${format(item.directCents)}</td><td><strong>${format(item.incurredCents)}</strong></td><td>${format(item.periodIncurredCents)}</td><td>${format(item.paidCents)}</td><td>${format(item.pendingCents)}</td>${report.canProjects ? `<td class="${variance !== null && variance < 0 ? 'record-due' : ''}">${varianceLabel(variance)}</td>` : ''}</tr>`;
+      }).join('');
+      const projectHeaders = `<th>Project</th>${report.canProjects ? '<th>Estimated cost</th>' : ''}<th>Vendor bills</th><th>Direct expenses</th><th>Total cost incurred</th><th>Cost in period</th><th>Paid to date</th><th>Pending bills</th>${report.canProjects ? '<th>Remaining / overrun</th>' : ''}`;
+      const projectFoot = `<tr><td><strong>Total</strong></td>${report.canProjects ? `<td><strong>${report.totals.estimatedCount ? format(report.totals.estimatedCents) : '—'}</strong></td>` : ''}<td><strong>${format(report.totals.billsCents)}</strong></td><td><strong>${format(report.totals.directCents)}</strong></td><td><strong>${format(report.totals.incurredCents)}</strong></td><td><strong>${format(report.totals.periodIncurredCents)}</strong></td><td><strong>${format(report.totals.paidCents)}</strong></td><td><strong>${format(report.totals.pendingCents)}</strong></td>${report.canProjects ? `<td><strong>${report.totals.estimatedCount ? varianceLabel(report.totals.varianceCents) : '—'}</strong></td>` : ''}</tr>`;
+      const categoryRows = report.categories.map((cat) =>
+        `<tr><td>${escapeHtml(cat.label)}</td><td>${format(cat.totalCents)}</td><td>${format(cat.periodCents)}</td><td>${format(cat.paidCents)}</td><td>${format(cat.pendingCents)}</td></tr>`).join('');
+      const categoryFoot = `<tr><td><strong>Total</strong></td><td><strong>${format(sum(report.categories, 'totalCents'))}</strong></td><td><strong>${format(sum(report.categories, 'periodCents'))}</strong></td><td><strong>${format(sum(report.categories, 'paidCents'))}</strong></td><td><strong>${format(sum(report.categories, 'pendingCents'))}</strong></td></tr>`;
+      const entryRows = report.periodEntries.map((entry) =>
+        `<tr><td>${escapeHtml(entry.date)}</td><td>${escapeHtml(entry.project)}</td><td>${escapeHtml(entry.kind)}</td><td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.vendor)}</td><td>${escapeHtml(entry.details)}</td><td>${format(entry.incurredCents)}</td><td>${format(entry.paidCents)}</td><td>${format(entry.pendingCents)}</td></tr>`).join('');
+      const entryFoot = `<tr><td colspan="6"><strong>Total</strong></td><td><strong>${format(sum(report.periodEntries, 'incurredCents'))}</strong></td><td><strong>${format(sum(report.periodEntries, 'paidCents'))}</strong></td><td><strong>${format(sum(report.periodEntries, 'pendingCents'))}</strong></td></tr>`;
+      const stats = [
+        ['Total cost incurred', report.totals.incurredCents],
+        ['Cost incurred in period', report.totals.periodIncurredCents],
+        ['Paid to date', report.totals.paidCents],
+        ['Pending vendor bills', report.totals.pendingCents],
+        ...(report.canProjects && report.totals.estimatedCount ? [
+          ['Estimated project cost', report.totals.estimatedCents],
+          [report.totals.varianceCents >= 0 ? 'Remaining cost budget' : 'Cost overrun', report.totals.varianceCents]
+        ] : [])
+      ];
+      const topProjectBars = report.projects.filter((item) => item.incurredCents > 0).slice(0, 8).map((item) => [item.name, item.incurredCents]);
+      const categoryBars = report.categories.filter((cat) => cat.totalCents > 0).slice(0, 8).map((cat) => [cat.label, cat.totalCents]);
+      content = `<p>Costs incurred against each project through ${escapeHtml(through)}, combining vendor bills (counted on bill date) and direct project expenses (counted when paid). Bill settlements reduce pending vendor bills without double-counting cost. Office and general overhead expenses without a project are excluded.</p>
+        ${report.allProjects.length ? `<div class="toolbar"><label class="field-group"><span class="field-label">Project</span><select class="form-control" data-report-project-filter aria-label="Filter project costs by project"><option value="">All projects (${report.allProjects.length})</option>${report.allProjects.map((item) => `<option value="${escapeHtml(item.key)}" ${item.key === report.activeFilter ? 'selected' : ''}>${escapeHtml(item.clientName ? `${item.name} · ${item.clientName}` : item.name)}</option>`).join('')}</select></label></div>` : ''}
+        <div class="stat-grid">${stats.map(([label, cents]) => `<article class="stat-card"><div><div class="stat-label">${escapeHtml(label)}</div><div class="stat-value${cents < 0 ? ' record-due' : ''}">${cents < 0 ? `−${format(Math.abs(cents))}` : format(cents)}</div></div></article>`).join('')}</div>
+        ${topProjectBars.length || categoryBars.length ? `<div class="book-chart-grid">
+          ${!report.activeFilter && topProjectBars.length ? `<article class="dashboard-chart-card"><h3>Cost incurred by project</h3><p>Through ${escapeHtml(through)}</p>${renderBookChartBars(topProjectBars, format, 'expense')}</article>` : ''}
+          ${categoryBars.length ? `<article class="dashboard-chart-card"><h3>Cost breakdown by category</h3><p>${report.activeFilter ? 'Selected project' : 'All projects'} through ${escapeHtml(through)}</p>${renderBookChartBars(categoryBars, format, 'expense')}</article>` : ''}
+        </div>` : ''}
+        <h3>Cost summary by project</h3>
+        ${table(projectRows, projectHeaders, projectFoot)}
+        <h3>Cost by category and ledger account</h3>
+        ${table(categoryRows, '<th>Category / ledger account</th><th>Total cost incurred</th><th>Cost in period</th><th>Paid to date</th><th>Pending bills</th>', categoryFoot)}
+        <h3>Project cost entries in period</h3>
+        ${table(entryRows, '<th>Date</th><th>Project</th><th>Type</th><th>Category / ledger</th><th>Vendor / party</th><th>Details</th><th>Cost incurred</th><th>Paid</th><th>Pending</th>', entryFoot)}
+        <p class="field-help">${report.canProjects ? 'Remaining / overrun compares only projects that have an estimated project cost recorded.' : 'Ask an Admin for Projects View access to compare incurred costs against estimated project budgets.'}</p>`;
     } else if (tab === 'vendors') {
       title = 'Vendor payments by project';
       const report = bookkeepingVendorReportData(data, period, through);
@@ -8843,11 +9557,11 @@ function renderReports() {
     ...(canInvoices && canCustomers ? [['customers', 'Customers']] : []),
     ...(canQuotes ? [['quotations', 'Quotations']] : []),
     ...(canProjects ? [['projects', 'Projects']] : []),
-    ...(canBookkeeping ? [['collection', 'Collection'], ['deposits', 'Deposits'], ['income', 'Income'], ['spending', 'Spending'], ['vendors', 'Vendors'],
+    ...(canBookkeeping ? [['project-costs', 'Project costs'], ['collection', 'Collection'], ['deposits', 'Deposits'], ['income', 'Income'], ['spending', 'Spending'], ['vendors', 'Vendors'],
       ['liabilities', 'Liabilities'], ['profit-loss', 'Profit & loss'], ['owners', 'Owners'], ['balance-sheet', 'Balance sheet']] : [])
   ];
   if (!reportTabs.some(([id]) => id === businessReportTab)) businessReportTab = reportTabs[0]?.[0] || '';
-  const financialReport = ['collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
+  const financialReport = ['project-costs', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(businessReportTab);
   const invoices = canInvoices ? state.invoices.filter((invoice) => dateInReportPeriod(invoice.snapshot.issueDate, businessReportPeriod)) : [];
   const quotes = canQuotes ? state.quotes.filter((quote) => dateInReportPeriod(quote.issueDate, businessReportPeriod)) : [];
   const projects = canProjects ? state.projects.filter((project) => dateInReportPeriod(project.startDate, businessReportPeriod)) : [];
@@ -11754,8 +12468,10 @@ function normalizeAgreementTemplate(value) {
 // Converting a quotation to an invoice generates its agreement record, freezing the number, date, GSTIN and
 // clauses used at conversion; later Settings changes do not alter an agreement that was already generated.
 function invoiceAgreementRecord(invoiceNumber, settings = state.settings, date = localDateString()) {
+  const hasFormattedClauses = settings.agreementClausesHtml != null && Boolean(String(settings.agreementClauses || '').trim());
   return { number: `AGR-${invoiceNumber}`, date, generatedAt: new Date().toISOString(), ...currentActor(),
     companyGstin: normalizeGstin(settings.companyGstin), clauses: agreementClauseList(settings),
+    ...(hasFormattedClauses ? { clausesHtml: settings.agreementClausesHtml } : {}),
     template: normalizeAgreementTemplate(settings.agreementTemplate) };
 }
 
@@ -11771,12 +12487,14 @@ function normalizeInvoiceAgreement(value, invoiceNumber) {
     || !Array.isArray(clauses) || !clauses.length || clauses.length > 200
     || clauses.some((clause) => typeof clause !== 'string' || !clause.trim())
     || clauses.join('\n').length > AGREEMENT_CLAUSES_LIMIT
+    || (value.clausesHtml !== undefined && (typeof value.clausesHtml !== 'string' || value.clausesHtml.length > TERMS_HTML_LIMIT))
     || (value.template !== undefined && (!value.template || typeof value.template !== 'object' || Array.isArray(value.template)
       || AGREEMENT_TEMPLATE_FIELDS.some(([key, , limit]) => value.template[key] !== undefined
         && (typeof value.template[key] !== 'string' || value.template[key].length > limit))))) fail();
   return { number: value.number, date: value.date, generatedAt: value.generatedAt,
     actor: String(value.actor || ''), actorEmail: String(value.actorEmail || ''),
     companyGstin: value.companyGstin || '', clauses: clauses.map((clause) => clause.trim()),
+    ...(value.clausesHtml ? { clausesHtml: value.clausesHtml } : {}),
     ...(value.template ? { template: normalizeAgreementTemplate(value.template) } : {}) };
 }
 
@@ -11857,6 +12575,11 @@ function renderAgreementDocument(source) {
   const agreementDate = formatDate(source.record?.date || localDateString());
   const agreementNumber = source.record?.number || `AGR-${source.number}`;
   const clauses = source.record?.clauses || agreementClauseList();
+  const clausesHtml = source.record
+    ? (source.record.clausesHtml ? sanitizeTermsHtml(source.record.clausesHtml) : '')
+    : (settings.agreementClausesHtml != null && String(settings.agreementClauses || '').trim()
+      ? sanitizeTermsHtml(settings.agreementClausesHtml)
+      : '');
   const template = source.record ? normalizeAgreementTemplate(source.record.template) : normalizeAgreementTemplate(settings.agreementTemplate);
   const siteLink = source.siteLocation ? `<a class="agreement-site-link" href="${escapeHtml(source.siteLocation)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.siteLocation)}</a>` : '';
   return `<article class="project-invoice-paper agreement-paper" aria-label="${escapeHtml(template.title)}">
@@ -11891,7 +12614,7 @@ function renderAgreementDocument(source) {
     : '<p class="invoice-process-note">Payments are due as agreed in writing. Set up the payment schedule in Settings › Invoice.</p>'}
     </div>
     <h2>${escapeHtml(template.termsHeading)}</h2>
-    <ol class="agreement-clauses">${clauses.map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>
+    ${clausesHtml ? `<div class="agreement-clauses agreement-clauses-rich">${clausesHtml}</div>` : `<ol class="agreement-clauses">${clauses.map((clause) => `<li>${escapeHtml(clause)}</li>`).join('')}</ol>`}
     <p class="agreement-intro">${escapeHtml(template.closing)} The detailed scope, specifications and terms in ${escapeHtml(source.label.toLowerCase())} ${escapeHtml(source.number)} form part of this agreement.</p>
     <section class="agreement-signatures" aria-label="Signatures">
       <div class="agreement-signature">
@@ -13534,8 +14257,8 @@ function renderCatalog() {
       <div class="panel-heading"><div><h2>Your line items</h2><div class="panel-subtitle">All package rates are per square foot. Quotation edits stay with that client; save the updated price here when you want it in the library too.</div></div></div>
       <div class="panel-body">
         ${editable ? '<p class="field-help">Choose Edit to change an item. Changes save automatically as you edit.</p>' : '<p class="field-help">An Admin can manage library items in Settings → Line item library.</p>'}
+        <div class="catalog-headings"><span>Line item</span><span>Short description</span>${packageHeaders}<span></span></div>
         <fieldset class="catalog-fields" ${editable ? '' : 'disabled'}>
-        <div class="catalog-headings" aria-hidden="true"><span>Line item</span><span>Short description</span>${packageHeaders}<span></span></div>
         <div id="catalogRows">${rows}</div>
         </fieldset>
       </div>
@@ -14043,7 +14766,12 @@ function renderSettings() {
                 ${locked('Payment schedule table', ['Milestones and stages', 'Payment % and amounts from the invoice'])}
                 ${field('paymentNote')}
                 ${field('termsHeading')}
-                <label class="field-group agreement-template-block"><span class="field-label">Terms and conditions (one clause per line)</span><textarea class="form-control agreement-clauses-input" data-setting-field="agreementClauses" rows="16" maxlength="${AGREEMENT_CLAUSES_LIMIT}">${escapeHtml(settings.agreementClauses)}</textarea><span class="field-help">Each line becomes a numbered clause. Leave it empty to use the standard interior design clauses.</span></label>
+                <div class="field-group agreement-template-block">
+                  <span class="field-label" id="agreementClausesEditorLabel">Terms and conditions</span>
+                  ${renderRichFormattingToolbar('agreementClausesEditor', 'Agreement terms formatting')}
+                  <div id="agreementClausesEditor" class="form-control terms-editor agreement-clauses-input" contenteditable="${hasPermission('settings.edit') ? 'true' : 'false'}" role="textbox" aria-multiline="true" aria-labelledby="agreementClausesEditorLabel">${currentAgreementEditorHtml(settings)}</div>
+                  <span class="field-help">Select text to format it with bold, italic, underline, bullet or numbered lists and text colour. Up to 12,000 characters; pasted text is unformatted. Leave it empty to use the standard interior design clauses.</span>
+                </div>
                 ${field('closing')}
                 ${locked('Reference sentence', ['“The detailed scope, specifications and terms in invoice … form part of this agreement.”'])}
                 ${locked('Signatures', ['Company authorized signature', 'Client name and signature line'])}
@@ -14059,14 +14787,7 @@ function renderSettings() {
           <div class="section-card-body">
             <div class="field-group">
               <span class="field-label" id="termsEditorLabel">Terms and conditions</span>
-              <div class="terms-toolbar" role="toolbar" aria-label="Terms formatting">
-                <button type="button" data-terms-command="bold" title="Bold" aria-label="Bold" ${hasPermission('settings.edit') ? '' : 'disabled'}><strong>B</strong></button>
-                <button type="button" data-terms-command="italic" title="Italic" aria-label="Italic" ${hasPermission('settings.edit') ? '' : 'disabled'}><em>I</em></button>
-                <button type="button" data-terms-command="underline" title="Underline" aria-label="Underline" ${hasPermission('settings.edit') ? '' : 'disabled'}><u>U</u></button>
-                <button type="button" data-terms-command="insertUnorderedList" title="Bullet list" aria-label="Bullet list" ${hasPermission('settings.edit') ? '' : 'disabled'}>• List</button>
-                <button type="button" data-terms-command="insertOrderedList" title="Numbered list" aria-label="Numbered list" ${hasPermission('settings.edit') ? '' : 'disabled'}>1. List</button>
-                <label class="terms-color">Text color <input type="color" data-terms-color value="#000000" aria-label="Text color" ${hasPermission('settings.edit') ? '' : 'disabled'}></label>
-              </div>
+              ${renderRichFormattingToolbar('termsEditor', 'Terms formatting')}
               <div id="termsEditor" class="form-control terms-editor" contenteditable="${hasPermission('settings.edit') ? 'true' : 'false'}" role="textbox" aria-multiline="true" aria-labelledby="termsEditorLabel">${currentTermsHtml()}</div>
               <span class="field-help">Select text to format it. Up to 8,000 characters; pasted text is unformatted. Future quotation and invoice exports use these current terms, including for approved or older documents. Existing PDFs and saved historical terms do not change.</span>
             </div>
@@ -17683,6 +18404,7 @@ function handleAction(button) {
   if (action === 'reset-agreement-clauses') {
     if (!window.confirm('Replace the agreement wording and clauses with the standard interior design template?')) return;
     state.settings.agreementClauses = DEFAULT_AGREEMENT_CLAUSES.join('\n');
+    state.settings.agreementClausesHtml = null;
     state.settings.agreementTemplate = normalizeAgreementTemplate({});
     state.settings.updatedAt = new Date().toISOString();
     saveState();
@@ -17893,7 +18615,7 @@ function handleAction(button) {
     return showView('reports', { syncDrive: false });
   }
   if (action === 'business-report-tab') {
-    if (!['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
+    if (!['invoices', 'customers', 'quotations', 'projects', 'project-costs', 'collection', 'deposits', 'income', 'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'].includes(button.dataset.reportTab)) {
       return showToast('This report is unavailable.', true);
     }
     businessReportTab = button.dataset.reportTab;
@@ -18440,6 +19162,12 @@ document.addEventListener('click', (event) => {
     return;
   }
 
+  const sortButton = event.target.closest?.('.column-sort-btn[data-column-sort]');
+  if (sortButton) {
+    handleColumnSortClick(sortButton);
+    return;
+  }
+
   const leadRow = event.target.closest('tr[data-lead-row]');
   if (leadRow && !event.target.closest('a, button, input, select, textarea, label')
     && window.matchMedia?.('(max-width: 767.98px)').matches) {
@@ -18856,6 +19584,7 @@ document.addEventListener('beforeinput', (event) => {
 });
 
 let termsSelection = null;
+let agreementClausesSelection = null;
 
 function saveTermsEditor(editor) {
   const text = editor.innerText.replace(/\r\n/g, '\n');
@@ -18879,28 +19608,63 @@ function saveTermsEditor(editor) {
   return true;
 }
 
-function applyTermsFormatting(command, value = null) {
+function saveAgreementClausesEditor(editor) {
+  const text = editor.innerText.replace(/\r\n/g, '\n');
+  const html = sanitizeTermsHtml(editor.innerHTML);
+  if (text.length > AGREEMENT_CLAUSES_LIMIT || html.length > TERMS_HTML_LIMIT) {
+    editor.innerHTML = currentAgreementEditorHtml();
+    agreementClausesSelection = null;
+    showToast('Agreement clauses are too long. Use no more than 12,000 characters and simplify excessive formatting.', true);
+    return false;
+  }
+  const previous = {
+    agreementClauses: state.settings.agreementClauses,
+    agreementClausesHtml: state.settings.agreementClausesHtml,
+    updatedAt: state.settings.updatedAt
+  };
+  state.settings.agreementClauses = text;
+  state.settings.agreementClausesHtml = text.trim() ? html : null;
+  state.settings.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    Object.assign(state.settings, previous);
+    editor.innerHTML = currentAgreementEditorHtml();
+    agreementClausesSelection = null;
+    return false;
+  }
+  return true;
+}
+
+function applyTermsFormatting(command, value = null, editorId = 'termsEditor') {
   if (!hasPermission('settings.edit')) return showToast('Only an Admin can change workspace settings.', true);
-  const editor = document.getElementById('termsEditor');
-  if (!editor || !termsSelection || !editor.contains(termsSelection.commonAncestorContainer)) {
-    return showToast('Select text in the terms editor first.', true);
+  const isAgreement = editorId === 'agreementClausesEditor';
+  const editor = document.getElementById(editorId);
+  const savedRange = isAgreement ? agreementClausesSelection : termsSelection;
+  if (!editor || !savedRange || !editor.contains(savedRange.commonAncestorContainer)) {
+    return showToast(isAgreement ? 'Select text in the agreement terms editor first.' : 'Select text in the terms editor first.', true);
   }
   editor.focus();
   const selection = window.getSelection();
   selection.removeAllRanges();
-  selection.addRange(termsSelection);
+  selection.addRange(savedRange);
   document.execCommand('styleWithCSS', false, false);
   if (!document.execCommand(command, false, value)) {
     return showToast('Could not apply formatting. Select text and try again.', true);
   }
-  saveTermsEditor(editor);
+  if (isAgreement) saveAgreementClausesEditor(editor);
+  else saveTermsEditor(editor);
 }
 
 document.addEventListener('selectionchange', () => {
-  const editor = document.getElementById('termsEditor');
   const selection = window.getSelection();
-  if (editor && selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)) {
-    termsSelection = selection.getRangeAt(0).cloneRange();
+  if (!selection?.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  const termsEl = document.getElementById('termsEditor');
+  if (termsEl && termsEl.contains(range.commonAncestorContainer)) {
+    termsSelection = range.cloneRange();
+  }
+  const agreementEl = document.getElementById('agreementClausesEditor');
+  if (agreementEl && agreementEl.contains(range.commonAncestorContainer)) {
+    agreementClausesSelection = range.cloneRange();
   }
 });
 
@@ -18913,23 +19677,23 @@ document.addEventListener('click', (event) => {
   if (!button || button.disabled) return;
   const command = button.dataset.termsCommand;
   if (['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList'].includes(command)) {
-    applyTermsFormatting(command);
+    applyTermsFormatting(command, null, button.dataset.richEditor || 'termsEditor');
   }
 });
 
 document.addEventListener('drop', (event) => {
-  if (event.target.closest('#termsEditor')) {
+  if (event.target.closest('#termsEditor, #agreementClausesEditor')) {
     event.preventDefault();
-    showToast('Paste text into the terms editor instead of dropping it.', true);
+    showToast('Paste text into the editor instead of dropping it.', true);
   }
 });
 
 document.addEventListener('paste', (event) => {
-  if (event.target.closest?.('#termsEditor')) {
+  if (event.target.closest?.('#termsEditor, #agreementClausesEditor')) {
     event.preventDefault();
     if (!hasPermission('settings.edit')) return showToast('Only an Admin can change workspace settings.', true);
     if (!document.execCommand('insertText', false, event.clipboardData?.getData('text/plain') || '')) {
-      showToast('Could not paste text into the terms editor.', true);
+      showToast('Could not paste text into the editor.', true);
     }
     return;
   }
@@ -18969,6 +19733,10 @@ document.addEventListener('input', (event) => {
 
   if (target.id === 'termsEditor') {
     saveTermsEditor(target);
+    return;
+  }
+  if (target.id === 'agreementClausesEditor') {
+    saveAgreementClausesEditor(target);
     return;
   }
   if (target instanceof HTMLInputElement && target.name === 'name' && target.closest('[data-team-role]')) {
@@ -19273,7 +20041,7 @@ document.addEventListener('change', (event) => {
   }
 
   if (target instanceof HTMLInputElement && target.dataset.termsColor !== undefined) {
-    applyTermsFormatting('foreColor', target.value);
+    applyTermsFormatting('foreColor', target.value, target.dataset.richEditor || 'termsEditor');
     return;
   }
 
@@ -19326,6 +20094,12 @@ document.addEventListener('change', (event) => {
     selectedQuoteApprovalId = target.value;
     selectedQuoteApprovalQuoteId = state.currentQuoteId;
     showView('builder', { syncDrive: false });
+    return;
+  }
+
+  if (target instanceof HTMLSelectElement && target.dataset.reportProjectFilter !== undefined) {
+    businessReportProjectFilter = target.value;
+    showView('reports', { syncDrive: false });
     return;
   }
 

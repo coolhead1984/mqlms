@@ -3254,7 +3254,7 @@ test('every report tab renders an end-row tfoot total across all report tables a
     });
     hasPermission = () => true;
     businessReportPeriod = { preset: 'all', start: '', end: '' };
-    const tabs = ['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income',
+    const tabs = ['invoices', 'customers', 'quotations', 'projects', 'project-costs', 'collection', 'deposits', 'income',
       'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'];
     const summaries = {};
     for (const tab of tabs) {
@@ -3281,6 +3281,7 @@ test('every report tab renders an end-row tfoot total across all report tables a
     assert.ok(info.tableCount >= 1, `${tab} should have at least one report table`);
     assert.equal(info.allHaveFoot, true, `${tab} tables must all end with a tfoot total row`);
   }
+  assert.equal(result.summaries['project-costs'].tableCount, 3);
   assert.equal(result.summaries.spending.tableCount, 2);
   assert.equal(result.summaries.income.tableCount, 2);
   assert.equal(result.summaries.vendors.tableCount, 2);
@@ -3289,6 +3290,75 @@ test('every report tab renders an end-row tfoot total across all report tables a
   assert.match(result.multiCurrencyCustomers, /<tfoot>[\s\S]*<td><strong>Total<\/strong><\/td><td><strong>INR<\/strong><\/td>[\s\S]*<td><strong>Total<\/strong><\/td><td><strong>USD<\/strong><\/td>[\s\S]*<\/tfoot>/);
   assert.equal(result.ledgerCount, 3);
   assert.equal(result.ledgerFoots, true);
+});
+
+test('Project costs report aggregates vendor bills and direct project expenses, compares against estimated cost and filters by project', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    hasPermission = () => true;
+    state.settings.expenseSubheads = [
+      { id: 'head-site', name: 'Site execution', active: true, general: false, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'head-office', name: 'Office overhead', active: true, general: true, updatedAt: '2026-01-01T00:00:00.000Z' }
+    ];
+    state.settings.expenseCategories = normalizeExpenseCategories([
+      ...defaultExpenseCategories(),
+      { id: 'site-labour', name: 'Site labour', type: 'expense', expenseSubheadId: 'head-site', active: true, updatedAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'office-rent', name: 'Office rent', type: 'expense', expenseSubheadId: 'head-office', active: true, updatedAt: '2026-01-01T00:00:00.000Z' }
+    ]);
+    state.ledgerVendors = [{ id: 'v1', name: 'Shankar Timbers', phone: '', email: '', address: '', updatedAt: '2026-01-01T00:00:00.000Z' }];
+    state.projects = [
+      { id: 'p-villa', name: 'Villa Renovation', clientName: 'Mr. Rao', phone: '9876543210', status: 'active', budget: 500000, internalCostEstimate: 2000, payments: [], progress: { history: [], deletedIds: [] }, tasks: [], startDate: '2026-01-05', updatedAt: '2026-01-05T00:00:00.000Z' },
+      { id: 'p-flat', name: 'Studio Flat', clientName: 'Ms. Das', phone: '9876543211', status: 'active', budget: 250000, internalCostEstimate: 500, payments: [], progress: { history: [], deletedIds: [] }, tasks: [], startDate: '2026-01-06', updatedAt: '2026-01-06T00:00:00.000Z' }
+    ];
+    const b1 = bookkeepingEntry('bill', { date: '2026-01-10', vendorId: 'v1', projectId: 'p-villa', projectName: 'Villa Renovation', party: 'Shankar Timbers', description: 'Plywood supply', amountCents: 100000 });
+    state.bookkeeping = normalizeBookkeeping({
+      version: 1,
+      openingDate: '2026-01-01',
+      currency: 'INR',
+      accounts: [
+        { id: 'bank1', name: 'HDFC', openingCents: 1000000 },
+        { id: 'bank2', name: 'ICICI', openingCents: 0 },
+        { id: 'cash', name: 'Cash', openingCents: 0 }
+      ],
+      entries: [
+        b1,
+        bookkeepingEntry('vendor-payment', { date: '2026-01-12', billId: b1.id, vendorId: 'v1', projectId: 'p-villa', projectName: 'Villa Renovation', accountId: 'bank1', party: 'Shankar Timbers', description: 'Part payment', amountCents: 40000 }),
+        bookkeepingEntry('expense', { date: '2026-01-15', accountId: 'bank1', ledgerAccountId: 'site-labour', ledgerAccountName: 'Site labour', projectId: 'p-villa', projectName: 'Villa Renovation', party: 'Raju Crew', description: 'Carpentry labour', amountCents: 30000 }),
+        bookkeepingEntry('expense', { date: '2026-02-05', accountId: 'bank1', ledgerAccountId: 'site-labour', ledgerAccountName: 'Site labour', projectId: 'p-flat', projectName: 'Studio Flat', party: 'Paint Crew', description: 'Primer coat', amountCents: 70000 }),
+        bookkeepingEntry('expense', { date: '2026-01-20', accountId: 'bank1', ledgerAccountId: 'office-rent', ledgerAccountName: 'Office rent', party: 'Landlord', description: 'Monthly rent', amountCents: 90000 })
+      ]
+    });
+    const period = { preset: 'custom', start: '2026-01-01', end: '2026-01-31' };
+    const janData = bookkeepingData(state, period, '2026-02-28');
+    const allReport = bookkeepingProjectCostReportData(janData, period, '2026-02-28', '');
+    const villaOnly = bookkeepingProjectCostReportData(janData, period, '2026-02-28', 'p-villa');
+    businessReportTab = 'project-costs';
+    businessReportPeriod = { preset: 'all', start: '', end: '' };
+    businessReportProjectFilter = 'p-flat';
+    const flatHtml = renderReports();
+    return JSON.stringify({ allTotals: allReport.totals, villaTotals: villaOnly.totals, categories: allReport.categories, flatHtml });
+  })()`, context));
+  // Villa: bill 1000 + direct 300 = 1300 incurred (paid 400 + 300 = 700, pending 600), estimate 2000 -> +700 remaining
+  // Flat: direct 700 incurred in Feb (0 in Jan period), estimate 500 -> -200 overrun
+  // Office rent (900) has no projectId and must be excluded!
+  assert.equal(result.allTotals.billsCents, 100000);
+  assert.equal(result.allTotals.directCents, 100000);
+  assert.equal(result.allTotals.incurredCents, 200000);
+  assert.equal(result.allTotals.periodIncurredCents, 130000);
+  assert.equal(result.allTotals.paidCents, 140000);
+  assert.equal(result.allTotals.pendingCents, 60000);
+  assert.equal(result.allTotals.estimatedCents, 250000);
+  assert.equal(result.allTotals.varianceCents, 50000);
+  assert.equal(result.villaTotals.incurredCents, 130000);
+  assert.equal(result.villaTotals.varianceCents, 70000);
+  assert.deepEqual(result.categories.map((c) => [c.label, c.totalCents]), [
+    ['Site execution · Site labour', 100000],
+    ['Vendor bills', 100000]
+  ]);
+  assert.match(result.flatHtml, /data-report-project-filter/);
+  assert.match(result.flatHtml, /Cost overrun/);
+  assert.doesNotMatch(result.flatHtml, /Office rent/);
 });
 
 test('customer search filters by customer details and permitted linked documents and resets when leaving Customers', () => {

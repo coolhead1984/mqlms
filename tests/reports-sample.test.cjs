@@ -1458,6 +1458,222 @@ test('cancelling the final confirmation leaves business history untouched', asyn
   assert.equal(vm.runInContext('driveHistoryReady', context), true);
 });
 
+test('column sorting uniformly sorts text A-Z/Z-A, numbers high-to-low/low-to-high and dates chronologically across tables and grids', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const textNode = (val) => ({ nodeType: 3, nodeValue: val, textContent: val });
+    const makeEl = (tag, { cls = '', text = '', attrs = {}, children = [], colSpan = 1, value, type } = {}) => {
+      const classes = new Set(cls.split(/\\s+/).filter(Boolean));
+      const dataset = {};
+      const el = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        colSpan,
+        dataset,
+        value,
+        type,
+        checked: false,
+        parentElement: null,
+        attributes: { ...attrs },
+        classList: {
+          contains: (c) => classes.has(c),
+          toggle: (c, force) => { if (force) classes.add(c); else classes.delete(c); }
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+        matches(sel) {
+          return sel.split(',').map((s) => s.trim()).some((s) => {
+            if (s.startsWith('.')) return classes.has(s.slice(1));
+            return false;
+          });
+        },
+        closest(sel) {
+          if (sel === '.quotation-paper, .project-invoice-paper, .pdf-render') return this._inPaper ? {} : null;
+          if (sel === 'table[data-sort-table-key]') return this._ownerTable || null;
+          if (sel === '.catalog-headings[data-sort-grid-key]') return this._ownerGrid || null;
+          return this.parentElement || null;
+        },
+        childNodes: [],
+        get children() { return this.childNodes.filter((n) => n.nodeType === 1); },
+        get textContent() {
+          return this.childNodes.map((n) => n.textContent || n.nodeValue || '').join('');
+        },
+        set textContent(val) {
+          this.childNodes = val ? [textNode(String(val))] : [];
+        },
+        appendChild(child) {
+          const idx = this.childNodes.indexOf(child);
+          if (idx >= 0) this.childNodes.splice(idx, 1);
+          child.parentElement = this;
+          this.childNodes.push(child);
+          return child;
+        },
+        querySelector(sel) {
+          if (sel === '.column-sort-btn') return this._sortBtn || null;
+          if (sel === '.column-sort-icon') return this._sortIcon || null;
+          if (sel === 'input:not([type="hidden"]):not([data-bulk-select]), select, textarea') return this._control || null;
+          if (sel === '#catalogRows, #stockRows') return this._rowsHost || null;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === ':scope > .catalog-item-row') return this.children.filter((c) => c.classList.contains('catalog-item-row'));
+          if (sel === ':scope > .catalog-item-row:not(.stock-item-new)') {
+            return this.children.filter((c) => c.classList.contains('catalog-item-row') && !c.classList.contains('stock-item-new'));
+          }
+          if (sel === ':scope > .field-group') return this.children.filter((c) => c.classList.contains('field-group'));
+          return [];
+        },
+        set innerHTML(html) {
+          const m = /data-column-sort="(\\d+)">([^<]*)<i class="column-sort-icon"[^>]*>([^<]*)<\\/i>/.exec(html);
+          if (m) {
+            const icon = makeEl('i', { cls: 'column-sort-icon', text: m[3] });
+            const btn = makeEl('button', { cls: 'column-sort-btn', children: [textNode(m[2]), icon] });
+            btn.dataset.columnSort = m[1];
+            btn._sortIcon = icon;
+            btn._ownerTable = this._ownerTable;
+            btn._ownerGrid = this._ownerGrid;
+            this._sortBtn = btn;
+            this.childNodes = [btn];
+          }
+        }
+      };
+      if (text) el.childNodes.push(textNode(text));
+      for (const c of children) el.appendChild(c);
+      return el;
+    };
+
+    const thName = makeEl('th', { text: 'Project' });
+    const thAmount = makeEl('th', { cls: 'record-money', text: 'Amount' });
+    const thDate = makeEl('th', { text: 'Target date' });
+    const thAction = makeEl('th', { text: 'Actions' });
+
+    const makeRow = (id, name, amount, dateText, badge = '') => {
+      const dateChildren = [textNode(dateText)];
+      if (badge) dateChildren.push(makeEl('span', { cls: 'project-risk-badge', text: ' ' + badge }));
+      const amountChildren = [textNode(amount), makeEl('span', { cls: 'phone-row-only', text: '₹999,999 due' })];
+      const tr = makeEl('tr', {
+        children: [
+          makeEl('td', { text: name }),
+          makeEl('td', { cls: 'record-money', children: amountChildren }),
+          makeEl('td', { children: dateChildren }),
+          makeEl('td', { text: 'Open' })
+        ]
+      });
+      tr.id = id;
+      Object.defineProperty(tr, 'cells', { get() { return this.children; } });
+      return tr;
+    };
+
+    const r1 = makeRow('r1', 'Zeta Villa', '₹50,000.00', '15/02/2026');
+    const r1Form = makeEl('tr', { cls: 'record-form-row', children: [makeEl('td', { text: 'Inline edit', colSpan: 4 })] });
+    r1Form.id = 'r1-form';
+    Object.defineProperty(r1Form, 'cells', { get() { return this.children; } });
+    const r2 = makeRow('r2', 'Alpha Studio', '₹2,00,000.00', '05/01/2027', 'Overdue');
+    const r3 = makeRow('r3', 'Beta Loft', '₹1,20,000.00', '01/03/2026');
+    const r4 = makeRow('r4', '—', '—', 'Not set');
+
+    const tbody = makeEl('tbody', { children: [r1, r1Form, r2, r3, r4] });
+    Object.defineProperty(tbody, 'rows', { get() { return this.children; } });
+    const headRow = makeEl('tr', { children: [thName, thAmount, thDate, thAction] });
+    Object.defineProperty(headRow, 'cells', { get() { return this.children; } });
+    const table = makeEl('table');
+    table.tHead = { rows: [headRow] };
+    table.tBodies = [tbody];
+    for (const th of [thName, thAmount, thDate, thAction]) th._ownerTable = table;
+
+    const paperTable = makeEl('table');
+    paperTable._inPaper = true;
+    paperTable.tHead = { rows: [makeEl('tr', { children: [makeEl('th', { text: 'Item' })] })] };
+    paperTable.tBodies = [makeEl('tbody')];
+
+    const gridWrap = makeEl('div');
+    const gName = makeEl('span', { text: 'Material' });
+    const gPrice = makeEl('span', { text: 'Price / unit' });
+    const gridHead = makeEl('div', { cls: 'catalog-headings', children: [gName, gPrice] });
+    gName._ownerGrid = gridHead;
+    gPrice._ownerGrid = gridHead;
+    const makeGridItem = (id, mat, price) => {
+      const f1 = makeEl('label', { cls: 'field-group' });
+      f1._control = { type: 'text', value: mat };
+      const f2 = makeEl('label', { cls: 'field-group' });
+      f2._control = { type: 'number', value: price };
+      const row = makeEl('form', { cls: 'catalog-item-row', children: [f1, f2] });
+      row.id = id;
+      return row;
+    };
+    const newItemRow = makeEl('form', { cls: 'catalog-item-row stock-item-new' });
+    newItemRow.id = 'new-stock';
+    const rowsHost = makeEl('div', { children: [newItemRow, makeGridItem('g1', 'Plywood', '1200'), makeGridItem('g2', 'Acrylic', '3500')] });
+    gridWrap._rowsHost = rowsHost;
+    gridWrap.appendChild(gridHead);
+
+    const root = {
+      querySelectorAll(sel) {
+        if (sel === 'table') return [table, paperTable];
+        if (sel === '.catalog-headings') return [gridHead];
+        return [];
+      }
+    };
+
+    currentView = 'projects';
+    enhanceSortableColumns(root);
+
+    const rowIds = () => tbody.rows.map((r) => r.id);
+    // Text column: 1st click A-Z, 2nd click Z-A, missing '—' stays at bottom, inline form stays paired with r1
+    handleColumnSortClick(thName._sortBtn);
+    const textAsc = rowIds();
+    const textAscAria = thName.getAttribute('aria-sort');
+    handleColumnSortClick(thName._sortBtn);
+    const textDesc = rowIds();
+    const textDescAria = thName.getAttribute('aria-sort');
+
+    // Number column: 1st click High-to-Low, 2nd click Low-to-High (ignoring .phone-row-only)
+    handleColumnSortClick(thAmount._sortBtn);
+    const numDesc = rowIds();
+    const numDescAria = thAmount.getAttribute('aria-sort');
+    handleColumnSortClick(thAmount._sortBtn);
+    const numAsc = rowIds();
+    const numAscAria = thAmount.getAttribute('aria-sort');
+
+    // Date column: 1st click Newest-to-Oldest, 2nd click Oldest-to-Newest (ignoring Overdue badge, 'Not set' at bottom)
+    handleColumnSortClick(thDate._sortBtn);
+    const dateDesc = rowIds();
+    const dateDescAria = thDate.getAttribute('aria-sort');
+    handleColumnSortClick(thDate._sortBtn);
+    const dateAsc = rowIds();
+    const dateAscAria = thDate.getAttribute('aria-sort');
+
+    // Grid column sorting: Price High-to-Low keeps new-stock pinned at top
+    handleColumnSortClick(gPrice._sortBtn);
+    const gridPriceDesc = rowsHost.children.map((r) => r.id);
+
+    return JSON.stringify({
+      actionSkipped: Boolean(thAction._sortBtn),
+      paperSkipped: Boolean(paperTable.dataset.sortTableKey),
+      textAsc, textAscAria, textDesc, textDescAria,
+      numDesc, numDescAria, numAsc, numAscAria,
+      dateDesc, dateDescAria, dateAsc, dateAscAria,
+      gridPriceDesc
+    });
+  })()`, context));
+
+  assert.equal(result.actionSkipped, false);
+  assert.equal(result.paperSkipped, false);
+  assert.equal(result.textAscAria, 'ascending');
+  assert.deepEqual(result.textAsc, ['r2', 'r3', 'r1', 'r1-form', 'r4']);
+  assert.equal(result.textDescAria, 'descending');
+  assert.deepEqual(result.textDesc, ['r1', 'r1-form', 'r3', 'r2', 'r4']);
+  assert.equal(result.numDescAria, 'descending');
+  assert.deepEqual(result.numDesc, ['r2', 'r3', 'r1', 'r1-form', 'r4']);
+  assert.equal(result.numAscAria, 'ascending');
+  assert.deepEqual(result.numAsc, ['r1', 'r1-form', 'r3', 'r2', 'r4']);
+  assert.equal(result.dateDescAria, 'descending');
+  assert.deepEqual(result.dateDesc, ['r2', 'r3', 'r1', 'r1-form', 'r4']);
+  assert.equal(result.dateAscAria, 'ascending');
+  assert.deepEqual(result.dateAsc, ['r1', 'r1-form', 'r3', 'r2', 'r4']);
+  assert.deepEqual(result.gridPriceDesc, ['new-stock', 'g2', 'g1']);
+});
+
 test('connected session merges and saves records despite an old reset marker', async () => {
   const context = appContext();
   vm.runInContext(`
