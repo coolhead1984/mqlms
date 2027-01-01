@@ -7074,14 +7074,14 @@ function renderBookComboSelect({
   return `<div class="field-group book-combo-field" data-book-combo ${nextFocusSelector ? `data-next-focus="${escapeHtml(nextFocusSelector)}"` : ''}>
     <span class="field-label">${label}</span>
     <div class="book-combo-control">
-      <input class="form-control book-combo-input" type="text" data-book-combo-input role="combobox" aria-autocomplete="list" aria-expanded="false" value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" aria-label="${escapeHtml(label)}" ${disabled ? 'disabled' : ''}>
+      <input class="form-control book-combo-input" type="text" data-book-combo-input role="combobox" aria-autocomplete="list" aria-expanded="false" value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" spellcheck="false" aria-label="${escapeHtml(label)}" ${disabled ? 'disabled' : ''}>
       <button type="button" tabindex="-1" class="book-combo-chevron" data-book-combo-toggle aria-label="Toggle ${escapeHtml(label.toLowerCase())} list" ${disabled ? 'disabled' : ''}>▾</button>
     </div>
     <select class="form-control book-combo-native" name="${escapeHtml(name)}" ${extraSelectAttrs} ${required ? 'required' : ''} ${disabled ? 'disabled' : ''} tabindex="-1" aria-hidden="true">${options.map((opt) =>
       `<option value="${escapeHtml(opt.value)}" ${opt.value === current.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`).join('')}</select>
-    <div class="catalog-results book-combo-results" data-book-combo-results role="listbox" hidden>${options.map((opt) =>
-      `<button type="button" tabindex="-1" role="option" class="book-combo-option${opt.value === current.value ? ' is-selected' : ''}" data-book-combo-value="${escapeHtml(opt.value)}" data-book-combo-label="${escapeHtml(opt.label)}" data-book-combo-search="${escapeHtml(`${opt.label} ${opt.meta || ''}`.toLocaleLowerCase())}">
-        <span class="book-combo-option-main">${escapeHtml(opt.label)}${opt.frequent ? '<span class="book-combo-badge">★ Frequent</span>' : ''}</span>
+    <div class="catalog-results book-combo-results" data-book-combo-results role="listbox" hidden>${options.map((opt, idx) =>
+      `<button type="button" tabindex="-1" role="option" class="book-combo-option${opt.value === current.value ? ' is-selected' : ''}" data-book-combo-order="${idx}" data-book-combo-value="${escapeHtml(opt.value)}" data-book-combo-label="${escapeHtml(opt.label)}" data-book-combo-meta="${escapeHtml(String(opt.searchMeta ?? opt.meta ?? '').toLocaleLowerCase())}" data-book-combo-search="${escapeHtml(`${opt.label} ${opt.searchMeta ?? opt.meta ?? ''}`.toLocaleLowerCase())}">
+        <span class="book-combo-option-main">${escapeHtml(opt.label)}</span>
         ${opt.meta ? `<small class="book-combo-option-meta">${escapeHtml(opt.meta)}</small>` : ''}
       </button>`).join('')}
       <span class="catalog-no-results" data-book-combo-empty hidden>No matching ${escapeHtml(label.toLowerCase())}</span>
@@ -7090,7 +7090,6 @@ function renderBookComboSelect({
 }
 
 function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
-  const { vendorCounts } = bookkeepingFrequentVendors(state.bookkeeping);
   const vendorField = bill.vendorId
     ? `<label class="field-group"><span class="field-label">Vendor</span><input type="hidden" name="vendorId" value="${escapeHtml(bill.vendorId)}"><input class="form-control" readonly value="${escapeHtml(bill.party)}"></label>`
     : renderBookComboSelect({
@@ -7104,12 +7103,11 @@ function bookkeepingVendorProjectFields(bill = {}, disabled = false) {
         options: [
           { value: '', label: 'Choose vendor' },
           ...[...state.ledgerVendors]
-            .sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name))
+            .sort((a, b) => a.name.localeCompare(b.name))
             .map((vendor) => ({
               value: vendor.id,
               label: vendor.name,
-              meta: vendor.phone || vendor.address || '',
-              frequent: (vendorCounts.get(vendor.id) || 0) > 0
+              meta: vendor.phone || vendor.address || ''
             }))
         ]
       });
@@ -7548,12 +7546,92 @@ function syncBulkExpenseRowsFromDom(form) {
   return bulkExpenseRows;
 }
 
+let bulkNormalizedBookCache = {
+  raw: null,
+  updatedAt: '',
+  entriesLen: -1,
+  closesLen: -1,
+  accountsLen: -1,
+  billsLen: -1,
+  assetsLen: -1,
+  normalized: null
+};
+
+function getCachedNormalizedBook(rawBook) {
+  if (!rawBook) return null;
+  if (bulkNormalizedBookCache.raw === rawBook
+    && bulkNormalizedBookCache.updatedAt === (rawBook.updatedAt || '')
+    && bulkNormalizedBookCache.entriesLen === (rawBook.entries?.length || 0)
+    && bulkNormalizedBookCache.closesLen === (rawBook.dayCloses?.length || 0)
+    && bulkNormalizedBookCache.accountsLen === (rawBook.accounts?.length || 0)
+    && bulkNormalizedBookCache.billsLen === (rawBook.vendorBills?.length || 0)
+    && bulkNormalizedBookCache.assetsLen === (rawBook.assets?.length || 0)
+    && bulkNormalizedBookCache.normalized) {
+    return bulkNormalizedBookCache.normalized;
+  }
+  const normalized = normalizeBookkeeping(rawBook);
+  bulkNormalizedBookCache = {
+    raw: rawBook,
+    updatedAt: rawBook.updatedAt || '',
+    entriesLen: rawBook.entries?.length || 0,
+    closesLen: rawBook.dayCloses?.length || 0,
+    accountsLen: rawBook.accounts?.length || 0,
+    billsLen: rawBook.vendorBills?.length || 0,
+    assetsLen: rawBook.assets?.length || 0,
+    normalized
+  };
+  return normalized;
+}
+
+let bulkBaseBalanceCache = {
+  bookRef: null,
+  bookUpdatedAt: '',
+  entriesLen: -1,
+  billsLen: -1,
+  assetsLen: -1,
+  invoicesRef: null,
+  invoicesLen: -1,
+  projectsRef: null,
+  today: '',
+  balances: null
+};
+
+function getCachedBulkBaseBalances(baseState, book, today) {
+  const rawBook = baseState.bookkeeping;
+  if (bulkBaseBalanceCache.bookRef === rawBook
+    && bulkBaseBalanceCache.bookUpdatedAt === (rawBook?.updatedAt || '')
+    && bulkBaseBalanceCache.entriesLen === (rawBook?.entries?.length || 0)
+    && bulkBaseBalanceCache.billsLen === (rawBook?.vendorBills?.length || 0)
+    && bulkBaseBalanceCache.assetsLen === (rawBook?.assets?.length || 0)
+    && bulkBaseBalanceCache.invoicesRef === baseState.invoices
+    && bulkBaseBalanceCache.invoicesLen === (baseState.invoices?.length || 0)
+    && bulkBaseBalanceCache.projectsRef === baseState.projects
+    && bulkBaseBalanceCache.today === today
+    && bulkBaseBalanceCache.balances) {
+    return bulkBaseBalanceCache.balances;
+  }
+  const currentData = bookkeepingData(baseState, { preset: 'all', start: '', end: '' }, today);
+  bulkBaseBalanceCache = {
+    bookRef: rawBook,
+    bookUpdatedAt: rawBook?.updatedAt || '',
+    entriesLen: rawBook?.entries?.length || 0,
+    billsLen: rawBook?.vendorBills?.length || 0,
+    assetsLen: rawBook?.assets?.length || 0,
+    invoicesRef: baseState.invoices,
+    invoicesLen: baseState.invoices?.length || 0,
+    projectsRef: baseState.projects,
+    today,
+    balances: currentData.balances
+  };
+  return currentData.balances;
+}
+
 function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
   const today = localDateString();
-  const currentData = bookkeepingData(baseState, { preset: 'all', start: '', end: '' }, today);
+  const baseBalances = getCachedBulkBaseBalances(baseState, book, today);
   const accountEffects = new Map(book.accounts.map((account) => [account.id, {
     account,
-    beforeCents: currentData.balances.get(account.id) || 0,
+    beforeCents: baseBalances.get(account.id) || 0,
     spendCents: 0,
     inflowCents: 0,
     rowCount: 0,
@@ -7636,7 +7714,8 @@ function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
   if (![totalBeforeCents, totalBusinessSpendCents, totalBusinessInflowCents, totalAfterCents].every(Number.isSafeInteger)) {
     throw new Error('Bookkeeping balances exceed the supported precision.');
   }
-  const closedError = entries.length
+  const latestClose = bookkeepingDayCloses(book)[0];
+  const closedError = entries.length && latestClose && entries.some((entry) => entry.date <= latestClose.date && entry.accountId !== BOOK_OWNER_ACCOUNT_ID)
     ? closedBooksError(baseState, { ...baseState, bookkeeping: { ...book, entries: [...book.entries, ...entries] } })
     : '';
 
@@ -7710,6 +7789,19 @@ function renderBulkExpenseImpact(book, evaluation) {
       `<li class="record-due">Row ${err.rowNumber}: ${escapeHtml(err.message)}</li>`).join('')}</ul>` : ''}`;
 }
 
+function syncBulkQuickChipHighlights(rowNode, { clearLedger = false, clearVendor = false } = {}) {
+  const form = rowNode?.closest?.('[data-bookkeeping-form="bulk-expense"]') || document.querySelector?.('[data-bookkeeping-form="bulk-expense"]');
+  if (!form || typeof form.querySelectorAll !== 'function') return;
+  const activeLedgerId = clearLedger ? '' : String(rowNode?.querySelector?.('select[name="ledgerAccountId"]')?.value || '');
+  const activeVendorId = clearVendor ? '' : String(rowNode?.querySelector?.('select[name="vendorId"]')?.value || '');
+  for (const btn of form.querySelectorAll('[data-action="bulk-quick-ledger"]')) {
+    btn.closest?.('.bulk-quick-chip-pill')?.classList.toggle('is-selected', Boolean(activeLedgerId) && btn.dataset.ledgerId === activeLedgerId);
+  }
+  for (const btn of form.querySelectorAll('[data-action="bulk-quick-vendor"]')) {
+    btn.closest?.('.bulk-quick-chip-pill')?.classList.toggle('is-selected', Boolean(activeVendorId) && btn.dataset.vendorId === activeVendorId);
+  }
+}
+
 function updateBulkExpensePreview(form, changedTarget = null) {
   if (!form || !state.bookkeeping) return;
   if (changedTarget?.name === 'entryKind') {
@@ -7731,9 +7823,12 @@ function updateBulkExpensePreview(form, changedTarget = null) {
       if (!required) projectSelect.value = '';
       if (projectSelect.options?.[0]) projectSelect.options[0].textContent = required ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED;
     }
+    syncBulkQuickChipHighlights(rowNode);
+  } else if (changedTarget?.name === 'vendorId') {
+    syncBulkQuickChipHighlights(changedTarget.closest?.('[data-bulk-expense-row]'));
   }
   syncBulkExpenseRowsFromDom(form);
-  const book = normalizeBookkeeping(state.bookkeeping);
+  const book = getCachedNormalizedBook(state.bookkeeping);
   if (!book) return;
   const sidebar = form.closest('.bulk-expense-workspace')?.querySelector('[data-bulk-expense-sidebar]')
     || document.querySelector('[data-bulk-expense-sidebar]');
@@ -7813,6 +7908,8 @@ function syncBookComboDisplay(combo) {
   input.value = selectedOption && selectedOption.value ? selectedOption.textContent : '';
   input.setAttribute?.('aria-expanded', 'false');
   if (combo?.dataset) delete combo.dataset.typed;
+  const rowNode = combo?.closest?.('[data-bulk-expense-row]');
+  if (rowNode) syncBulkQuickChipHighlights(rowNode);
 }
 
 function closeAllBookCombos(exceptCombo = null) {
@@ -7827,33 +7924,138 @@ function closeAllBookCombos(exceptCombo = null) {
   });
 }
 
+function scoreBookComboOption(labelRaw, metaRaw, fullQuery, terms) {
+  const label = String(labelRaw || '').toLocaleLowerCase().trim();
+  const meta = String(metaRaw || '').toLocaleLowerCase().trim();
+  if (!terms.length) return 0;
+  if (!label) return -1;
+  if (label === fullQuery) return 10000;
+  if (label.startsWith(fullQuery)) return 9000 - Math.min(label.length, 200);
+  const words = label.split(/[\s&/·,()._-]+/).filter(Boolean);
+  if (terms.length === 1 && fullQuery.length >= 2) {
+    const initials = words.map((w) => w[0]).join('');
+    if (initials.startsWith(fullQuery)) return 8200 - Math.min(words.length * 10, 200);
+  }
+  let wordMatchPosSum = 0;
+  const allStartWords = terms.every((term) => {
+    const wIdx = words.findIndex((w) => w.startsWith(term));
+    if (wIdx < 0) return false;
+    wordMatchPosSum += wIdx;
+    return true;
+  });
+  if (allStartWords) return 7500 - wordMatchPosSum * 40 - Math.min(label.length, 200);
+  let subPosSum = 0;
+  const allInLabel = terms.every((term) => {
+    const idx = label.indexOf(term);
+    if (idx < 0) return false;
+    subPosSum += idx;
+    return true;
+  });
+  if (allInLabel) return 5500 - Math.min(subPosSum * 10, 1000) - Math.min(label.length, 200);
+  if (terms.length === 1 && fullQuery.length >= 2) {
+    let cursor = 0;
+    let gaps = 0;
+    let matched = true;
+    for (let i = 0; i < fullQuery.length; i += 1) {
+      const found = label.indexOf(fullQuery[i], cursor);
+      if (found < 0) {
+        matched = false;
+        break;
+      }
+      if (i > 0) gaps += found - cursor;
+      cursor = found + 1;
+    }
+    if (matched && gaps <= 8) return 3500 - gaps * 50 - Math.min(label.length, 200);
+  }
+  const combined = meta ? `${label} ${meta}` : label;
+  if (terms.every((term) => combined.includes(term))) return 1500 - Math.min(label.length, 200);
+  return -1;
+}
+
+function highlightBookComboLabel(labelRaw, terms) {
+  const label = String(labelRaw || '');
+  if (!label || !terms.length) return escapeHtml(label);
+  const lower = label.toLocaleLowerCase();
+  const ranges = [];
+  for (const term of terms) {
+    if (!term) continue;
+    let start = 0;
+    while (start < lower.length) {
+      const idx = lower.indexOf(term, start);
+      if (idx < 0) break;
+      ranges.push([idx, idx + term.length]);
+      start = idx + term.length;
+    }
+  }
+  if (!ranges.length) return escapeHtml(label);
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i += 1) {
+    const prev = merged[merged.length - 1];
+    if (ranges[i][0] <= prev[1]) prev[1] = Math.max(prev[1], ranges[i][1]);
+    else merged.push(ranges[i]);
+  }
+  let out = '';
+  let pos = 0;
+  for (const [s, e] of merged) {
+    if (s > pos) out += escapeHtml(label.slice(pos, s));
+    out += `<mark class="book-combo-match">${escapeHtml(label.slice(s, e))}</mark>`;
+    pos = e;
+  }
+  if (pos < label.length) out += escapeHtml(label.slice(pos));
+  return out;
+}
+
 function filterBookCombo(combo, queryText = '', showAll = false) {
   const results = combo?.querySelector?.('[data-book-combo-results]');
   const input = combo?.querySelector?.('[data-book-combo-input]');
   if (!results) return;
   closeAllBookCombos(combo);
-  const terms = showAll ? [] : String(queryText || '').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const fullQuery = showAll ? '' : String(queryText || '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const terms = fullQuery ? fullQuery.split(' ').filter(Boolean) : [];
   const buttons = [...results.querySelectorAll('[data-book-combo-value]')];
+  const empty = results.querySelector('[data-book-combo-empty]');
+  const select = combo?.querySelector?.('select');
+
+  const scored = buttons.map((btn, idx) => {
+    const order = Number(btn.dataset?.bookComboOrder ?? idx);
+    const label = btn.dataset?.bookComboLabel ?? '';
+    const meta = btn.dataset?.bookComboMeta !== undefined ? btn.dataset.bookComboMeta : (btn.dataset?.bookComboSearch || '');
+    const score = terms.length ? scoreBookComboOption(label, meta, fullQuery, terms) : 0;
+    return { btn, order, score, label };
+  });
+
+  if (terms.length) {
+    scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  } else {
+    scored.sort((a, b) => a.order - b.order);
+  }
+
   let visibleCount = 0;
   let firstVisible = null;
   let selectedVisible = null;
-  const select = combo?.querySelector?.('select');
-  for (const btn of buttons) {
-    const hay = btn.dataset.bookComboSearch || '';
-    const match = !terms.length || terms.every((term) => hay.includes(term));
+  const canReorder = typeof results.insertBefore === 'function';
+  for (const { btn, score, label } of scored) {
+    const match = !terms.length || score >= 0;
     btn.hidden = !match;
     btn.classList.remove('is-highlighted');
+    if (canReorder && empty) results.insertBefore(btn, empty);
+    const mainEl = btn.querySelector?.('.book-combo-option-main');
+    if (mainEl) {
+      if (match && terms.length && visibleCount < 40) mainEl.innerHTML = highlightBookComboLabel(label, terms);
+      else if (mainEl.textContent !== label) mainEl.textContent = label;
+    }
     if (match) {
       visibleCount += 1;
       if (!firstVisible) firstVisible = btn;
-      if (showAll && select && btn.dataset.bookComboValue === select.value) selectedVisible = btn;
+      if (!terms.length && select && btn.dataset.bookComboValue === select.value) selectedVisible = btn;
     }
   }
-  const empty = results.querySelector('[data-book-combo-empty]');
   if (empty) empty.hidden = visibleCount > 0;
-  const highlightTarget = selectedVisible || firstVisible;
+  const highlightTarget = terms.length ? firstVisible : (selectedVisible || firstVisible);
   if (highlightTarget) highlightTarget.classList.add('is-highlighted');
   results.hidden = false;
+  if ('scrollTop' in results) results.scrollTop = 0;
   input?.setAttribute?.('aria-expanded', 'true');
 }
 
@@ -8128,8 +8330,8 @@ function bookkeepingBulkExpenseForm(book) {
   const headMap = new Map(heads.map((head) => [head.id, head]));
   const projects = hasPermission('view.projects') ? state.projects : [];
   const allAccounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)];
-  const { ledgerCounts, topLedgers } = bookkeepingFrequentLedgers(book, allLedgers);
-  const { vendorCounts, topVendors } = bookkeepingFrequentVendors(book);
+  const { topLedgers } = bookkeepingFrequentLedgers(book, allLedgers);
+  const { topVendors } = bookkeepingFrequentVendors(book);
   const canConfigure = hasPermission('settings.edit');
   let evaluation;
   try {
@@ -8158,13 +8360,13 @@ function bookkeepingBulkExpenseForm(book) {
     </div>
   </div>${renderBulkQuickAddPanel(book, allLedgers, topLedgers, topVendors)}`;
 
-  const sortedVendors = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
+  const sortedVendors = [...state.ledgerVendors].sort((a, b) => a.name.localeCompare(b.name));
 
   const rowMarkup = rows.map((row, index) => {
     const entryKind = availableKinds.some(([kind]) => kind === row.entryKind) ? row.entryKind : availableKinds[0][0];
     const ledgerType = bulkEntryLedgerType(entryKind);
     const kindLedgers = [...allLedgers.filter((entry) => entry.type === ledgerType)]
-      .sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
+      .sort((a, b) => a.name.localeCompare(b.name));
     const ledger = kindLedgers.find((entry) => entry.id === row.ledgerAccountId) || kindLedgers[0];
     const projectRequired = ledgerProjectRule(entryKind, ledger, heads) === 'required';
     const isInflow = BOOK_MONEY_IN_TYPES.includes(entryKind);
@@ -8176,16 +8378,16 @@ function bookkeepingBulkExpenseForm(book) {
         value: entry.id,
         label: entry.name,
         meta: metaParts.join(' · '),
-        frequent: (ledgerCounts.get(entry.id) || 0) > 0
+        searchMeta: head?.name || ''
       };
     });
     const vendorOptions = [
-      { value: '', label: 'None' },
+      { value: '', label: 'None', searchMeta: '' },
       ...sortedVendors.map((vendor) => ({
         value: vendor.id,
         label: vendor.name,
         meta: vendor.phone || vendor.address || '',
-        frequent: (vendorCounts.get(vendor.id) || 0) > 0
+        searchMeta: `${vendor.phone || ''} ${vendor.address || ''}`.trim()
       }))
     ];
     return `<div class="bulk-expense-row${row.id === activeBulkRowId ? ' is-active-row' : ''}" data-bulk-expense-row="${escapeHtml(row.id)}">
@@ -9767,9 +9969,8 @@ function renderBookkeeping() {
     const type = item.type.split('-')[0];
     const ledgers = ledgerAccounts.filter((entry) => entry.type === type && (entry.active || entry.id === item.ledgerAccountId));
     const ledger = ledgers.find((entry) => entry.id === item.ledgerAccountId);
-    const { ledgerCounts, vendorCounts } = bookkeepingUsageStats(book);
-    const sortedLedgers = [...ledgers].sort((a, b) => (ledgerCounts.get(b.id) || 0) - (ledgerCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
-    const sortedVendors = [...state.ledgerVendors].sort((a, b) => (vendorCounts.get(b.id) || 0) - (vendorCounts.get(a.id) || 0) || a.name.localeCompare(b.name));
+    const sortedLedgers = [...ledgers].sort((a, b) => a.name.localeCompare(b.name));
+    const sortedVendors = [...state.ledgerVendors].sort((a, b) => a.name.localeCompare(b.name));
     return `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-form="entry-correction">
       <input type="hidden" name="entryId" value="${escapeHtml(item.id)}"><input type="hidden" name="entryKind" value="${escapeHtml(item.type)}">
       <p class="record-form-title">Edit <strong>${escapeHtml(bookkeepingEntryKind(item))}: ${escapeHtml(bookkeepingLedgerName(item))}</strong></p>
@@ -9783,8 +9984,7 @@ function renderBookkeeping() {
           nextFocusSelector: 'input[name="amount"]',
           options: sortedLedgers.map((entry) => ({
             value: entry.id,
-            label: entry.name,
-            frequent: (ledgerCounts.get(entry.id) || 0) > 0
+            label: entry.name
           }))
         })}
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" value="${escapeHtml(item.date)}" min="${escapeHtml(book.openingDate)}" required></label>
@@ -9798,11 +9998,11 @@ function renderBookkeeping() {
           selectedValue: item.vendorId || '',
           placeholder: 'Search vendor…',
           nextFocusSelector: 'input[name="description"]',
-          options: [{ value: '', label: 'None' }, ...sortedVendors.map((entry) => ({
+          options: [{ value: '', label: 'None', searchMeta: '' }, ...sortedVendors.map((entry) => ({
             value: entry.id,
             label: entry.name,
             meta: entry.phone || entry.address || '',
-            frequent: (vendorCounts.get(entry.id) || 0) > 0
+            searchMeta: `${entry.phone || ''} ${entry.address || ''}`.trim()
           }))]
         }) : ''}
         <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500" value="${escapeHtml(item.description || '')}"></label>
@@ -20883,6 +21083,26 @@ document.addEventListener('input', (event) => {
   if (replacingHistory) return;
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (target.dataset?.bookComboInput !== undefined) {
+    if (!hasPermission('accounting.edit')) {
+      showToast('Your assigned role does not have permission to change this information.', true);
+      return;
+    }
+    const combo = target.closest?.('[data-book-combo]');
+    if (combo) {
+      combo.dataset.typed = '1';
+      filterBookCombo(combo, target.value, false);
+      const rowNode = combo.closest?.('[data-bulk-expense-row]');
+      if (rowNode) {
+        const selectName = combo.querySelector?.('select')?.name;
+        syncBulkQuickChipHighlights(rowNode, {
+          clearLedger: selectName === 'ledgerAccountId',
+          clearVendor: selectName === 'vendorId'
+        });
+      }
+    }
+    return;
+  }
   if (target.matches?.('.phone-range')) {
     const output = target.closest('form')?.querySelector('[data-phone-percent]');
     if (output) output.textContent = `${target.value}%`;
@@ -20899,14 +21119,6 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.dayCloseInput !== undefined) {
     updateBookkeepingDayClose(target.closest('[data-bookkeeping-form="day-close"]'));
-    return;
-  }
-  if (target.dataset.bookComboInput !== undefined) {
-    const combo = target.closest?.('[data-book-combo]');
-    if (combo) {
-      combo.dataset.typed = '1';
-      filterBookCombo(combo, target.value, false);
-    }
     return;
   }
   if (target.dataset?.quickLedgerType !== undefined) {
@@ -21441,12 +21653,13 @@ document.addEventListener('focusin', (event) => {
       document.querySelectorAll?.('[data-bulk-expense-row]').forEach((row) => {
         row.classList.toggle('is-active-row', row === bulkRow);
       });
+      syncBulkQuickChipHighlights(bulkRow);
     }
     if (target.dataset?.bookComboInput !== undefined && !target.disabled) {
       const combo = target.closest?.('[data-book-combo]');
       if (combo) {
         if (comboPointerActivation) filterBookCombo(combo, target.value, true);
-        if (typeof target.select === 'function') window.setTimeout(() => target.select(), 0);
+        if (typeof target.select === 'function') target.select();
       }
     }
   }
@@ -21565,13 +21778,16 @@ document.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         combo.dataset.typed = '1';
-        if (results?.hidden) filterBookCombo(combo, target.value, true);
+        const wasHidden = Boolean(results?.hidden);
+        if (wasHidden) filterBookCombo(combo, target.value, true);
         const shown = results ? [...results.querySelectorAll('[data-book-combo-value]')].filter((btn) => !btn.hidden) : [];
         if (!shown.length) return;
         const curIdx = shown.findIndex((btn) => btn.classList.contains('is-highlighted'));
-        const nextIdx = event.key === 'ArrowDown'
-          ? (curIdx < 0 ? 0 : Math.min(curIdx + 1, shown.length - 1))
-          : (curIdx <= 0 ? 0 : curIdx - 1);
+        const nextIdx = wasHidden && curIdx >= 0
+          ? curIdx
+          : event.key === 'ArrowDown'
+            ? (curIdx < 0 ? 0 : Math.min(curIdx + 1, shown.length - 1))
+            : (curIdx <= 0 ? 0 : curIdx - 1);
         shown.forEach((btn, idx) => btn.classList.toggle('is-highlighted', idx === nextIdx));
         shown[nextIdx]?.scrollIntoView?.({ block: 'nearest' });
         return;

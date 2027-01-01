@@ -3862,4 +3862,128 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
   assert.equal(result.comboDisplayText, 'Site labour');
 });
 
+test('Ledger account search ranks prefix, initials, and fuzzy matches ahead of frequent ledgers', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    driveHistoryReady = true;
+    hasPermission = () => true;
+    state.settings.expenseCategories = normalizeExpenseCategories([
+      ...state.settings.expenseCategories,
+      { id: 'electricity', name: 'Electricity', type: 'expense', active: true, expenseSubheadId: 'head-office', updatedAt: '2026-04-01T00:00:00.000Z' },
+      { id: 'printing', name: 'Printing & stationery', type: 'expense', active: true, expenseSubheadId: 'head-office', updatedAt: '2026-04-01T00:00:00.000Z' }
+    ]);
+    for (let idx = 0; idx < 10; idx += 1) {
+      state.bookkeeping.entries.push(bookkeepingEntry('expense', {
+        date: localDateString(),
+        accountId: 'bank1',
+        ledgerAccountId: 'office-expense',
+        ledgerAccountName: 'Office expense',
+        amountCents: 5000
+      }));
+    }
+    const html = bookkeepingBulkExpenseForm(state.bookkeeping);
+    const hasFrequentBadgeInDropdown = html.includes('★ Frequent');
+
+    const makeClassList = (initial = []) => {
+      const set = new Set(initial);
+      return {
+        add: (c) => set.add(c),
+        remove: (c) => set.delete(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !set.has(c) : Boolean(force);
+          if (on) set.add(c); else set.delete(c);
+          return on;
+        },
+        contains: (c) => set.has(c)
+      };
+    };
+
+    const rawOptions = [
+      { id: 'electricity', label: 'Electricity', meta: 'Office' },
+      { id: 'office-expense', label: 'Office expense', meta: 'Office' },
+      { id: 'printing', label: 'Printing & stationery', meta: 'Office' },
+      { id: 'salary', label: 'Salary', meta: 'Office' },
+      { id: 'site-labour', label: 'Site labour', meta: 'Site' }
+    ];
+    const emptyEl = { hidden: true };
+    const children = rawOptions.map((item, idx) => {
+      const mainEl = { innerHTML: item.label, textContent: item.label };
+      return {
+        hidden: false,
+        dataset: {
+          bookComboOrder: String(idx),
+          bookComboValue: item.id,
+          bookComboLabel: item.label,
+          bookComboMeta: item.meta.toLowerCase(),
+          bookComboSearch: (item.label + ' ' + item.meta).toLowerCase()
+        },
+        classList: makeClassList(),
+        querySelector: (sel) => sel === '.book-combo-option-main' ? mainEl : null
+      };
+    });
+    children.push(emptyEl);
+
+    const resultsEl = {
+      hidden: true,
+      scrollTop: 50,
+      insertBefore(node, ref) {
+        const cur = children.indexOf(node);
+        if (cur >= 0) children.splice(cur, 1);
+        const refIdx = children.indexOf(ref);
+        if (refIdx >= 0) children.splice(refIdx, 0, node);
+        else children.push(node);
+      },
+      querySelectorAll(sel) {
+        if (sel === '[data-book-combo-value]') return children.filter((c) => c !== emptyEl);
+        return [];
+      },
+      querySelector(sel) {
+        if (sel === '[data-book-combo-empty]') return emptyEl;
+        return null;
+      }
+    };
+    const combo = {
+      dataset: {},
+      querySelector(sel) {
+        if (sel === '[data-book-combo-results]') return resultsEl;
+        if (sel === '[data-book-combo-input]') return { value: '', setAttribute() {} };
+        if (sel === 'select') return { value: 'office-expense', options: [] };
+        return null;
+      }
+    };
+
+    const topMatchFor = (q, showAll = false) => {
+      filterBookCombo(combo, q, showAll);
+      const visible = resultsEl.querySelectorAll('[data-book-combo-value]').filter((b) => !b.hidden);
+      const highlighted = visible.find((b) => b.classList.contains('is-highlighted'));
+      return {
+        order: visible.map((b) => b.dataset.bookComboValue),
+        highlighted: highlighted ? highlighted.dataset.bookComboValue : null
+      };
+    };
+
+    return JSON.stringify({
+      hasFrequentBadgeInDropdown,
+      queryE: topMatchFor('e'),
+      queryS: topMatchFor('s'),
+      queryInitialsSL: topMatchFor('sl'),
+      queryPR: topMatchFor('pr'),
+      queryFuzzyElct: topMatchFor('elct'),
+      restoredAll: topMatchFor('', true)
+    });
+  })()`, context));
+
+  assert.equal(result.hasFrequentBadgeInDropdown, false);
+  assert.equal(result.queryE.highlighted, 'electricity');
+  assert.equal(result.queryE.order[0], 'electricity');
+  assert.equal(result.queryS.highlighted, 'salary');
+  assert.deepEqual(result.queryS.order.slice(0, 2), ['salary', 'site-labour']);
+  assert.equal(result.queryInitialsSL.highlighted, 'site-labour');
+  assert.equal(result.queryPR.highlighted, 'printing');
+  assert.equal(result.queryFuzzyElct.highlighted, 'electricity');
+  assert.deepEqual(result.restoredAll.order, ['electricity', 'office-expense', 'printing', 'salary', 'site-labour']);
+});
+
+
 
