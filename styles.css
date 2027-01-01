@@ -4486,6 +4486,25 @@ td > span.field-help,
 .pdf-render .quote-items-table td {
   padding: 1.8mm 2mm;
   font-size: 6.5pt;
+  line-height: 1.35;
+}
+
+.pdf-render .quote-items-table td:first-child {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pdf-render .quote-line-amount {
+  white-space: nowrap;
+}
+
+.pdf-render .pdf-table-continuation {
+  margin-top: 0;
+}
+
+.pdf-render :is(.quote-client-grid, .quote-package-grid, .quote-single-finish-section, .quote-totals, .quote-totals-grid, .quote-single-summary, .quote-payments, .quote-signatures, .document-bottom, .invoice-escalation-step, .agreement-parties, .agreement-signatures) {
+  break-inside: avoid;
+  page-break-inside: avoid;
 }
 
 .pdf-render .quote-total-line,

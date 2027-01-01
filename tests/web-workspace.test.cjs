@@ -806,6 +806,7 @@ test('terms images and invoice teams follow document read and settings write per
   await db.query("insert into public.quote_studio_members(user_id,workspace,role) values ($1,'real','designer')", [designer]);
   const settings = {
     agreementClausesHtml: '<ol><li><strong>Clause 1</strong></li></ol>',
+    inventoryCategories: ['Hardware', 'Plywood', 'Electrical'],
     termsImage: 'data:image/png;base64,b25l', termsImageUpdatedAt: '2026-01-01',
     invoiceTeam: { revision: 'team', ancestors: [], employees: [{ id: 'e', name: 'Sample', phone: '1234567890' }], roles: [] },
     invoiceProcess: { revision: 'process', ancestors: [], title: 'Project Crew Process',
@@ -821,9 +822,20 @@ test('terms images and invoice teams follow document read and settings write per
   assert.equal(quoteSettings.invoiceTeam, undefined);
   assert.equal(quoteSettings.invoiceProcess, undefined);
   await asUser(db, admin);
+  await db.query(`select public.quote_studio_configure_role('designer','Designer','{"inventory":"view"}')`);
+  await asUser(db, designer);
+  const inventorySettings = (await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings;
+  assert.deepEqual(inventorySettings.inventoryCategories, settings.inventoryCategories);
+  await asUser(db, admin);
   await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view"}')`);
   await asUser(db, designer);
-  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, settings);
+  assert.deepEqual((await db.query('select data from public.quote_studio_read_workspace()')).rows[0].data.settings, {
+    agreementClausesHtml: settings.agreementClausesHtml,
+    termsImage: settings.termsImage,
+    termsImageUpdatedAt: settings.termsImageUpdatedAt,
+    invoiceTeam: settings.invoiceTeam,
+    invoiceProcess: settings.invoiceProcess
+  });
   await assert.rejects(db.query('select public.quote_studio_save_workspace(1,$1::jsonb)', [JSON.stringify({ settings })]), /read-only/);
   await asUser(db, admin);
   await db.query(`select public.quote_studio_configure_role('designer','Designer','{"invoices":"view","settings":"edit"}')`);

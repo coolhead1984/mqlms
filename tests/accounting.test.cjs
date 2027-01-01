@@ -891,8 +891,10 @@ test('bookkeeping lists invoice receipts once with project and category without 
   assert.match(result.workbook,/<td>Test project<\/td><td>Customer payment<\/td><td><\/td><td><\/td><td>Invoice INV-PRIVATE<\/td><td>Not allocated<\/td>/);
   assert.match(result.workbook,/<tfoot><tr><th>Total \(\d+ entr(y|ies)\)<\/th>/);
   assert.match(result.toast,/exported to Excel/);
+  assert.match(result.html,/<details class="expense-guide[^"]*"><summary>[^<]*Open visual guide<\/summary>[\s\S]*<h2>Record money in or out<\/h2>/);
   assert.match(result.html,/<details class="section-card bookkeeping-entry-choice"><summary[^>]*><span><strong>Customer payment<\/strong>/);
-  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice" open><summary[^>]*><span><strong>Expense, other income or liability<\/strong>/);
+  assert.match(result.html,/<details class="section-card bookkeeping-entry-choice"[^>]*open>\s*<summary[^>]*><span><strong>Expenses, other income &amp; liabilities<\/strong>/);
+  assert.doesNotMatch(result.html,/<strong>Expense, other income or liability<\/strong>/);
   assert.match(result.html,/<th class="record-project-heading">Project<\/th><th>Income \/ expense<\/th>/);
   assert.match(result.html,/data-mobile-label="Project">Test project<\/td><td data-mobile-label="Income \/ expense">Customer payment<\/td>\s*<td data-mobile-label="Details">Invoice INV-PRIVATE/);
   assert.match(result.html,/Not allocated/);
@@ -2502,7 +2504,7 @@ test('one entry form records expenses, income and liabilities against ledger acc
   assert.equal(result.cash, 11050);
   assert.deepEqual(result.liabilities, [{ id: 'loans', name: 'Loans and borrowings', balanceCents: 7000 }]);
   assert.equal(result.otherIncome, 4000);
-  assert.match(result.html, /data-bookkeeping-form="entry"[\s\S]*>Save entry<\/button>/);
+  assert.match(result.html, /data-bookkeeping-form="bulk-expense"[\s\S]*data-bulk-expense-submit/);
   assert.match(result.html, /Expense: Vendor payment/);
   assert.match(result.html, /Income: Other income/);
   assert.match(result.html, /Liability received: Loans and borrowings/);
@@ -3359,6 +3361,73 @@ test('Project costs report aggregates vendor bills and direct project expenses, 
   assert.match(result.flatHtml, /data-report-project-filter/);
   assert.match(result.flatHtml, /Cost overrun/);
   assert.doesNotMatch(result.flatHtml, /Office rent/);
+});
+
+test('Stock Register orders Record stock movement above Stock in store, and Settings configures stock categories', () => {
+  const context = appContext();
+  context.FormData = class {
+    constructor(form) { this.values = form.values; }
+    get(key) { return this.values[key] || ''; }
+  };
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeSampleHistory(makeDefaultState());
+    hasPermission = () => true;
+    saveState = () => true;
+    showView = () => {};
+    let toast = '';
+    showToast = (msg) => { toast = msg; };
+    const registerHtml = renderInventory();
+    const recordIdx = registerHtml.indexOf('<h2>Record stock movement</h2>');
+    const storeIdx = registerHtml.indexOf('<h2>Stock in store</h2>');
+    const historyIdx = registerHtml.indexOf('<h2>Movement history</h2>');
+
+    // Add custom stock category 'Electrical'
+    saveStockCategoryForm({ reportValidity: () => true, values: { name: ' Electrical ', originalName: '' } });
+    const afterAdd = [...state.settings.inventoryCategories];
+    // CSV import now accepts 'Electrical'
+    const imported = inventoryFromCsv('name,category,unit,price,quantity\\r\\nLED Strip,Electrical,metres,150,20', state.inventory, localDateString(), 'Admin');
+    state.inventory = imported.inventory;
+    // Used category cannot be deleted or renamed
+    window.confirm = () => true;
+    deleteStockCategory('Electrical');
+    const inUseToast = toast;
+    const stillHasElectrical = state.settings.inventoryCategories.includes('Electrical');
+    // Add unused 'Glass', rename to 'Mirrors & Glass', then delete it
+    saveStockCategoryForm({ reportValidity: () => true, values: { name: 'Glass', originalName: '' } });
+    saveStockCategoryForm({ reportValidity: () => true, values: { name: 'Mirrors & Glass', originalName: 'Glass' } });
+    const afterRename = [...state.settings.inventoryCategories];
+    deleteStockCategory('Mirrors & Glass');
+    const afterDelete = [...state.settings.inventoryCategories];
+
+    // Also verify unified bookkeeping form handles other income + liability alongside expenses
+    const book = state.bookkeeping;
+    const mixedEval = evaluateBulkExpenses(book, [
+      { id: 'm1', entryKind: 'expense', date: localDateString(), ledgerAccountId: 'office-expense', accountId: 'bank1', amount: '500', projectId: '', vendorId: '', party: 'Stationers', description: 'Paper' },
+      { id: 'm2', entryKind: 'income', date: localDateString(), ledgerAccountId: state.settings.expenseCategories.find((c) => c.type === 'income').id, accountId: 'bank1', amount: '1200', projectId: '', vendorId: '', party: 'Consult client', description: 'Visit fee' }
+    ], state);
+
+    return JSON.stringify({
+      ordered: recordIdx > 0 && recordIdx < storeIdx && storeIdx < historyIdx,
+      afterAdd,
+      inUseToast,
+      stillHasElectrical,
+      afterRename,
+      afterDelete,
+      mixedSpend: mixedEval.totalSpendCents,
+      mixedInflow: mixedEval.totalInflowCents,
+      mixedCount: mixedEval.entries.length
+    });
+  })()`, context));
+
+  assert.equal(result.ordered, true);
+  assert.ok(result.afterAdd.includes('Electrical'));
+  assert.match(result.inUseToast, /cannot be deleted/);
+  assert.equal(result.stillHasElectrical, true);
+  assert.ok(result.afterRename.includes('Mirrors & Glass') && !result.afterRename.includes('Glass'));
+  assert.ok(!result.afterDelete.includes('Mirrors & Glass'));
+  assert.equal(result.mixedSpend, 50000);
+  assert.equal(result.mixedInflow, 120000);
+  assert.equal(result.mixedCount, 2);
 });
 
 test('customer search filters by customer details and permitted linked documents and resets when leaving Customers', () => {

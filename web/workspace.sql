@@ -437,6 +437,7 @@ as $$ select
         or (access ? 'catalog' and key = any(array['packages','items']))
         or (access ? 'invoices' and key = any(array['invoiceTeam','invoiceProcess']))
         or (access ? 'projects' and key = 'projectMilestones')
+        or (access ? 'inventory' and key = 'inventoryCategories')
         or (access ? 'bookkeeping' and key = any(array['expenseCategories','deletedLedgerAccountIds','deletedVendorIds','expenseSubheads','expenseGuide']))
         or (access ? 'leads' and key = any(array['salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds']))
       ))); $$;
@@ -491,7 +492,7 @@ begin
                'defaultValidity', 'defaultTax', 'authorizedSignatureImage', 'authorizedSignatureUpdatedAt', 'authorizedSignatureImage2', 'authorizedSignatureUpdatedAt2',
                'instagramQrImage', 'instagramQrUpdatedAt', 'googleMapsQrImage', 'googleMapsQrUpdatedAt',
                'quotationTemplate', 'invoiceTemplate', 'watermarks', 'updatedAt', 'terms', 'termsHtml', 'termsImage', 'termsImageUpdatedAt', 'invoiceTeam', 'invoiceProcess',
-               'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'packages', 'items'
+               'salesExecutives', 'leadPipelineStages', 'deletedLeadPipelineStageIds', 'inventoryCategories', 'packages', 'items'
              ])))
         end
       from public.quote_studio_workspace as workspace
@@ -527,7 +528,7 @@ begin
       'authorizedSignatureImage','authorizedSignatureUpdatedAt','authorizedSignatureImage2','authorizedSignatureUpdatedAt2','instagramQrImage','instagramQrUpdatedAt',
       'googleMapsQrImage','googleMapsQrUpdatedAt','quotationTemplate','invoiceTemplate','watermarks','updatedAt',
       'terms','termsHtml','termsImage','termsImageUpdatedAt','invoiceTeam','invoiceProcess','salesExecutives','leadPipelineStages','deletedLeadPipelineStageIds','projectMilestones',
-      'expenseCategories','deletedLedgerAccountIds','deletedVendorIds','expenseSubheads','expenseGuide','siteWorkPhrases','packages','items'] else array['items'] end;
+      'expenseCategories','deletedLedgerAccountIds','deletedVendorIds','expenseSubheads','expenseGuide','siteWorkPhrases','inventoryCategories','packages','items'] else array['items'] end;
     if jsonb_typeof(patch->'settings') <> 'object'
       or exists(select 1 from jsonb_object_keys(patch->'settings') key where not key = any(settings_keys)) then
       raise exception 'The role cannot change these settings' using errcode = '42501';

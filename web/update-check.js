@@ -49,7 +49,12 @@
     doc.body.append(banner);
   }
 
+  let lastCheckAt = 0;
+
   async function check(onStartup) {
+    const now = Date.now();
+    if (!onStartup && now - lastCheckAt < 5 * 60 * 1000) return;
+    lastCheckAt = now;
     try {
       const latest = await latestVersion();
       if (!latest || latest === current) {

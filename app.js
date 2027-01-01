@@ -584,6 +584,8 @@ const ACTION_PERMISSIONS = {
   'bookkeeping-edit-bill': 'accounting.edit',
   'bookkeeping-edit-entry': 'accounting.edit',
   'delete-vendor': 'settings.edit',
+  'delete-stock-category': 'settings.edit',
+  'open-stock-categories': 'settings.edit',
   'bookkeeping-sell-asset': 'accounting.edit',
   'payment-inbox-review': 'accounting.edit',
   'payment-inbox-status': 'accounting.edit',
@@ -627,6 +629,7 @@ function permissionForInput(target) {
   if (target.closest('#invoiceTeamSettingsForm')) return 'settings.edit';
   if (target.closest('#invoiceProcessSettingsForm')) return 'settings.edit';
   if (target.closest('[data-expense-category-form]')) return 'settings.edit';
+  if (target.closest('[data-stock-category-form]')) return 'settings.edit';
   if (target.closest('[data-delete-ledger-form]')) return '*';
   if (target.closest('[data-invoice-payment-date-form]') || target.closest('[data-invoice-payment-edit]')) return 'invoices.edit';
   if (target.closest('#ledgerReportForm')) return 'view.accounting';
@@ -1366,7 +1369,30 @@ function mergeBookkeeping(local, remote) {
   return normalizeBookkeeping({ ...first, entries: mergeLedgerRecords(first.entries, second.entries, 'Bookkeeping') });
 }
 
-const INVENTORY_CATEGORIES = ['Hardware', 'Plywood', 'Laminate', 'Other'];
+const DEFAULT_INVENTORY_CATEGORIES = ['Hardware', 'Plywood', 'Laminate', 'Other'];
+const INVENTORY_CATEGORIES = DEFAULT_INVENTORY_CATEGORIES;
+
+function normalizeInventoryCategories(value) {
+  if (value === undefined) return [...DEFAULT_INVENTORY_CATEGORIES];
+  if (!Array.isArray(value) || !value.length || value.length > 50) {
+    throw new Error('Stock categories must contain between 1 and 50 categories.');
+  }
+  const seen = new Set();
+  return value.map((entry) => {
+    if (typeof entry !== 'string' || !entry.trim() || entry.trim().length > 60) {
+      throw new Error('Each stock category name must be between 1 and 60 characters.');
+    }
+    const trimmed = entry.trim();
+    const key = trimmed.toLocaleLowerCase();
+    if (seen.has(key)) throw new Error(`Stock category "${trimmed}" is duplicated.`);
+    seen.add(key);
+    return trimmed;
+  });
+}
+
+function inventoryCategories(settings = state.settings) {
+  return normalizeInventoryCategories(settings?.inventoryCategories);
+}
 
 function inventoryQuantity(value, allowZero = false) {
   const text = String(value).trim();
@@ -1386,7 +1412,7 @@ function normalizeInventory(value) {
   const items = value.items.map((item) => {
     if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 260
       || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 120
-      || !INVENTORY_CATEGORIES.includes(item.category)
+      || typeof item.category !== 'string' || !item.category.trim() || item.category.trim().length > 60
       || typeof item.unit !== 'string' || !item.unit.trim() || item.unit.length > 30) {
       throw new Error('Stock register contains an invalid item.');
     }
@@ -1394,7 +1420,7 @@ function normalizeInventory(value) {
     if (ids.has(item.id) || names.has(key)) throw new Error('Stock register contains duplicate items.');
     ids.add(item.id);
     names.add(key);
-    return { id: item.id, name: item.name.trim(), category: item.category, unit: item.unit.trim() };
+    return { id: item.id, name: item.name.trim(), category: item.category.trim(), unit: item.unit.trim() };
   }).sort((a, b) => a.id.localeCompare(b.id));
   const movementIds = new Set();
   const movements = value.movements.map((entry) => {
@@ -2499,6 +2525,7 @@ function makeDefaultState() {
       expenseSubheads: [],
       expenseGuide: emptyExpenseGuide(),
       siteWorkPhrases: emptySiteWorkPhrases(),
+      inventoryCategories: [...DEFAULT_INVENTORY_CATEGORIES],
       deletedLeadPipelineStageIds: [],
       roleAssignments: [],
       packages,
@@ -3407,6 +3434,7 @@ function hydrateState(value) {
       expenseSubheads: normalizeExpenseSubheads(value.settings.expenseSubheads),
       expenseGuide: normalizeExpenseGuide(value.settings.expenseGuide),
       siteWorkPhrases: normalizeSiteWorkPhrases(value.settings.siteWorkPhrases),
+      inventoryCategories: normalizeInventoryCategories(value.settings.inventoryCategories),
       deletedLeadPipelineStageIds,
       roleAssignments: (Array.isArray(value.settings.roleAssignments) ? value.settings.roleAssignments : [])
         .filter((entry) => entry && typeof entry.email === 'string' && typeof entry.role === 'string')
@@ -3641,7 +3669,7 @@ function scheduleDriveSave() {
         showView(currentView);
         showToast(driveConnectionError, true);
       });
-  }, 900);
+  }, window.quoteStudioWebEnabled ? 1600 : 900);
 }
 
 async function persistDriveHistory() {
@@ -5276,7 +5304,6 @@ function renderInventory(page = 'register') {
         ${items.length ? `<tfoot><tr><th colspan="5">Total stock value in store</th><th class="record-money"><strong>${format(stock.total)}</strong></th></tr></tfoot>` : ''}</table></div>
         ${renderStockUnpricedNotice(stock)}</div></section>`;
   return `${heading('Stock Register', 'Track materials in store and the value of stock on hand. This register does not affect bookkeeping.')}
-    ${stockTable}
     ${canEdit && items.length ? `<section class="section-card" data-phone-fab="stock"><div class="section-card-heading"><div><h2>Record stock movement</h2>
       <p>Use stock in for site returns, and stock out when materials leave the store. Record a reverse movement to correct a mistake.</p></div></div>
       <div class="section-card-body"><form data-inventory-form="movement"><div class="form-grid form-grid-three">
@@ -5287,6 +5314,7 @@ function renderInventory(page = 'register') {
         ${stockProjectField()}
         <label class="field-group"><span class="field-label">Notes (optional)</span><input class="form-control" name="notes" maxlength="300"></label>
       </div><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save movement</button></div></form></div></section>` : ''}
+    ${stockTable}
     <section class="section-card"><div class="section-card-heading"><div><h2>Movement history</h2></div></div>
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table mobile-record-table mobile-cards record-table">
         <thead><tr><th>Date</th><th>Material</th><th>Movement</th><th class="record-money">Quantity</th><th>Site / project</th><th>Notes</th><th>Recorded by</th></tr></thead>
@@ -5340,9 +5368,10 @@ function renderStockLibrary({ stock, items, canEdit, today, format, priceRows })
       ${dateField}
     </form>`;
   }).join('');
+  const categories = inventoryCategories();
   const addRow = adding ? `<form class="catalog-item-row stock-item-row stock-item-new" data-inventory-form="item">
       <label class="field-group"><span class="field-label">Material name</span><input class="form-control" name="name" maxlength="120" required autofocus></label>
-      <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${INVENTORY_CATEGORIES.map((category) => `<option>${category}</option>`).join('')}</select></label>
+      <label class="field-group"><span class="field-label">Category</span><select class="form-control" name="category">${categories.map((category) => `<option value="${escapeHtml(category)}">${escapeHtml(category)}</option>`).join('')}</select></label>
       <label class="field-group"><span class="field-label">Unit</span><input class="form-control" name="unit" maxlength="30" list="inventoryUnits" placeholder="e.g. sheets" required></label>
       <datalist id="inventoryUnits"><option value="pieces"><option value="sheets"><option value="sets"><option value="sq ft"><option value="metres"><option value="kg"></datalist>
       <label class="field-group"><span class="field-label">Price per unit</span><input class="form-control" type="number" name="price" min="0" max="1000000000" step="0.01" placeholder="0.00"></label>
@@ -5357,6 +5386,7 @@ function renderStockLibrary({ stock, items, canEdit, today, format, priceRows })
     <div class="toolbar">
       <span class="field-help">${items.length} ${items.length === 1 ? 'material' : 'materials'} · total stock value <strong>${format(stock.total)}</strong></span>
       <div class="catalog-toolbar-actions">
+        ${hasPermission('settings.edit') ? '<button class="button button-secondary button-small" type="button" data-action="open-stock-categories">Manage categories</button>' : ''}
         <button class="button button-secondary button-small" type="button" data-action="export-inventory-csv">Export all CSV</button>
         ${canEdit ? `<button class="button button-secondary button-small" type="button" data-action="download-inventory-template">Download sample CSV</button>
         <button class="button button-secondary button-small" type="button" data-action="choose-inventory-csv">Import CSV</button>
@@ -5394,7 +5424,10 @@ async function saveInventoryForm(form) {
     const actor = currentActor().actor.slice(0, 200);
     const createdAt = new Date().toISOString();
     if (form.dataset.inventoryForm === 'item') {
-      const item = { id: makeId('stock-item'), name: read('name'), category: read('category'), unit: read('unit') };
+      const configuredCategories = inventoryCategories();
+      const matchedCategory = configuredCategories.find((entry) => entry.toLocaleLowerCase() === read('category').toLocaleLowerCase());
+      if (!matchedCategory) throw new Error(`Choose a configured stock category (${configuredCategories.join(', ')}).`);
+      const item = { id: makeId('stock-item'), name: read('name'), category: matchedCategory, unit: read('unit') };
       const quantity = inventoryQuantity(read('quantity'), true);
       const movements = quantity ? [...inventory.movements, { id: makeId('stock-movement'), itemId: item.id, type: 'opening',
         quantity, date, createdAt, project: '', notes: '', actor }] : inventory.movements;
@@ -5460,7 +5493,8 @@ function inventoryFromCsv(text, current, date, actor) {
     if (row.length < headers.length) throw new Error(`Stock CSV row ${rowNumber} is missing one or more columns.`);
     const cell = (name) => (columns[name] < 0 ? '' : String(row[columns[name]] || '').trim());
     const name = cell('name'), unit = cell('unit');
-    const category = INVENTORY_CATEGORIES.find((entry) => entry.toLocaleLowerCase() === cell('category').toLocaleLowerCase());
+    const configuredCategories = inventoryCategories();
+    const category = configuredCategories.find((entry) => entry.toLocaleLowerCase() === cell('category').toLocaleLowerCase());
     if (!name || name.length > 120 || !unit || unit.length > 30) {
       throw new Error(`Stock CSV row ${rowNumber} needs a name of 1-120 characters and a unit of 1-30 characters.`);
     }
@@ -5481,7 +5515,7 @@ function inventoryFromCsv(text, current, date, actor) {
       }
       continue;
     }
-    if (!category) throw new Error(`Stock CSV row ${rowNumber} needs a category: ${INVENTORY_CATEGORIES.join(', ')}.`);
+    if (!category) throw new Error(`Stock CSV row ${rowNumber} needs a category: ${configuredCategories.join(', ')}.`);
     let quantity = 0;
     try {
       if (cell('quantity').replace(/,/g, '')) quantity = inventoryQuantity(cell('quantity').replace(/,/g, ''), true);
@@ -5501,8 +5535,11 @@ function inventoryFromCsv(text, current, date, actor) {
 function downloadInventoryCsv(template = false) {
   if (!hasPermission(template ? 'inventory.edit' : 'view.inventory')) return showToast('Your assigned role cannot download this stock CSV.', true);
   if (template) {
-    return downloadCsv(INVENTORY_CSV_HEADERS, [['Sample 18 mm plywood', 'Plywood', 'sheets', '2450.00', '10'],
-      ['Sample soft-close hinge', 'Hardware', 'pieces', '85.50', '0']], 'stock-import-template.csv');
+    const categories = inventoryCategories();
+    const firstCat = categories[1] || categories[0];
+    const secondCat = categories[0];
+    return downloadCsv(INVENTORY_CSV_HEADERS, [['Sample 18 mm plywood', firstCat, 'sheets', '2450.00', '10'],
+      ['Sample soft-close hinge', secondCat, 'pieces', '85.50', '0']], 'stock-import-template.csv');
   }
   const { rows } = inventoryStockValue(normalizeInventory(state.inventory));
   downloadCsv([...INVENTORY_CSV_HEADERS, 'stock value'], [...rows].sort((a, b) => a.item.name.localeCompare(b.item.name))
@@ -5571,7 +5608,7 @@ async function commitSharedChange(applyChange, successMessage, permission, label
     if (beforeChange) assertBooksOpen(beforeChange, merged);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
     uploaded = true;
-    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
@@ -7260,17 +7297,27 @@ function voidBookkeepingBatch(batchId) {
   }
 }
 
+function bulkEntryLedgerType(entryKind = 'expense') {
+  const kind = BOOK_LEDGER_ENTRY_TYPES.includes(entryKind) ? entryKind : 'expense';
+  return kind.split('-')[0];
+}
+
 function makeBulkExpenseRow(book, defaults = {}) {
-  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
-    .filter((entry) => entry.active && entry.type === 'expense');
-  const validLedger = expenseLedgers.some((entry) => entry.id === defaults.ledgerAccountId)
+  const allLedgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type !== 'asset');
+  const requestedKind = BOOK_LEDGER_ENTRY_TYPES.includes(defaults.entryKind) ? defaults.entryKind : 'expense';
+  const entryKind = allLedgers.some((entry) => entry.type === bulkEntryLedgerType(requestedKind))
+    ? requestedKind
+    : (BOOK_LEDGER_ENTRY_TYPES.find((kind) => allLedgers.some((entry) => entry.type === bulkEntryLedgerType(kind))) || 'expense');
+  const matchingLedgers = allLedgers.filter((entry) => entry.type === bulkEntryLedgerType(entryKind));
+  const validLedger = matchingLedgers.some((entry) => entry.id === defaults.ledgerAccountId)
     ? defaults.ledgerAccountId
-    : expenseLedgers[0]?.id || '';
+    : matchingLedgers[0]?.id || '';
   const validAccount = defaults.accountId === BOOK_OWNER_ACCOUNT_ID || book?.accounts?.some((entry) => entry.id === defaults.accountId)
     ? defaults.accountId
     : book?.accounts?.[0]?.id || '';
   return {
     id: makeId('bulk-row'),
+    entryKind,
     date: validAccountingDate(defaults.date) ? defaults.date : localDateString(),
     ledgerAccountId: validLedger,
     accountId: validAccount,
@@ -7283,19 +7330,26 @@ function makeBulkExpenseRow(book, defaults = {}) {
 }
 
 function ensureBulkExpenseRows(book) {
-  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
-    .filter((entry) => entry.active && entry.type === 'expense');
+  const allLedgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((entry) => entry.active && entry.type !== 'asset');
   if (!bulkExpenseRows.length) {
     bulkExpenseRows = [makeBulkExpenseRow(book), makeBulkExpenseRow(book), makeBulkExpenseRow(book)];
     return bulkExpenseRows;
   }
-  bulkExpenseRows = bulkExpenseRows.map((row) => ({
-    ...row,
-    ledgerAccountId: expenseLedgers.some((entry) => entry.id === row.ledgerAccountId) ? row.ledgerAccountId : expenseLedgers[0]?.id || '',
-    accountId: row.accountId === BOOK_OWNER_ACCOUNT_ID || book.accounts.some((entry) => entry.id === row.accountId)
-      ? row.accountId
-      : book.accounts[0]?.id || ''
-  }));
+  bulkExpenseRows = bulkExpenseRows.map((row) => {
+    const requestedKind = BOOK_LEDGER_ENTRY_TYPES.includes(row.entryKind) ? row.entryKind : 'expense';
+    const entryKind = allLedgers.some((entry) => entry.type === bulkEntryLedgerType(requestedKind))
+      ? requestedKind
+      : (BOOK_LEDGER_ENTRY_TYPES.find((kind) => allLedgers.some((entry) => entry.type === bulkEntryLedgerType(kind))) || 'expense');
+    const matchingLedgers = allLedgers.filter((entry) => entry.type === bulkEntryLedgerType(entryKind));
+    return {
+      ...row,
+      entryKind,
+      ledgerAccountId: matchingLedgers.some((entry) => entry.id === row.ledgerAccountId) ? row.ledgerAccountId : matchingLedgers[0]?.id || '',
+      accountId: row.accountId === BOOK_OWNER_ACCOUNT_ID || book.accounts.some((entry) => entry.id === row.accountId)
+        ? row.accountId
+        : book.accounts[0]?.id || ''
+    };
+  });
   return bulkExpenseRows;
 }
 
@@ -7304,17 +7358,21 @@ function syncBulkExpenseRowsFromDom(form) {
   const nodes = [...form.querySelectorAll('[data-bulk-expense-row]')];
   if (!nodes.length) return bulkExpenseRows;
   const read = (node, name) => String(node.querySelector(`[name="${name}"]`)?.value ?? '');
-  bulkExpenseRows = nodes.map((node) => ({
-    id: node.dataset.bulkExpenseRow || makeId('bulk-row'),
-    date: read(node, 'date'),
-    ledgerAccountId: read(node, 'ledgerAccountId'),
-    accountId: read(node, 'accountId'),
-    amount: read(node, 'amount'),
-    projectId: read(node, 'projectId'),
-    vendorId: read(node, 'vendorId'),
-    party: read(node, 'party'),
-    description: read(node, 'description')
-  }));
+  bulkExpenseRows = nodes.map((node) => {
+    const rawKind = read(node, 'entryKind');
+    return {
+      id: node.dataset.bulkExpenseRow || makeId('bulk-row'),
+      entryKind: BOOK_LEDGER_ENTRY_TYPES.includes(rawKind) ? rawKind : 'expense',
+      date: read(node, 'date'),
+      ledgerAccountId: read(node, 'ledgerAccountId'),
+      accountId: read(node, 'accountId'),
+      amount: read(node, 'amount'),
+      projectId: read(node, 'projectId'),
+      vendorId: read(node, 'vendorId'),
+      party: read(node, 'party'),
+      description: read(node, 'description')
+    };
+  });
   return bulkExpenseRows;
 }
 
@@ -7325,14 +7383,17 @@ function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
     account,
     beforeCents: currentData.balances.get(account.id) || 0,
     spendCents: 0,
+    inflowCents: 0,
     rowCount: 0,
     futureCents: 0
   }]));
-  const ownerEffect = { spendCents: 0, rowCount: 0 };
+  const ownerEffect = { spendCents: 0, inflowCents: 0, rowCount: 0 };
   const entries = [];
   const rowErrors = [];
   let filledCount = 0;
   let totalSpendCents = 0;
+  let totalInflowCents = 0;
+  let nonExpenseCount = 0;
 
   rows.forEach((row, index) => {
     const isBlank = !String(row.amount ?? '').trim()
@@ -7342,6 +7403,9 @@ function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
       && !String(row.projectId ?? '').trim();
     if (isBlank) return;
     filledCount += 1;
+    const entryKind = BOOK_LEDGER_ENTRY_TYPES.includes(row.entryKind) ? row.entryKind : 'expense';
+    const isInflow = BOOK_MONEY_IN_TYPES.includes(entryKind);
+    if (entryKind !== 'expense') nonExpenseCount += 1;
 
     let parsedCents = 0;
     const rawAmount = String(row.amount ?? '').trim();
@@ -7349,43 +7413,55 @@ function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
       try { parsedCents = bookkeepingAmount(rawAmount); } catch { parsedCents = 0; }
     }
     if (parsedCents > 0) {
-      totalSpendCents += parsedCents;
-      if (!Number.isSafeInteger(totalSpendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+      if (isInflow) {
+        totalInflowCents += parsedCents;
+        if (!Number.isSafeInteger(totalInflowCents)) throw new Error('Bulk entry total exceeds supported precision.');
+      } else {
+        totalSpendCents += parsedCents;
+        if (!Number.isSafeInteger(totalSpendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+      }
       if (row.accountId === BOOK_OWNER_ACCOUNT_ID) {
-        ownerEffect.spendCents += parsedCents;
+        if (isInflow) ownerEffect.inflowCents += parsedCents;
+        else ownerEffect.spendCents += parsedCents;
         ownerEffect.rowCount += 1;
-        if (!Number.isSafeInteger(ownerEffect.spendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+        if (!Number.isSafeInteger(ownerEffect.spendCents) || !Number.isSafeInteger(ownerEffect.inflowCents)) {
+          throw new Error('Bulk expense total exceeds supported precision.');
+        }
       } else if (accountEffects.has(row.accountId)) {
         const eff = accountEffects.get(row.accountId);
-        eff.spendCents += parsedCents;
+        if (isInflow) eff.inflowCents += parsedCents;
+        else eff.spendCents += parsedCents;
         eff.rowCount += 1;
-        if (!Number.isSafeInteger(eff.spendCents)) throw new Error('Bulk expense total exceeds supported precision.');
+        if (!Number.isSafeInteger(eff.spendCents) || !Number.isSafeInteger(eff.inflowCents)) {
+          throw new Error('Bulk expense total exceeds supported precision.');
+        }
         const rowDate = String(row.date || '');
         if (validAccountingDate(rowDate) && rowDate > today) eff.futureCents += parsedCents;
       }
     }
 
     try {
-      const entry = bookkeepingEntryFromValues(book, 'entry', (key) => key === 'entryKind' ? 'expense' : String(row[key] ?? '').trim());
+      const entry = bookkeepingEntryFromValues(book, 'entry', (key) => key === 'entryKind' ? entryKind : String(row[key] ?? '').trim());
       entries.push(entry);
     } catch (error) {
       rowErrors.push({
         rowNumber: index + 1,
         rowId: row.id,
-        message: error instanceof Error ? error.message : 'Enter valid expense details.'
+        message: error instanceof Error ? error.message : 'Enter valid entry details.'
       });
     }
   });
 
   const accounts = [...accountEffects.values()].map((eff) => {
-    const afterCents = eff.beforeCents - eff.spendCents;
+    const afterCents = eff.beforeCents + eff.inflowCents - eff.spendCents;
     if (!Number.isSafeInteger(afterCents)) throw new Error('Bookkeeping balances exceed the supported precision.');
     return { ...eff, afterCents };
   });
   const totalBeforeCents = accounts.reduce((sum, eff) => sum + eff.beforeCents, 0);
   const totalBusinessSpendCents = accounts.reduce((sum, eff) => sum + eff.spendCents, 0);
-  const totalAfterCents = totalBeforeCents - totalBusinessSpendCents;
-  if (![totalBeforeCents, totalBusinessSpendCents, totalAfterCents].every(Number.isSafeInteger)) {
+  const totalBusinessInflowCents = accounts.reduce((sum, eff) => sum + eff.inflowCents, 0);
+  const totalAfterCents = totalBeforeCents + totalBusinessInflowCents - totalBusinessSpendCents;
+  if (![totalBeforeCents, totalBusinessSpendCents, totalBusinessInflowCents, totalAfterCents].every(Number.isSafeInteger)) {
     throw new Error('Bookkeeping balances exceed the supported precision.');
   }
   const closedError = entries.length
@@ -7394,22 +7470,34 @@ function evaluateBulkExpenses(book, rows = bulkExpenseRows, baseState = state) {
 
   return {
     filledCount,
+    nonExpenseCount,
     entries,
     rowErrors,
     closedError,
     totalSpendCents,
+    totalInflowCents,
     accounts,
     ownerEffect,
     totalBeforeCents,
     totalBusinessSpendCents,
+    totalBusinessInflowCents,
     totalAfterCents
   };
+}
+
+function bulkSubmitButtonLabel(book, evaluation) {
+  if (!evaluation?.filledCount) return 'Save entries';
+  if (!evaluation.nonExpenseCount) {
+    return `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'} (${money(evaluation.totalSpendCents / 100, book.currency)})`;
+  }
+  const totalMoved = evaluation.totalSpendCents + evaluation.totalInflowCents;
+  return `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'entry' : 'entries'} (${money(totalMoved / 100, book.currency)})`;
 }
 
 function renderBulkExpenseImpact(book, evaluation) {
   const format = (cents) => money(cents / 100, book.currency);
   const accountCards = evaluation.accounts.map((eff) => {
-    const affected = eff.spendCents > 0;
+    const affected = eff.spendCents > 0 || eff.inflowCents > 0;
     const negative = eff.afterCents < 0;
     return `<div class="bulk-impact-account${affected ? ' is-affected' : ''}${negative ? ' is-negative' : ''}" data-bulk-impact-account="${escapeHtml(eff.account.id)}">
       <div class="bulk-impact-account-head">
@@ -7418,26 +7506,33 @@ function renderBulkExpenseImpact(book, evaluation) {
           : affected ? `<span class="status-pill status-partial">${eff.rowCount} ${eff.rowCount === 1 ? 'entry' : 'entries'}</span>` : ''}
       </div>
       <div class="bulk-impact-line"><span>Current</span><span>${format(eff.beforeCents)}</span></div>
-      <div class="bulk-impact-line"><span>Outflow</span><span class="${affected ? 'record-due' : ''}">${affected ? `−${format(eff.spendCents)}` : 'No change'}</span></div>
+      ${eff.inflowCents > 0 ? `<div class="bulk-impact-line"><span>Inflow</span><span class="record-in">+${format(eff.inflowCents)}</span></div>` : ''}
+      <div class="bulk-impact-line"><span>Outflow</span><span class="${eff.spendCents ? 'record-due' : ''}">${eff.spendCents ? `−${format(eff.spendCents)}` : 'No change'}</span></div>
       <div class="bulk-impact-line bulk-impact-after"><span>Balance after</span><strong class="${negative ? 'record-due' : ''}">${format(eff.afterCents)}</strong></div>
       ${eff.futureCents ? `<small class="field-help">Includes ${format(eff.futureCents)} dated after today.</small>` : ''}
     </div>`;
   }).join('');
 
+  const summaryLabel = !evaluation.filledCount
+    ? 'Enter one or more entries on the left to see how each bank or cash balance changes before saving.'
+    : !evaluation.nonExpenseCount
+      ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'}</strong> · Total <strong>${format(evaluation.totalSpendCents)}</strong>`
+      : `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'entry' : 'entries'}</strong>${evaluation.totalInflowCents ? ` · In <strong>+${format(evaluation.totalInflowCents)}</strong>` : ''}${evaluation.totalSpendCents ? ` · Out <strong>−${format(evaluation.totalSpendCents)}</strong>` : ''}`;
+
   return `<div class="bulk-impact-head">
       <p class="eyebrow">Live balance preview</p>
       <h3>Bank &amp; cash impact</h3>
-      <p class="bulk-impact-summary">${evaluation.filledCount
-        ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'}</strong> · Total <strong>${format(evaluation.totalSpendCents)}</strong>`
-        : 'Enter amounts on the left to see how each bank or cash balance changes before saving.'}</p>
+      <p class="bulk-impact-summary">${summaryLabel}</p>
     </div>
     <div class="bulk-impact-accounts">${accountCards}</div>
     <div class="bulk-impact-total">
       <div><span>Total bank &amp; cash before</span><strong>${format(evaluation.totalBeforeCents)}</strong></div>
+      ${evaluation.totalBusinessInflowCents ? `<div><span>Bank &amp; cash inflow</span><strong class="record-in">+${format(evaluation.totalBusinessInflowCents)}</strong></div>` : ''}
       <div><span>Bank &amp; cash outflow</span><strong class="${evaluation.totalBusinessSpendCents ? 'record-due' : ''}">${evaluation.totalBusinessSpendCents ? `−${format(evaluation.totalBusinessSpendCents)}` : format(0)}</strong></div>
       <div><span>Total bank &amp; cash after</span><strong class="${evaluation.totalAfterCents < 0 ? 'record-due' : ''}">${format(evaluation.totalAfterCents)}</strong></div>
     </div>
     ${evaluation.ownerEffect.spendCents ? `<p class="bulk-impact-owner"><strong>${escapeHtml(BOOK_OWNER_MODE)}:</strong> ${format(evaluation.ownerEffect.spendCents)} (${evaluation.ownerEffect.rowCount} ${evaluation.ownerEffect.rowCount === 1 ? 'entry' : 'entries'}) — recorded as an owner contribution; business bank &amp; cash balances stay unchanged.</p>` : ''}
+    ${evaluation.ownerEffect.inflowCents ? `<p class="bulk-impact-owner"><strong>${escapeHtml(BOOK_OWNER_MODE)}:</strong> ${format(evaluation.ownerEffect.inflowCents)} retained personally — recorded as an owner withdrawal; business bank &amp; cash balances stay unchanged.</p>` : ''}
     ${evaluation.closedError ? `<p class="report-notice" role="alert">${escapeHtml(evaluation.closedError)}</p>` : ''}
     ${evaluation.rowErrors.length ? `<ul class="payment-inbox-notes" role="status">${evaluation.rowErrors.map((err) =>
       `<li class="record-due">Row ${err.rowNumber}: ${escapeHtml(err.message)}</li>`).join('')}</ul>` : ''}`;
@@ -7445,12 +7540,20 @@ function renderBulkExpenseImpact(book, evaluation) {
 
 function updateBulkExpensePreview(form, changedTarget = null) {
   if (!form || !state.bookkeeping) return;
+  if (changedTarget?.name === 'entryKind') {
+    syncBulkExpenseRowsFromDom(form);
+    bulkExpenseOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    return;
+  }
   if (changedTarget?.name === 'ledgerAccountId') {
     const rowNode = changedTarget.closest?.('[data-bulk-expense-row]');
     const projectSelect = rowNode?.querySelector?.('select[name="projectId"]');
     if (projectSelect) {
+      const kindSelect = rowNode?.querySelector?.('select[name="entryKind"]');
+      const rowKind = kindSelect?.value || 'expense';
       const ledger = normalizeExpenseCategories(state.settings.expenseCategories).find((entry) => entry.id === changedTarget.value);
-      const required = ledgerProjectRule('expense', ledger) === 'required';
+      const required = ledgerProjectRule(rowKind, ledger) === 'required';
       projectSelect.disabled = !required;
       projectSelect.required = required;
       if (!required) projectSelect.value = '';
@@ -7467,9 +7570,7 @@ function updateBulkExpensePreview(form, changedTarget = null) {
     const evaluation = evaluateBulkExpenses(book, bulkExpenseRows, state);
     if (sidebar) sidebar.innerHTML = renderBulkExpenseImpact(book, evaluation);
     if (submit) {
-      submit.textContent = evaluation.filledCount
-        ? `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'} (${money(evaluation.totalSpendCents / 100, book.currency)})`
-        : 'Save bulk expenses';
+      submit.textContent = bulkSubmitButtonLabel(book, evaluation);
     }
   } catch (error) {
     if (sidebar) {
@@ -7487,21 +7588,23 @@ function saveBulkExpenses(form) {
     if (!book) throw new Error('Set up opening balances first.');
     syncBulkExpenseRowsFromDom(form);
     const evaluation = evaluateBulkExpenses(book, bulkExpenseRows, state);
-    if (!evaluation.filledCount) throw new Error('Enter at least one expense to save.');
+    if (!evaluation.filledCount) throw new Error('Enter at least one entry to save.');
     if (evaluation.rowErrors.length) {
       const first = evaluation.rowErrors[0];
       throw new Error(`Row ${first.rowNumber}: ${first.message}`);
     }
     const batchId = makeId('bulk-expense');
     const batchEntries = evaluation.entries.map((entry) => ({ ...entry, batchId }));
-    const saved = saveBookkeeping({ ...book, entries: [...book.entries, ...batchEntries] },
-      `${batchEntries.length} bulk expense${batchEntries.length === 1 ? '' : 's'} recorded.`);
+    const toastLabel = !evaluation.nonExpenseCount
+      ? `${batchEntries.length} ${batchEntries.length === 1 ? 'expense' : 'bulk expenses'} recorded.`
+      : `${batchEntries.length} bookkeeping ${batchEntries.length === 1 ? 'entry' : 'entries'} recorded.`;
+    const saved = saveBookkeeping({ ...book, entries: [...book.entries, ...batchEntries] }, toastLabel);
     if (!saved) return false;
     bulkExpenseRows = [makeBulkExpenseRow(state.bookkeeping), makeBulkExpenseRow(state.bookkeeping), makeBulkExpenseRow(state.bookkeeping)];
     showView('bookkeeping', { syncDrive: false });
     return true;
   } catch (error) {
-    showToast(error instanceof Error ? error.message : 'Bulk expenses could not be saved.', true);
+    showToast(error instanceof Error ? error.message : 'Entries could not be saved.', true);
     return false;
   }
 }
@@ -7533,10 +7636,16 @@ function renderBulkExpenseBatches(book) {
 function bookkeepingBulkExpenseForm(book) {
   const batchesMarkup = renderBulkExpenseBatches(book);
   if (!hasPermission('accounting.edit')) return batchesMarkup ? `<section class="section-card"><div class="section-card-body">${batchesMarkup}</div></section>` : '';
-  const expenseLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
-    .filter((entry) => entry.active && entry.type === 'expense');
-  if (!expenseLedgers.length) {
-    return `<details class="section-card bookkeeping-entry-choice" ${bulkExpenseOpen ? 'open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Bulk expenses</strong><small>Add many expenses at once</small></span></summary><div class="section-card-body"><p class="report-notice">No active expense ledger accounts are available. Ask an Admin to add or enable one in Settings &gt; Ledger accounts.</p>${batchesMarkup}</div></details>`;
+  const allLedgers = normalizeExpenseCategories(state.settings.expenseCategories)
+    .filter((entry) => entry.active && entry.type !== 'asset');
+  const availableKinds = [
+    ['expense', 'Expense — money paid out'],
+    ['income', 'Other income — not a customer payment'],
+    ['liability-in', 'Liability — money received (loan, deposit)'],
+    ['liability-out', 'Liability — money paid back']
+  ].filter(([kind]) => allLedgers.some((entry) => entry.type === bulkEntryLedgerType(kind)));
+  if (!availableKinds.length) {
+    return `<details class="section-card bookkeeping-entry-choice" ${bulkExpenseOpen ? 'open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expenses, other income &amp; liabilities</strong><small>Record single or multiple entries</small></span></summary><div class="section-card-body"><p class="report-notice">No active ledger accounts are available. Ask an Admin to add or enable one in Settings &gt; Ledger accounts.</p>${batchesMarkup}</div></details>`;
   }
   const rows = ensureBulkExpenseRows(book);
   const heads = normalizeExpenseSubheads(state.settings.expenseSubheads);
@@ -7548,37 +7657,41 @@ function bookkeepingBulkExpenseForm(book) {
   } catch (error) {
     evaluation = null;
   }
-  const submitLabel = evaluation?.filledCount
-    ? `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'} (${money(evaluation.totalSpendCents / 100, book.currency)})`
-    : 'Save bulk expenses';
+  const submitLabel = bulkSubmitButtonLabel(book, evaluation);
 
   const rowMarkup = rows.map((row, index) => {
-    const ledger = expenseLedgers.find((entry) => entry.id === row.ledgerAccountId) || expenseLedgers[0];
-    const projectRequired = ledgerProjectRule('expense', ledger, heads) === 'required';
+    const entryKind = availableKinds.some(([kind]) => kind === row.entryKind) ? row.entryKind : availableKinds[0][0];
+    const ledgerType = bulkEntryLedgerType(entryKind);
+    const kindLedgers = allLedgers.filter((entry) => entry.type === ledgerType);
+    const ledger = kindLedgers.find((entry) => entry.id === row.ledgerAccountId) || kindLedgers[0];
+    const projectRequired = ledgerProjectRule(entryKind, ledger, heads) === 'required';
+    const isInflow = BOOK_MONEY_IN_TYPES.includes(entryKind);
     return `<div class="bulk-expense-row" data-bulk-expense-row="${escapeHtml(row.id)}">
       <div class="bulk-expense-row-head">
-        <span class="bulk-expense-row-number">Expense #${index + 1}</span>
-        <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove expense row ${index + 1}">Remove</button>
+        <span class="bulk-expense-row-number">Entry #${index + 1}</span>
+        <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove entry row ${index + 1}">Remove</button>
       </div>
       <div class="bulk-expense-row-grid">
+        <label class="field-group"><span class="field-label">Entry type</span><select class="form-control" name="entryKind" data-bulk-expense-input>${availableKinds.map(([kind, label]) =>
+          `<option value="${escapeHtml(kind)}" ${kind === entryKind ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-bulk-expense-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
-        <label class="field-group"><span class="field-label">Expense ledger</span><select class="form-control" name="ledgerAccountId" data-bulk-expense-input>${expenseLedgers.map((entry) =>
-          `<option value="${escapeHtml(entry.id)}" ${entry.id === ledger.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Paid from</span><select class="form-control" name="accountId" data-bulk-expense-input>${allAccounts.map((account) =>
+        <label class="field-group"><span class="field-label">Ledger account</span><select class="form-control" name="ledgerAccountId" data-bulk-expense-input>${kindLedgers.map((entry) =>
+          `<option value="${escapeHtml(entry.id)}" ${entry.id === ledger?.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">${isInflow ? 'Received in' : 'Paid from'}</span><select class="form-control" name="accountId" data-bulk-expense-input>${allAccounts.map((account) =>
           `<option value="${escapeHtml(account.id)}" ${account.id === row.accountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId" data-bulk-expense-input ${projectRequired ? 'required' : 'disabled'}><option value="">${projectRequired ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${projects.map((project) =>
           `<option value="${escapeHtml(project.id)}" ${projectRequired && project.id === row.projectId ? 'selected' : ''}>${escapeHtml(project.name)}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId" data-bulk-expense-input><option value="">None</option>${state.ledgerVendors.map((vendor) =>
-          `<option value="${escapeHtml(vendor.id)}" ${vendor.id === row.vendorId ? 'selected' : ''}>${escapeHtml(vendor.name)}</option>`).join('')}</select></label>
-        <label class="field-group"><span class="field-label">Paid to (optional)</span><input class="form-control" name="party" data-bulk-expense-input maxlength="160" placeholder="Payee name" value="${escapeHtml(row.party)}"></label>
-        <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" data-bulk-expense-input maxlength="500" placeholder="What was paid for" value="${escapeHtml(row.description)}"></label>
+        <label class="field-group"><span class="field-label">Vendor (optional)</span><select class="form-control" name="vendorId" data-bulk-expense-input ${entryKind !== 'expense' ? 'disabled' : ''}><option value="">None</option>${state.ledgerVendors.map((vendor) =>
+          `<option value="${escapeHtml(vendor.id)}" ${entryKind === 'expense' && vendor.id === row.vendorId ? 'selected' : ''}>${escapeHtml(vendor.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">${isInflow ? 'Received from (optional)' : 'Paid to (optional)'}</span><input class="form-control" name="party" data-bulk-expense-input maxlength="160" placeholder="${isInflow ? 'Payer name' : 'Payee name'}" value="${escapeHtml(row.party)}"></label>
+        <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" data-bulk-expense-input maxlength="500" placeholder="Description or reference" value="${escapeHtml(row.description)}"></label>
       </div>
     </div>`;
   }).join('');
 
   return `<details class="section-card bookkeeping-entry-choice" data-bulk-expense-section ${bulkExpenseOpen ? 'open' : ''}>
-    <summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Bulk expenses</strong><small>Add many expenses at once with live bank &amp; cash balance preview</small></span></summary>
+    <summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Expenses, other income &amp; liabilities</strong><small>Record a single entry or multiple entries at once with live bank &amp; cash balance preview</small></span></summary>
     <div class="section-card-body">
       <div class="bulk-expense-workspace">
         <form data-bookkeeping-form="bulk-expense" class="bulk-expense-main" novalidate>
@@ -7586,7 +7699,7 @@ function bookkeepingBulkExpenseForm(book) {
             <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-row">+ Add row</button>
             <button class="button button-secondary button-small" type="button" data-action="bulk-expense-add-five">+ Add 5 rows</button>
             <button class="button button-small" type="button" data-action="bulk-expense-clear">Clear rows</button>
-            <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Untouched blank rows are skipped automatically.</span>
+            <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Fill one row for a single entry or multiple rows at once; blank rows are skipped automatically.</span>
           </div>
           <div class="bulk-expense-rows" data-bulk-expense-rows>${rowMarkup}</div>
           <div class="accounting-form-actions">
@@ -9192,17 +9305,17 @@ function renderBookkeeping() {
       ${bookkeepingEntryForm(book, 'transfer', 'Move money between accounts', { destination: true })}
       ${recordSection('Transfers', data.entries.filter((entry) => entry.type === 'transfer'), { transfer: true })}`;
   } else if (bookkeepingTab === 'entries') {
-    content = `<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingLedgerEntryForm(book)}${bookkeepingBulkExpenseForm(book)}
+    content = `${renderExpenseGuide()}<h2>Record money in or out</h2>${bookkeepingCustomerPaymentForm(book)}${bookkeepingBulkExpenseForm(book)}
       <p class="field-help">Customer payments are shown from invoices, not posted a second time. Payments received ahead of work may be customer advances, not earned income. Edit them on the invoice. The history includes receipts before bookkeeping opened, future-dated receipts and receipts without dates; those are not necessarily included in current balances.</p>
       ${recordSection('Income, expenses and liabilities', bookkeepingLedgerRecords(data), { ledger: true, exportAction: 'bookkeeping-export-entries' })}`;
   } else if (bookkeepingTab === 'vendors') {
-    content = `${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
+    content = `${renderExpenseGuide('vendor')}${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
       ${bookkeepingVendorProjectFields()}
       <div class="field-group"><span class="field-label">Old dues</span><label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label></div>
       <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
       <label class="field-group"><span class="field-label">Note (optional)</span><input class="form-control" name="description" maxlength="500"></label></div><p class="field-help">For bills dated before the opening date, enter only the amount still owed at opening.</p><div class="accounting-form-actions"><button class="button button-primary" type="submit">Save bill</button></div></form></div></section>` : ''}
-      ${renderExpenseGuide('vendor')}${renderVendorBillsTable(book, data)}`;
+      ${renderVendorBillsTable(book, data)}`;
   } else if (bookkeepingTab === 'assets') {
     content = renderBookkeepingAssets(book, data);
   } else if (bookkeepingTab === 'owners') {
@@ -14655,9 +14768,101 @@ function renderPackageFinishOptionSettings(entry) {
   </div>`;
 }
 
+function stockCategoryForm(currentName = '') {
+  return `<form data-stock-category-form class="form-grid form-grid-three">
+    <input type="hidden" name="originalName" value="${escapeHtml(currentName)}">
+    <label class="field-group"><span class="field-label">Category name</span><input class="form-control" name="name" maxlength="60" required value="${escapeHtml(currentName)}" placeholder="e.g. Electrical, Glass, Paint"></label>
+    <button class="button button-secondary" type="submit">${currentName ? 'Save category' : 'Add category'}</button>
+  </form>`;
+}
+
+function renderStockCategorySettings() {
+  const categories = inventoryCategories();
+  const stockItems = normalizeInventory(state.inventory).items;
+  const counts = new Map();
+  for (const item of stockItems) {
+    const key = item.category.toLocaleLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const records = categories.map((name) => ({
+    id: name,
+    name,
+    usedCount: counts.get(name.toLocaleLowerCase()) || 0
+  }));
+  return `<section class="section-card"><div class="section-card-heading"><div><h2>Stock categories · <strong class="record-total">${categories.length}</strong></h2><p>Configure the material categories available in the Stock item library and CSV imports.</p></div></div>
+    <div class="section-card-body">
+      ${hasPermission('settings.edit') ? `<h3>Add a stock category</h3>${stockCategoryForm()}` : ''}
+      ${settingsRecordTable('stock-category', ['Category', 'Materials in library'], records,
+        (record) => [`<strong>${escapeHtml(record.name)}</strong>`, `${record.usedCount} ${record.usedCount === 1 ? 'material' : 'materials'}`],
+        (record) => record.usedCount
+          ? `<p class="field-help"><strong>${escapeHtml(record.name)}</strong> is assigned to ${record.usedCount} ${record.usedCount === 1 ? 'material' : 'materials'} in the Stock item library and cannot be renamed or deleted. Add a new category above for future materials.</p>`
+          : `<p class="record-form-title">Edit <strong>${escapeHtml(record.name)}</strong></p>${stockCategoryForm(record.name)}
+            ${categories.length > 1 ? `<div class="accounting-form-actions"><button class="button button-danger button-small" type="button" data-action="delete-stock-category" data-category-name="${escapeHtml(record.name)}">Delete category</button></div>` : '<p class="field-help">Keep at least one stock category.</p>'}`,
+        'No stock categories configured.')}
+    </div></section>`;
+}
+
+function saveStockCategoryForm(form) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure stock categories.', true);
+  if (!form.reportValidity()) return false;
+  const values = new FormData(form);
+  const name = String(values.get('name') || '').trim();
+  const originalName = String(values.get('originalName') || '').trim();
+  const current = inventoryCategories();
+  if (!name || name.length > 60) return showToast('Enter a category name of 1 to 60 characters.', true);
+  if (!originalName && current.length >= 50) return showToast('Keep no more than 50 stock categories.', true);
+  let next;
+  if (originalName) {
+    const used = normalizeInventory(state.inventory).items.some((item) => item.category.toLocaleLowerCase() === originalName.toLocaleLowerCase());
+    if (used) return showToast(`Category "${originalName}" is already assigned to materials in the Stock item library and cannot be renamed.`, true);
+    next = current.map((entry) => entry === originalName ? name : entry);
+  } else {
+    next = [...current, name];
+  }
+  let normalized;
+  try {
+    normalized = normalizeInventoryCategories(next);
+  } catch (error) {
+    return showToast(error instanceof Error ? error.message : 'Enter a unique stock category name.', true);
+  }
+  const previous = { inventoryCategories: state.settings.inventoryCategories, updatedAt: state.settings.updatedAt };
+  state.settings.inventoryCategories = normalized;
+  state.settings.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    Object.assign(state.settings, previous);
+    return false;
+  }
+  settingsEditRecord = '';
+  showView('settings', { syncDrive: false });
+  showToast(originalName ? 'Stock category updated.' : 'Stock category added.');
+  return true;
+}
+
+function deleteStockCategory(categoryName) {
+  if (!hasPermission('settings.edit')) return showToast('Only an Admin can configure stock categories.', true);
+  const target = String(categoryName || '').trim();
+  const current = inventoryCategories();
+  if (current.length <= 1) return showToast('Keep at least one stock category.', true);
+  const used = normalizeInventory(state.inventory).items.some((item) => item.category.toLocaleLowerCase() === target.toLocaleLowerCase());
+  if (used) return showToast(`Category "${target}" is assigned to materials in the Stock item library and cannot be deleted.`, true);
+  const next = current.filter((entry) => entry !== target);
+  if (next.length === current.length) return;
+  if (!window.confirm(`Delete stock category "${target}"?`)) return;
+  const previous = { inventoryCategories: state.settings.inventoryCategories, updatedAt: state.settings.updatedAt };
+  state.settings.inventoryCategories = next;
+  state.settings.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    Object.assign(state.settings, previous);
+    return;
+  }
+  settingsEditRecord = '';
+  showView('settings', { syncDrive: false });
+  showToast(`Stock category "${target}" deleted.`);
+}
+
 const SETTINGS_PAGES = [
   ['studio', 'Studio'], ['defaults', 'Quotation defaults'], ['packages', 'Material packages'],
-  ['terms', 'Terms & conditions'], ['agreement', 'Agreement'], ['templates', 'Document templates'], ['library', 'Line item library'], ['sales', 'Sales executives'],
+  ['terms', 'Terms & conditions'], ['agreement', 'Agreement'], ['templates', 'Document templates'], ['library', 'Line item library'], ['stock-categories', 'Stock categories'], ['sales', 'Sales executives'],
   ['lead-pipeline', 'Lead pipeline'], ['project-milestones', 'Projects'], ['invoice-team', 'Invoice'], ['bookkeeping', 'Bookkeeping'], ['vendors', 'Vendors'], ['expense-categories', 'Ledger accounts'], ['expense-guide', 'Expense guide'], ['watermarks', 'PDF watermarks'],
   ['roles', 'Roles & permissions'], ['drive', 'Google Drive'], ['activity', 'Activity log'], ['sample', 'Workspace data']
 ];
@@ -14686,6 +14891,7 @@ function renderSettings() {
         && (!window.quoteStudioWebEnabled || (id !== 'drive' && (!['roles','users'].includes(id) || (!window.quoteStudioDemoEnabled && currentRole() === 'admin'))))).map(([id, label]) => `<button class="button ${settingsPage === id ? 'button-primary' : 'button-secondary'}" type="button" data-action="settings-section" data-settings-page="${id}" ${settingsPage === id ? 'aria-current="page"' : ''}>${escapeHtml(label)}</button>`).join('')}
     </nav>
     ${settingsPage === 'library' ? renderCatalog() : ''}
+    ${settingsPage === 'stock-categories' ? renderStockCategorySettings() : ''}
     ${settingsPage === 'templates' ? renderDocumentTemplateSettings() : ''}
     ${settingsPage === 'watermarks' ? renderWatermarkSettings() : ''}
     ${settingsPage === 'project-milestones' ? renderProjectMilestoneSettings() + renderSiteWorkPhraseSettings() : ''}
@@ -15325,6 +15531,189 @@ async function createWatermarkOverlay(watermark) {
   return canvas.toDataURL('image/png');
 }
 
+function splitPdfTableAcrossPages(table, pageHeightPx, safetyPx, relRect, pushElementToPage) {
+  let currentTable = table;
+  for (let guard = 0; guard < 50 && currentTable; guard += 1) {
+    const tableBox = relRect(currentTable);
+    if (tableBox.height <= 0) break;
+    const startPage = Math.max(0, Math.floor(tableBox.top / pageHeightPx));
+    const pageLimit = (startPage + 1) * pageHeightPx - safetyPx;
+    if (tableBox.bottom <= pageLimit) break;
+
+    const tbody = currentTable.tBodies?.[0];
+    const allRows = tbody ? [...tbody.rows] : [];
+    if (!allRows.length) {
+      if (tableBox.height <= pageHeightPx * 0.92) pushElementToPage(currentTable, startPage + 1);
+      break;
+    }
+
+    const groups = [];
+    for (let i = 0; i < allRows.length; i += 1) {
+      const group = [allRows[i]];
+      while (i + 1 < allRows.length
+        && (allRows[i].classList?.contains('quote-floor-row') || allRows[i].classList?.contains('quote-room-row'))) {
+        i += 1;
+        group.push(allRows[i]);
+      }
+      groups.push(group);
+    }
+
+    let splitGroupIndex = -1;
+    let splitTargetPage = startPage + 1;
+    for (let g = 0; g < groups.length; g += 1) {
+      const firstBox = relRect(groups[g][0]);
+      const lastBox = relRect(groups[g][groups[g].length - 1]);
+      const groupHeight = lastBox.bottom - firstBox.top;
+      const rowPage = Math.max(startPage, Math.floor(firstBox.top / pageHeightPx));
+      const limit = (rowPage + 1) * pageHeightPx - safetyPx;
+      if (lastBox.bottom > limit) {
+        if (g === 0) {
+          if (groupHeight <= pageHeightPx * 0.85 && firstBox.top > rowPage * pageHeightPx + 24) {
+            pushElementToPage(currentTable, rowPage + 1);
+            splitGroupIndex = -2;
+          }
+          break;
+        }
+        splitGroupIndex = g;
+        splitTargetPage = rowPage + 1;
+        break;
+      }
+    }
+
+    if (splitGroupIndex === -2) continue;
+    if (splitGroupIndex <= 0) break;
+
+    const doc = currentTable.ownerDocument || document;
+    const continuation = doc.createElement('table');
+    continuation.className = `${currentTable.className} pdf-table-continuation`.trim();
+    const inlineStyle = currentTable.getAttribute?.('style');
+    if (inlineStyle) continuation.setAttribute('style', inlineStyle);
+    continuation.style.marginTop = '0px';
+    if (currentTable.tHead) {
+      continuation.appendChild(currentTable.tHead.cloneNode(true));
+    }
+    const nextTbody = doc.createElement('tbody');
+    for (let g = splitGroupIndex; g < groups.length; g += 1) {
+      for (const row of groups[g]) nextTbody.appendChild(row);
+    }
+    continuation.appendChild(nextTbody);
+    if (currentTable.tFoot) {
+      continuation.appendChild(currentTable.tFoot);
+    }
+    currentTable.parentNode.insertBefore(continuation, currentTable.nextSibling);
+    pushElementToPage(continuation, splitTargetPage);
+    currentTable = continuation;
+  }
+}
+
+function paginatePdfContainer(container, pageSize) {
+  if (!container || typeof container.getBoundingClientRect !== 'function') return;
+  const rootRect = container.getBoundingClientRect();
+  const innerWidthMm = pageSize?.inner?.width || 186;
+  const innerHeightMm = pageSize?.inner?.height || 277;
+  const pageHeightPx = rootRect.width > 0
+    ? rootRect.width * (innerHeightMm / innerWidthMm)
+    : (pageSize?.inner?.px?.height || 0);
+  if (!Number.isFinite(pageHeightPx) || pageHeightPx < 100) return;
+  const safetyPx = 2;
+
+  const relRect = (el) => {
+    const cTop = container.getBoundingClientRect().top;
+    const r = el.getBoundingClientRect();
+    return { top: r.top - cTop, bottom: r.bottom - cTop, height: r.height };
+  };
+
+  const pushElementToPage = (el, targetPage) => {
+    const { top } = relRect(el);
+    const targetTop = targetPage * pageHeightPx;
+    const delta = Math.ceil(targetTop - top);
+    if (delta <= 0) return;
+    const computed = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? parseFloat(window.getComputedStyle(el).marginTop)
+      : NaN;
+    const baseMargin = Number.isFinite(computed) ? computed : (parseFloat(el.style?.marginTop) || 0);
+    el.style.marginTop = `${baseMargin + delta}px`;
+  };
+
+  const paperRoot = container.querySelector?.('.pdf-render') || container.firstElementChild || container;
+  if (!paperRoot?.children) return;
+
+  for (let idx = 0; idx < paperRoot.children.length; idx += 1) {
+    const child = paperRoot.children[idx];
+    if (!child || child.hidden || child.classList?.contains('document-watermark')) continue;
+    const box = relRect(child);
+    if (box.height <= 0) continue;
+
+    const isHeading = child.classList?.contains('quote-section-label') || child.tagName === 'H2';
+    if (isHeading) {
+      const next = child.nextElementSibling;
+      let keepBottom = box.bottom;
+      if (next) {
+        const firstRow = next.tagName === 'TABLE'
+          ? (next.tBodies?.[0]?.rows?.[0] || next)
+          : (next.querySelector?.('tr, li, p, .invoice-escalation-head') || next);
+        const nextBox = relRect(firstRow);
+        if (nextBox.height > 0 && nextBox.bottom - box.top <= pageHeightPx * 0.65) {
+          keepBottom = nextBox.bottom;
+        }
+      }
+      const startPage = Math.max(0, Math.floor(box.top / pageHeightPx));
+      const limit = (startPage + 1) * pageHeightPx - safetyPx;
+      if (keepBottom > limit) {
+        pushElementToPage(child, startPage + 1);
+      }
+      continue;
+    }
+
+    if (child.tagName === 'TABLE') {
+      splitPdfTableAcrossPages(child, pageHeightPx, safetyPx, relRect, pushElementToPage);
+      continue;
+    }
+
+    const innerTable = child.querySelector?.(':scope > table');
+    if (innerTable && (child.classList?.contains('agreement-schedule') || child.classList?.contains('invoice-process'))) {
+      splitPdfTableAcrossPages(innerTable, pageHeightPx, safetyPx, relRect, pushElementToPage);
+      const note = child.querySelector?.('.invoice-process-note');
+      if (note) {
+        const noteBox = relRect(note);
+        const notePage = Math.max(0, Math.floor(noteBox.top / pageHeightPx));
+        if (noteBox.bottom > (notePage + 1) * pageHeightPx - safetyPx && noteBox.height <= pageHeightPx * 0.5) {
+          pushElementToPage(note, notePage + 1);
+        }
+      }
+      continue;
+    }
+
+    const startPage = Math.max(0, Math.floor(box.top / pageHeightPx));
+    const limit = (startPage + 1) * pageHeightPx - safetyPx;
+    if (box.bottom <= limit) continue;
+
+    const isFlowList = child.classList?.contains('quote-terms')
+      || child.classList?.contains('agreement-clauses')
+      || child.classList?.contains('invoice-escalation');
+    if (isFlowList) {
+      const items = [...(child.querySelectorAll?.('li, p, .invoice-escalation-head, .invoice-escalation-step') || [])]
+        .filter((item) => !item.parentElement?.closest?.('li'));
+      if (items.length) {
+        for (const item of items) {
+          const itemBox = relRect(item);
+          if (itemBox.height <= 0) continue;
+          const itemPage = Math.max(0, Math.floor(itemBox.top / pageHeightPx));
+          const itemLimit = (itemPage + 1) * pageHeightPx - safetyPx;
+          if (itemBox.bottom > itemLimit && itemBox.height <= pageHeightPx * 0.85) {
+            pushElementToPage(item, itemPage + 1);
+          }
+        }
+        continue;
+      }
+    }
+
+    if (box.height <= pageHeightPx * 0.92) {
+      pushElementToPage(child, startPage + 1);
+    }
+  }
+}
+
 function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
   watermark = normalizeWatermark(watermark);
   const exportPaper = paper.cloneNode(true);
@@ -15336,9 +15725,9 @@ function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
       filename: fileName,
       image: { type: 'jpeg', quality: 0.98 },
       enableLinks: !privateLink,
-      html2canvas: { scale: 2, backgroundColor: '#ffffff', useCORS: false },
+      html2canvas: { scale: 2, backgroundColor: '#ffffff', useCORS: false, scrollX: 0, scrollY: 0 },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      pagebreak: { mode: ['css', 'legacy'] }
+      pagebreak: { mode: [] }
     })
     .from(exportPaper);
   if (privateLink) {
@@ -15346,6 +15735,7 @@ function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
     // html2pdf's hyperlink plugin shares its link list across concurrent exports.
     worker = worker.toContainer().then(function () {
       const {container, pageSize} = this.prop;
+      paginatePdfContainer(container, pageSize);
       const bounds = container.getBoundingClientRect();
       const factor = 72 / 96 / pageSize.k;
       links = Array.from(container.querySelectorAll('a')).flatMap((anchor) =>
@@ -15365,6 +15755,10 @@ function createBrowserPdf(paper, fileName, watermark = defaultWatermark()) {
         pdf.link(link.x, link.y, link.width, link.height, {url:link.url});
       }
       pdf.setPage(pdf.getNumberOfPages());
+    });
+  } else if (typeof worker?.toContainer === 'function') {
+    worker = worker.toContainer().then(function () {
+      paginatePdfContainer(this.prop.container, this.prop.pageSize);
     });
   }
   if (watermark.mode === 'none') return worker;
@@ -16267,7 +16661,7 @@ async function deleteInvoicePayment(invoiceId, paymentId) {
     }, ...merged.activityLog].slice(0, 500);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
     uploaded = true;
-    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The workspace update could not be verified.', 'The demo update could not be verified.'));
     clearSyncedInvoiceRecovery(verified);
@@ -17464,7 +17858,7 @@ async function syncDrive(forceAccountChooser = false, autoConnect = false) {
     const merged = remoteState ? mergeDriveData(localState, remoteState) : hydrateState(JSON.parse(JSON.stringify(localState)));
     verifyPendingInvoiceChanges(state, merged, remoteState);
     verifyPendingQuoteDeletions(merged);
-    const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '' }, null, 2);
+    const contents = JSON.stringify({ ...merged, currentView: 'dashboard', currentQuoteId: '' });
     await uploadDriveFile(
       token,
       folder.id,
@@ -17542,7 +17936,7 @@ async function replaceWithSampleData() {
     const replacement = window.quoteStudioCloudDemo ? makeDemoData() : makeSampleHistory(merged);
     if (window.quoteStudioCloudDemo) replacement.workspaceResetId = makeId('reset');
     replacement.currentView = 'dashboard';
-    const contents = JSON.stringify(replacement, null, 2);
+    const contents = JSON.stringify(replacement);
     await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', contents, 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!workspaceSaveMatches(verified,replacement)) {
@@ -17620,7 +18014,7 @@ async function clearWorkspaceHistory() {
       deletedCustomerIds: [], deletedLeadIds: [], deletedProjectIds: [], deletedAccountingEntryIds: [], deletedActivityIds: []
     });
     uploaded = true;
-    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error(storageCopy('The Drive update could not be verified.', 'The cloud workspace update could not be verified.', 'The demo update could not be verified.'));
     const remainingQuoteEdits = Object.fromEntries(Object.entries(storedQuoteEdits).filter(([, edit]) => edit.account !== driveAccountEmail));
@@ -17724,7 +18118,7 @@ async function resetBookkeeping(sample = false) {
         settings: { ...merged.settings, expenseCategories: books.expenseCategories }, bookkeepingResetId: makeId('book-reset') }
       : { ...merged, bookkeeping: null, bookkeepingResetId: makeId('book-reset') });
     uploaded = true;
-    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', file.id);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement), 'application/json', file.id);
     const verified = await loadDriveBackup(token, file);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error('The reset could not be verified.');
     state = verified;
@@ -17838,7 +18232,7 @@ async function bulkDeleteDocuments(type, ids) {
     ].slice(0, 500);
     const replacement = hydrateState({ ...merged, currentView: 'dashboard', currentQuoteId: '', currentInvoiceId: '' });
     uploaded = true;
-    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement, null, 2), 'application/json', backupFile.id);
+    await uploadDriveFile(token, folder.id, 'quote-studio-backup.json', JSON.stringify(replacement), 'application/json', backupFile.id);
     const verified = await loadDriveBackup(token, backupFile);
     if (!workspaceSaveMatches(verified,replacement)) throw new Error('The uploaded history could not be verified.');
     clearSyncedInvoiceRecovery(verified);
@@ -18597,6 +18991,13 @@ function handleAction(button) {
     editingStockItemId = action === 'edit-stock-item' ? String(button.dataset.stockId || '') : '';
     return showView('stock-library', { syncDrive: false });
   }
+  if (action === 'open-stock-categories') {
+    settingsPage = 'stock-categories';
+    return showView('settings', { syncDrive: false });
+  }
+  if (action === 'delete-stock-category') {
+    return deleteStockCategory(button.dataset.categoryName);
+  }
   if (action === 'bookkeeping-sell-asset') {
     bookkeepingSellAssetId = bookkeepingSellAssetId === button.dataset.entryId ? '' : String(button.dataset.entryId || '');
     showView('bookkeeping', { syncDrive: false });
@@ -19152,9 +19553,9 @@ document.addEventListener('click', (event) => {
       setSidebarCollapsed(true, false);
     }
     if (navigation.dataset.nav === currentView) return;
-    if (currentView === 'builder') return leaveQuoteEditor(() => showView(navigation.dataset.nav));
-    if (currentView === 'invoice' && editingInvoiceId) return leaveInvoiceEditor(() => showView(navigation.dataset.nav));
-    return showView(navigation.dataset.nav);
+    if (currentView === 'builder') return leaveQuoteEditor(() => showView(navigation.dataset.nav, { syncDrive: false }));
+    if (currentView === 'invoice' && editingInvoiceId) return leaveInvoiceEditor(() => showView(navigation.dataset.nav, { syncDrive: false }));
+    return showView(navigation.dataset.nav, { syncDrive: false });
   }
 
   const leadFilter = event.target.closest('[data-lead-filter]');
@@ -19557,6 +19958,10 @@ document.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!hasPermission('settings.edit')) return showToast('Only an Admin can change vendors.', true);
     return void saveLedgerVendor(event.target);
+  }
+  if (event.target instanceof HTMLFormElement && event.target.hasAttribute('data-stock-category-form')) {
+    event.preventDefault();
+    return saveStockCategoryForm(event.target);
   }
   if (event.target instanceof HTMLFormElement && event.target.id === 'ledgerJournalForm') {
     event.preventDefault();

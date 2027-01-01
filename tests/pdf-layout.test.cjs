@@ -1213,3 +1213,169 @@ test('browser export formats a clone without modifying the live document', () =>
   assert.match(pdfRender[1], /width:\s*186mm/);
   assert.match(pdfRender[1], /min-height:\s*276mm/);
 });
+
+test('multi-page quotation PDF pagination splits item tables cleanly, repeats headers, keeps floor/room headings with items, and ignores window scroll', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    // Simulate a scrolled viewport (container top at -800px) with width=744px -> pageHeightPx = 744 * (277 / 186) = 1108px
+    const scrollOffset = -800;
+    const makeNode = (tag, { cls = '', height = 40, children = [] } = {}) => {
+      const classSet = new Set(cls.split(/\\s+/).filter(Boolean));
+      const node = {
+        tagName: tag.toUpperCase(),
+        className: cls,
+        style: { marginTop: '0px' },
+        hidden: false,
+        parentNode: null,
+        ownerDocument: null,
+        _height: height,
+        classList: { contains: (c) => classSet.has(c) },
+        getAttribute: () => null,
+        setAttribute() {},
+        cloneNode() { return makeNode(tag, { cls, height }); },
+        children: [],
+        appendChild(child) {
+          if (child.parentNode) {
+            const idx = child.parentNode.children.indexOf(child);
+            if (idx >= 0) child.parentNode.children.splice(idx, 1);
+          }
+          child.parentNode = this;
+          child.ownerDocument = this.ownerDocument;
+          this.children.push(child);
+          return child;
+        },
+        insertBefore(newChild, refChild) {
+          if (newChild.parentNode) {
+            const idx = newChild.parentNode.children.indexOf(newChild);
+            if (idx >= 0) newChild.parentNode.children.splice(idx, 1);
+          }
+          newChild.parentNode = this;
+          newChild.ownerDocument = this.ownerDocument;
+          const refIdx = refChild ? this.children.indexOf(refChild) : -1;
+          if (refIdx >= 0) this.children.splice(refIdx, 0, newChild);
+          else this.children.push(newChild);
+          return newChild;
+        },
+        get nextSibling() {
+          if (!this.parentNode) return null;
+          const idx = this.parentNode.children.indexOf(this);
+          return this.parentNode.children[idx + 1] || null;
+        },
+        get nextElementSibling() { return this.nextSibling; },
+        querySelector(sel) {
+          if (sel === '.pdf-render') return this.children.find((c) => c.classList.contains('pdf-render')) || null;
+          return null;
+        },
+        querySelectorAll() { return []; },
+        get tHead() { return this.children.find((c) => c.tagName === 'THEAD') || null; },
+        get tFoot() { return this.children.find((c) => c.tagName === 'TFOOT') || null; },
+        get tBodies() { return this.children.filter((c) => c.tagName === 'TBODY'); },
+        get rows() { return this.children; }
+      };
+      for (const c of children) node.appendChild(c);
+      return node;
+    };
+
+    const doc = {
+      createElement: (t) => {
+        const n = makeNode(t, { height: 0 });
+        n.ownerDocument = doc;
+        return n;
+      }
+    };
+
+    const header = makeNode('header', { cls: 'quote-paper-head', height: 200 });
+    const thead = makeNode('thead', { height: 35 });
+    const r1 = makeNode('tr', { height: 300 }); r1.id = 'item-1';
+    const r2 = makeNode('tr', { height: 300 }); r2.id = 'item-2';
+    const floorHeading = makeNode('tr', { cls: 'quote-floor-row', height: 40 }); floorHeading.id = 'floor-2';
+    const roomHeading = makeNode('tr', { cls: 'quote-room-row', height: 35 }); roomHeading.id = 'room-2';
+    // At this point: 200 + 35 + 300 + 300 + 40 + 35 = 910 (< 1106), BUT next item r3 (+300 = 1210 > 1106) overflows page 1!
+    // So floorHeading + roomHeading + r3 must ALL move together into a continuation table on page 2!
+    const r3 = makeNode('tr', { height: 300 }); r3.id = 'item-3';
+    const r4 = makeNode('tr', { height: 600 }); r4.id = 'item-4';
+    const tbody = makeNode('tbody', { height: 0, children: [r1, r2, floorHeading, roomHeading, r3, r4] });
+    const table = makeNode('table', { cls: 'quote-items-table', height: 0, children: [thead, tbody] });
+    const bottom = makeNode('div', { cls: 'document-bottom', height: 220 });
+
+    const paper = makeNode('article', { cls: 'quotation-paper pdf-render', height: 0, children: [header, table, bottom] });
+    const container = makeNode('div', { height: 0, children: [paper] });
+    for (const n of [container, paper, header, table, thead, tbody, r1, r2, floorHeading, roomHeading, r3, r4, bottom]) n.ownerDocument = doc;
+
+    // Dynamic layout calculator computing exact top/bottom from margins and children heights
+    const computeLayout = () => {
+      let cursor = scrollOffset;
+      for (const child of paper.children) {
+        cursor += parseFloat(child.style.marginTop) || 0;
+        const start = cursor;
+        if (child.tagName === 'TABLE') {
+          if (child.tHead) {
+            child.tHead._top = cursor;
+            cursor += child.tHead._height;
+            child.tHead._bottom = cursor;
+          }
+          const tb = child.tBodies[0];
+          if (tb) {
+            tb._top = cursor;
+            for (const row of tb.rows) {
+              cursor += parseFloat(row.style.marginTop) || 0;
+              row._top = cursor;
+              cursor += row._height;
+              row._bottom = cursor;
+            }
+            tb._bottom = cursor;
+          }
+        } else {
+          cursor += child._height;
+        }
+        child._top = start;
+        child._bottom = cursor;
+      }
+      container._top = scrollOffset;
+      container._bottom = cursor;
+    };
+
+    const attachRect = (node) => {
+      node.getBoundingClientRect = () => {
+        computeLayout();
+        return { top: node._top, bottom: node._bottom, height: node._bottom - node._top, width: 744 };
+      };
+      for (const c of node.children) attachRect(c);
+    };
+    const origCreate = doc.createElement;
+    doc.createElement = (t) => {
+      const n = origCreate(t);
+      n.getBoundingClientRect = () => {
+        computeLayout();
+        return { top: n._top ?? scrollOffset, bottom: n._bottom ?? scrollOffset, height: (n._bottom ?? 0) - (n._top ?? 0), width: 744 };
+      };
+      return n;
+    };
+    attachRect(container);
+
+    window.getComputedStyle = (el) => ({ marginTop: el.style?.marginTop || '0px' });
+    paginatePdfContainer(container, { inner: { width: 186, height: 277 } });
+    computeLayout();
+
+    const tables = paper.children.filter((c) => c.tagName === 'TABLE');
+    return JSON.stringify({
+      tableCount: tables.length,
+      allHaveThead: tables.every((t) => Boolean(t.tHead)),
+      firstTableRows: tables[0].tBodies[0].rows.map((r) => r.id),
+      secondTableRows: tables[1]?.tBodies[0].rows.map((r) => r.id),
+      secondTableRelTop: tables[1] ? tables[1]._top - scrollOffset : -1,
+      bottomRelTop: bottom._top - scrollOffset,
+      bottomRelBottom: bottom._bottom - scrollOffset
+    });
+  })()`, context));
+
+  assert.equal(result.tableCount, 2);
+  assert.equal(result.allHaveThead, true);
+  assert.deepEqual(result.firstTableRows, ['item-1', 'item-2']);
+  // Floor & room headings stayed attached to item-3 on Page 2 instead of being orphaned on Page 1!
+  assert.deepEqual(result.secondTableRows, ['floor-2', 'room-2', 'item-3', 'item-4']);
+  // Page 2 starts cleanly at >= 1108px (186:277 ratio on 744px width) despite -800px scrollOffset!
+  assert.equal(result.secondTableRelTop, 1108);
+  // .document-bottom (height 220) would have crossed 2216px, so it was pushed cleanly to Page 3 (2216px)!
+  assert.equal(result.bottomRelTop, 2216);
+});

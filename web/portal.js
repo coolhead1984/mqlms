@@ -115,7 +115,9 @@
         window.addEventListener('pagehide', (event) => {
           if (!event.persisted) objectUrls.forEach((url) => URL.revokeObjectURL(url));
         });
+        const fileBlobCache = new Map();
         const getFile = async (file) => {
+          if (fileBlobCache.has(file.id)) return fileBlobCache.get(file.id);
           const result = await fetch(`${config.url}/functions/v1/portal-files`, {
             method:'POST', headers:{apikey:config.key, 'Content-Type':'application/json'},
             body:JSON.stringify({action:'customer-download',id:file.id,token}),
@@ -125,6 +127,8 @@
           if (!result.ok) throw new Error('This file could not be opened. Please try again later.');
           const blob = await result.blob();
           if (blob.size !== file.size) throw new Error('This file could not be opened completely.');
+          fileBlobCache.set(file.id, blob);
+          if (fileBlobCache.size > 30) fileBlobCache.delete(fileBlobCache.keys().next().value);
           return blob;
         };
         let observer;

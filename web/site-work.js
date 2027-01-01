@@ -3,6 +3,7 @@
 window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion, isAdmin, role = () => isAdmin() ? 'admin' : 'site_engineer'}) => {
   const identity = () => `${workspace()}:${userId()}`;
   let owner = '', ownerSession = -1, generation = 0, projects = [], people = [], loaded = false, loading = false, error = '';
+  const downloadedFileCache = new Map();
 
   const portalLink = (project) => {
     const url = new URL('portal.html', window.location.href);
@@ -72,6 +73,7 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
       loaded = false;
       loading = false;
       error = '';
+      downloadedFileCache.clear();
     }
     if (!loaded && !loading && !error) void refresh();
     const notice = loading ? '<p role="status">Loading assigned projects...</p>' : error
@@ -342,7 +344,13 @@ window.installQuoteStudioSiteWork = ({client, userId, workspace, sessionVersion,
             showToast('Project file uploaded.');
             await loadFiles(panel);
           } else if (action === 'download') {
-            const blob = await client.downloadSiteWorkFile(panel.dataset.projectId, file.id);
+            const cacheKey = `${panel.dataset.projectId}:${file.id}`;
+            let blob = downloadedFileCache.get(cacheKey);
+            if (!blob) {
+              blob = await client.downloadSiteWorkFile(panel.dataset.projectId, file.id);
+              downloadedFileCache.set(cacheKey, blob);
+              if (downloadedFileCache.size > 20) downloadedFileCache.delete(downloadedFileCache.keys().next().value);
+            }
             if (requestOwner !== identity() || requestSession !== sessionVersion() || !window.quoteStudioSiteWorkAvailable()) return;
             const url = URL.createObjectURL(blob), link = document.createElement('a');
             link.href = url;

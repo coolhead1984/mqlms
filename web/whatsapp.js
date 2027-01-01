@@ -130,13 +130,13 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
     && (message.group_id == null || (typeof message.group_id === 'string' && /^[A-Za-z0-9_=+/-]{1,256}$/.test(message.group_id)))
     && typeof message.created_at === 'string' && Number.isFinite(Date.parse(message.created_at));
 
-  const refresh = async () => {
+  const refresh = async (forceInfo = false) => {
     reset();
     if (loading || !available()) return;
     const requestOwner = identity(), requestSession = sessionVersion(), requestGeneration = ++generation;
     loading = true;
     try {
-      const [result] = await Promise.all([client.whatsApp({action:'list'}), loadInfo()]);
+      const [result] = await Promise.all([client.whatsApp({action:'list'}), (!info || forceInfo) ? loadInfo() : Promise.resolve(info)]);
       if (!current(requestOwner, requestSession) || requestGeneration !== generation) return;
       if (!Array.isArray(result?.messages)) throw new Error('WhatsApp returned an invalid inbox.');
       messages = result.messages.filter(validMessage);
@@ -215,9 +215,14 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
   const startPolling = () => {
     if (pollTimer) return;
     pollTimer = setInterval(() => {
-      if (currentView === 'whatsapp' && document.visibilityState === 'visible' && available() && !loading
-        && document.activeElement?.id !== 'waReplyText') void refresh();
-    }, 30000);
+      if (currentView !== 'whatsapp') {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
+      if (document.visibilityState === 'visible' && available() && !loading
+        && document.activeElement?.id !== 'waReplyText') void refresh(false);
+    }, 60000);
   };
 
   const sendReply = async (form) => {
