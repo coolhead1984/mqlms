@@ -3618,9 +3618,9 @@ td > span.field-help,
 
 .project-phase-board { margin-bottom: 20px; }
 .project-portfolio { margin-bottom: 20px; }
-.project-portfolio-table { min-width: 1190px; background: #fff; font-size: 12px; }
+.project-portfolio-table { min-width: 1280px; background: #fff; font-size: 12px; }
 .project-portfolio-table td { vertical-align: top; }
-.project-portfolio-table th:nth-child(n + 5):nth-child(-n + 9) { text-align: right; }
+.project-portfolio-table th:nth-child(n + 5):nth-child(-n + 10) { text-align: right; }
 .project-portfolio-table td:first-child { min-width: 180px; overflow-wrap: anywhere; }
 .project-portfolio-table .field-help { margin-top: 4px; }
 .project-work-cell { display: grid; grid-template-columns: minmax(60px, 1fr) auto; align-items: center; gap: 8px; min-width: 110px; }
@@ -4347,7 +4347,8 @@ td > span.field-help,
   white-space: nowrap;
 }
 
-.project-invoice-table tfoot td {
+.project-invoice-table tfoot td,
+.project-invoice-table tfoot th {
   border-top: 1px solid #b3986b;
   border-bottom: 0;
   font-weight: 700;

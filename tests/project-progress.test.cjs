@@ -100,8 +100,8 @@ test('replacement samples and the isolated demo cover every milestone with invoi
     assert.equal(result.independent, 3);
     assert.equal(result.dated, true);
     assert.match(result.html, /project-portfolio-table/);
-    assert.match(result.html, /<th>Advance held<\/th><th>Payment pending<\/th>/);
-    assert.doesNotMatch(result.html, /Estimated project cost|Funding shortfall|NaN|Infinity|undefined/);
+    assert.match(result.html, /<th>Invoice value<\/th><th>Estimated project cost \(INR\)<\/th><th>Received<\/th><th>Value of work done<\/th><th>Advance held<\/th><th>Payment pending<\/th>/);
+    assert.doesNotMatch(result.html, /Funding shortfall|NaN|Infinity|undefined/);
   }
 });
 
@@ -110,18 +110,18 @@ test('an advance is a liability until work is recorded, and every project is tot
   const result = JSON.parse(vm.runInContext(`(() => {
     state = makeDefaultState();
     hasPermission = () => true;
-    const project = (id, percent) => ({ id, name: 'Project ' + id, clientName: 'Client', phone: '1234567890', status: 'active',
-      targetDate: '2020-01-01', tasks: [], budget: 100000, payments: [{ amount: 20000 }], updatedAt: '2026-01-01',
+    const project = (id, percent, internalCostEstimate = null) => ({ id, name: 'Project ' + id, clientName: 'Client', phone: '1234567890', status: 'active',
+      targetDate: '2020-01-01', tasks: [], budget: 100000, internalCostEstimate, payments: [{ amount: 20000 }], updatedAt: '2026-01-01',
       progress: { deletedIds: [], history: percent === null ? [] : [{ id: 'update-' + id, date: '2026-01-05', at: '',
         milestoneId: 'P1', milestoneLabel: 'P1 - 3D design', workPercent: percent, note: '' }] } });
-    state.projects = [project('advance', null), project('tenth', 10), project('half', 50)];
+    state.projects = [project('advance', null, 55000), project('tenth', 10, 65000), project('half', 50)];
     const snapshot = JSON.stringify(state);
     const html = renderProjectOverview(state.projects) + renderProjectList(state.projects);
     if (snapshot !== JSON.stringify(state)) throw new Error('Rendering changed project data');
     const positions = state.projects.map((entry) => projectPosition(entry, projectFinancials(entry)));
     state.projects[1].sourceInvoiceId = 'usd-invoice';
     state.invoices = [{ id: 'usd-invoice', number: 'INV-USD', snapshot: { items: [], presentationPackageId: 'silver', companyDetails: { currency: 'USD' } }, payments: [] }];
-    return JSON.stringify({ html, positions, totals: [300000, 60000, 60000, 30000, 240000].map((value) => money(value)),
+    return JSON.stringify({ html, positions, totals: [300000, 120000, 60000, 60000, 30000, 240000].map((value) => money(value)),
       currencies: renderProjectList(state.projects) });
   })()`, context));
   assert.deepEqual(result.positions, [
@@ -132,11 +132,12 @@ test('an advance is a liability until work is recorded, and every project is tot
   const totals = result.html.match(/<tfoot>[\s\S]*<\/tfoot>/)[0];
   assert.match(totals, /Total INR \/ 3 projects/);
   for (const amount of result.totals) assert.ok(totals.includes(`>${amount}<`), `${amount} is missing from the totals row`);
+  assert.match(result.html, /<td class="project-invoice-amount">—<\/td>/);
   assert.match(result.html, /Overdue/);
   assert.match(result.html, /50% of work completed/);
   assert.doesNotMatch(result.html, /NaN|Infinity/);
-  assert.match(result.currencies, /Total USD \/ 1 project</);
-  assert.match(result.currencies, /Total INR \/ 2 projects</);
+  assert.match(result.currencies, /Total USD \/ 1 project<\/td><td class="project-invoice-amount">\$0\.00<\/td><td class="project-invoice-amount">\$65,000\.00<\/td>/);
+  assert.match(result.currencies, /Total INR \/ 2 projects<\/td><td class="project-invoice-amount">₹2,00,000\.00<\/td><td class="project-invoice-amount">₹55,000\.00<\/td>/);
 });
 
 test('project payment percentage follows linked invoice payments and remains visible above 100%', () => {

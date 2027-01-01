@@ -8,12 +8,13 @@ const vm = require('node:vm');
 
 function appContext() {
   const element = { classList: { toggle() {}, add() {}, remove() {} }, lastChild: {}, innerHTML: '', querySelectorAll: () => [] };
+  const listeners = {};
   const context = vm.createContext({
-    document: { getElementById: () => element, querySelectorAll: () => [], addEventListener() {} },
+    document: { getElementById: () => element, querySelectorAll: () => [], addEventListener(type, handler) { (listeners[type] ||= []).push(handler); } },
     window: { addEventListener() {}, setTimeout() {}, clearTimeout() {}, confirm: () => true },
     navigator: { onLine: true },
     localStorage: { getItem: () => null, setItem() {} },
-    URL, console
+    URL, console, listeners
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8'), context);
   return context;
@@ -3231,3 +3232,123 @@ test('expense header sync preserves independent edits and rejects conflicting ch
   assert.equal(result.account.expenseSubheadId, 'one');
   assert.match(result.conflict, /conflicting changes/);
 });
+
+test('every report tab renders an end-row tfoot total across all report tables and separates currencies', () => {
+  const context = appContext();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'demo.js'), 'utf8'), context);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDemoData();
+    const books = makeSampleBooks(state);
+    state.bookkeeping = books.bookkeeping;
+    state.ledgerVendors = books.ledgerVendors;
+    state.settings.expenseCategories = books.expenseCategories;
+    state.bookkeeping.entries.push(bookkeepingEntry('liability-in', {
+      date: localDateString(), accountId: 'bank1', party: 'Owner Personal',
+      description: 'Independent project advance', amountCents: 75000, ledgerAccountId: 'loans', ledgerAccountName: 'Loans and borrowings'
+    }));
+    state.projects.push({
+      id: 'owner-project', name: 'Owner Retained Project', clientName: 'Client', phone: '9876543210',
+      status: 'active', budget: 100000, internalCostEstimate: 60000,
+      payments: [{ id: 'owner-pay', amount: 1500, date: localDateString(), mode: BOOK_OWNER_MODE }],
+      progress: { history: [], deletedIds: [] }, tasks: [], startDate: localDateString(), updatedAt: new Date().toISOString()
+    });
+    hasPermission = () => true;
+    businessReportPeriod = { preset: 'all', start: '', end: '' };
+    const tabs = ['invoices', 'customers', 'quotations', 'projects', 'collection', 'deposits', 'income',
+      'spending', 'vendors', 'liabilities', 'profit-loss', 'owners', 'balance-sheet'];
+    const summaries = {};
+    for (const tab of tabs) {
+      businessReportTab = tab;
+      const html = renderReports();
+      const tables = [...html.matchAll(/<table class="project-invoice-table">([\\s\\S]*?)<\\/table>/g)].map((match) => match[1]);
+      summaries[tab] = {
+        tableCount: tables.length,
+        allHaveFoot: tables.length > 0 && tables.every((table) => /<tfoot>[\\s\\S]*?(Total|Net profit|Net loss)[\\s\\S]*?<\\/tfoot>/.test(table)),
+        foots: tables.map((table) => (table.match(/<tfoot>([\\s\\S]*?)<\\/tfoot>/) || ['', ''])[1])
+      };
+    }
+    state.invoices[1].snapshot.companyDetails.currency = 'USD';
+    businessReportTab = 'customers';
+    const multiCurrencyCustomers = renderReports();
+    state.ledgerEnabled = true;
+    const ledgerHtml = renderLedgerReports(ledgerStatements(state, 'INR', '2020-01-01', localDateString()), 'INR');
+    const ledgerTables = [...ledgerHtml.matchAll(/<table class="project-invoice-table">([\\s\\S]*?)<\\/table>/g)].map((match) => match[1]);
+    return JSON.stringify({ summaries, multiCurrencyCustomers, ledgerCount: ledgerTables.length,
+      ledgerFoots: ledgerTables.every((table) => /<tfoot>[\\s\\S]+<\\/tfoot>/.test(table)) });
+  })()`, context));
+
+  for (const [tab, info] of Object.entries(result.summaries)) {
+    assert.ok(info.tableCount >= 1, `${tab} should have at least one report table`);
+    assert.equal(info.allHaveFoot, true, `${tab} tables must all end with a tfoot total row`);
+  }
+  assert.equal(result.summaries.spending.tableCount, 2);
+  assert.equal(result.summaries.income.tableCount, 2);
+  assert.equal(result.summaries.vendors.tableCount, 2);
+  assert.equal(result.summaries.owners.tableCount, 2);
+  assert.equal(result.summaries.liabilities.tableCount, 4);
+  assert.match(result.multiCurrencyCustomers, /<tfoot>[\s\S]*<td><strong>Total<\/strong><\/td><td><strong>INR<\/strong><\/td>[\s\S]*<td><strong>Total<\/strong><\/td><td><strong>USD<\/strong><\/td>[\s\S]*<\/tfoot>/);
+  assert.equal(result.ledgerCount, 3);
+  assert.equal(result.ledgerFoots, true);
+});
+
+test('customer search filters by customer details and permitted linked documents and resets when leaving Customers', () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = makeDefaultState();
+    driveHistoryReady = true;
+    hasPermission = () => true;
+    HTMLElement = class {};
+    HTMLInputElement = class extends HTMLElement {};
+    state.customers = [
+      { id: 'c1', name: 'Mr. Arjun Mehta', phone: '9876543210', email: 'arjun@example.test', address: 'Jubilee Hills', googleLocation: 'https://maps.google.com/?q=jubilee' },
+      { id: 'c2', name: 'Ms. Priya Nair', phone: '9123456780', email: 'priya@example.test', address: 'Banjara Hills', googleLocation: '' }
+    ];
+    state.quotes = [{ id: 'q1', number: 'QT-7788', customerId: 'c1', projectName: 'Skyline Villa', items: [], approvals: [], updatedAt: '2026-01-01' }];
+    state.invoices = [{ id: 'inv1', number: 'INV-9900', projectName: 'Penthouse Kitchen', snapshot: { customerId: 'c2', companyDetails: { currency: 'INR' }, items: [] }, versions: [], payments: [] }];
+    currentView = 'customers';
+    const initial = renderCustomers();
+    customerSearch = '98765 43210';
+    const byFormattedPhone = filterCustomers().map((entry) => entry.id);
+    customerSearch = 'banjara';
+    const byArea = filterCustomers().map((entry) => entry.id);
+    customerSearch = 'QT-7788';
+    const byQuote = filterCustomers().map((entry) => entry.id);
+    customerSearch = 'INV-9900';
+    const byInvoice = filterCustomers().map((entry) => entry.id);
+    hasPermission = (permission) => permission !== 'view.invoices';
+    const restrictedInvoice = filterCustomers().map((entry) => entry.id);
+    hasPermission = () => true;
+    customerSearch = 'nonexistent';
+    const emptySearch = renderCustomers();
+    let replacedHtml = '';
+    const countNode = { textContent: '' };
+    document.getElementById = (id) => id === 'customerListTable'
+      ? { replaceWith(node) { replacedHtml = node.html; } }
+      : id === 'customerResultCount' ? countNode : null;
+    document.createElement = () => ({
+      html: '',
+      set innerHTML(value) { this.html = value; },
+      querySelector() { return { html: this.html }; }
+    });
+    const searchInput = Object.assign(new HTMLElement(), { id: 'customerSearch', value: 'Priya', dataset: {}, closest: () => null });
+    listeners.input.forEach((handler) => handler({ target: searchInput }));
+    const liveCount = countNode.textContent;
+    showView('quotes', { syncDrive: false });
+    const clearedOnLeave = customerSearch;
+    return JSON.stringify({ initial, byFormattedPhone, byArea, byQuote, byInvoice, restrictedInvoice, emptySearch, replacedHtml, liveCount, clearedOnLeave });
+  })()`, context));
+
+  assert.match(result.initial, /id="customerSearch"/);
+  assert.match(result.initial, /2 customers/);
+  assert.deepEqual(result.byFormattedPhone, ['c1']);
+  assert.deepEqual(result.byArea, ['c2']);
+  assert.deepEqual(result.byQuote, ['c1']);
+  assert.deepEqual(result.byInvoice, ['c2']);
+  assert.deepEqual(result.restrictedInvoice, []);
+  assert.match(result.emptySearch, /No customers match that search\./);
+  assert.equal(result.liveCount, '1 customer');
+  assert.match(result.replacedHtml, /Ms\. Priya Nair/);
+  assert.doesNotMatch(result.replacedHtml, /Arjun Mehta/);
+  assert.equal(result.clearedOnLeave, '');
+});
+

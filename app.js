@@ -2855,6 +2855,7 @@ let settingsPage = 'studio';
 let selectedAgreementSource = '';
 let quoteSearch = '';
 let invoiceSearch = '';
+let customerSearch = '';
 let sidebarCollapsed = true;
 let utilityNavigationOpen = false;
 let editingCatalogItemId = '';
@@ -4232,6 +4233,7 @@ function showView(view, { preserveSearch = false, syncDrive = true } = {}) {
   }
   if (!preserveSearch && currentView !== 'quotes') quoteSearch = '';
   if (!preserveSearch && currentView !== 'invoices') invoiceSearch = '';
+  if (!preserveSearch && currentView !== 'customers') customerSearch = '';
   if (currentView !== 'customers') {
     currentCustomerId = '';
     editingCustomerId = '';
@@ -5689,22 +5691,25 @@ function renderLedgerReports(report, currency) {
   const amount = (value) => money((value === 0 ? 0 : value) / 100, currency);
   const rows = (types, source, sign = 1) => report.accounts.filter((account) => types.includes(account.type))
     .map((account) => `<tr><td>${escapeHtml(account.name)}</td><td class="text-right">${amount(sign * source.get(account.id))}</td></tr>`).join('');
-  const section = (title, body) => `<section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><tbody>${body}</tbody></table></div></div></section>`;
+  const section = (title, body, foot) => `<section class="section-card"><div class="section-card-heading"><div><h2>${title}</h2></div></div><div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div></div></section>`;
   const line = (label, value) => `<tr><td><strong>${label}</strong></td><td class="text-right"><strong>${amount(value)}</strong></td></tr>`;
   const profit = section(`Profit &amp; loss · ${escapeHtml(ledgerReportStart)} to ${escapeHtml(ledgerReportEnd)}`,
     `<tr><th colspan="2">Income</th></tr>${rows(['income'], report.period, -1)}${line('Total income', report.income)}
-     <tr><th colspan="2">Expenses</th></tr>${rows(['expense'], report.period)}${line('Total expenses', report.expenses)}${line('Net profit / loss', report.profit)}`);
+     <tr><th colspan="2">Expenses</th></tr>${rows(['expense'], report.period)}${line('Total expenses', report.expenses)}`,
+    line('Net profit / loss', report.profit));
   const balance = section(`Balance sheet · as of ${escapeHtml(ledgerReportEnd)}`,
     `<tr><th colspan="2">Assets</th></tr>${rows(['cash', 'asset'], report.balances)}${line('Total assets', report.assets)}
      <tr><th colspan="2">Liabilities</th></tr>${rows(['liability'], report.balances, -1)}${line('Total liabilities', report.liabilities)}
-     <tr><th colspan="2">Equity</th></tr>${rows(['equity'], report.balances, -1)}${line('Cumulative earnings', report.earnings)}${line('Total equity', report.equity)}${line('Liabilities and equity', report.liabilities + report.equity)}${line('Difference (should be zero)', report.assets - report.liabilities - report.equity)}`);
+     <tr><th colspan="2">Equity</th></tr>${rows(['equity'], report.balances, -1)}${line('Cumulative earnings', report.earnings)}${line('Total equity', report.equity)}`,
+    `${line('Liabilities and equity', report.liabilities + report.equity)}${line('Difference (should be zero)', report.assets - report.liabilities - report.equity)}`);
   const flowRows = LEDGER_CASH_FLOWS.map((type) => {
     const label = type[0].toUpperCase() + type.slice(1);
     const group = report.cashFlow[type];
     return `<tr><th colspan="2">${label} activities</th></tr>${line('Cash receipts', group.receipts)}${line('Cash payments', -group.payments)}${line(`Net ${type} cash flow`, group.receipts - group.payments)}`;
   }).join('');
   const flow = section(`Cash flow (direct) · ${escapeHtml(ledgerReportStart)} to ${escapeHtml(ledgerReportEnd)}`,
-    `${line('Opening cash and bank', report.openingCash)}${flowRows}${line('Net cash movement', report.closingCash - report.openingCash)}${line('Closing cash and bank', report.closingCash)}`);
+    `${line('Opening cash and bank', report.openingCash)}${flowRows}${line('Net cash movement', report.closingCash - report.openingCash)}`,
+    line('Closing cash and bank', report.closingCash));
   return `<div class="settings-stack">${profit}${balance}${flow}</div>`;
 }
 
@@ -5865,6 +5870,7 @@ function renderCashbook() {
       <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table">
         <thead><tr><th>Date</th><th>Type</th><th>Category / description</th><th>Party</th><th>Method / reference</th><th class="text-right">Amount</th><th></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="7">No cashbook entries ${cashbookPeriod.preset === 'all' ? 'yet' : 'for this period'}.</td></tr>`}</tbody>
+        ${entries.length ? `<tfoot><tr><td colspan="5">Total (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'})</td><td class="text-right">${money(totals.netCents / 100)}</td><td></td></tr></tfoot>` : ''}
       </table></div></div>
     </section>`;
 }
@@ -8181,8 +8187,8 @@ function renderBookkeepingReport(tab, period) {
   const { book } = data;
   const names = new Map(book.accounts.map((account) => [account.id, account.name]));
   names.set(BOOK_OWNER_ACCOUNT_ID, BOOK_OWNER_MODE);
-  const sum = (items) => {
-    const total = items.reduce((result, item) => result + item.amountCents, 0);
+  const sum = (items, key = 'amountCents') => {
+    const total = items.reduce((result, item) => result + item[key], 0);
     if (!Number.isSafeInteger(total)) throw new Error('Bookkeeping totals exceed the supported precision.');
     return total;
   };
@@ -8195,8 +8201,8 @@ function renderBookkeepingReport(tab, period) {
   const invoiceCells = (row) => `<td>${escapeHtml(canInvoices ? row.number : 'Invoice')}</td><td>${escapeHtml(canInvoices ? row.party || '—' : '—')}</td><td>${escapeHtml(row.linked ? (canProjects && row.projectName) || 'Linked project' : 'No project yet')}</td>`;
   const payable = data.billRows.reduce((total, bill) => total + bill.dueCents, 0);
   const usesWork = ['income', 'liabilities', 'profit-loss', 'balance-sheet'].includes(tab);
-  const table = (rows, headers = '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>') =>
-    `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${(headers.match(/<th>/g) || []).length}">No entries for this period.</td></tr>`}</tbody></table></div>`;
+  const table = (rows, headers = '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th>', foot = '') =>
+    `<div class="report-table-wrap"><table class="project-invoice-table"><thead><tr>${headers}</tr></thead><tbody>${rows || `<tr><td colspan="${(headers.match(/<th>/g) || []).length}">No entries for this period.</td></tr>`}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ''}</table></div>`;
   const otherCurrencies = state.invoices.some((invoice) => invoice.snapshot.companyDetails.currency !== book.currency);
   const warnings = [
     ...(data.unallocated.length ? [`${data.unallocated.length} invoice payment(s) are unallocated; account balances are incomplete.`] : []),
@@ -8213,44 +8219,56 @@ function renderBookkeepingReport(tab, period) {
     if (tab === 'collection') {
       title = 'Collection';
       content = `<p>Invoice payments received on or after the opening date, plus independent project receipts retained in Owner account. Other independent project payments are not included. Owner-account receipts count as collected and as owner withdrawals, not business cash.</p>${table(data.periodReceipts.map((item) =>
-        `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.party || '—' : '—')}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.number : 'Invoice payment')}</td><td>${escapeHtml(names.get(item.accountId) || 'Unallocated')}</td><td>${format(item.amountCents)}</td></tr>`).join(''))}
+        `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.party || '—' : '—')}</td><td>${escapeHtml(hasPermission('view.invoices') ? item.number : 'Invoice payment')}</td><td>${escapeHtml(names.get(item.accountId) || 'Unallocated')}</td><td>${format(item.amountCents)}</td></tr>`).join(''),
+        undefined, `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(data.collectionsCents)}</strong></td></tr>`)}
         <p><strong>Total collected: ${format(data.collectionsCents)}</strong></p>`;
     } else if (tab === 'deposits') {
       title = 'Deposits and balances';
+      const depositsTotal = sum(book.accounts.map((account) => ({ amountCents: data.balances.get(account.id) || 0 })));
       content = `<p>Account balances as of ${escapeHtml(through)}. Transfers between accounts are not income.</p>${table(book.accounts.map((account) =>
-        `<tr><td>${escapeHtml(account.name)}</td><td>${format(data.balances.get(account.id))}</td></tr>`).join(''), '<th>Account</th><th>Balance</th>')}`;
+        `<tr><td>${escapeHtml(account.name)}</td><td>${format(data.balances.get(account.id))}</td></tr>`).join(''), '<th>Account</th><th>Balance</th>',
+        `<tr><td><strong>Total</strong></td><td><strong>${format(depositsTotal)}</strong></td></tr>`)}`;
     } else if (tab === 'spending') {
       title = 'Spending';
       const categories = spendingByLedger(data.spending, false).map(([label, total]) =>
         `<tr><td>${escapeHtml(label)}</td><td>${format(total)}</td></tr>`).join('');
       content = `<p>Expenses paid in the selected period, separated by ledger account, project and bank or cash account.</p>
         <div class="spending-report-chart">${renderSpendingPie(spendingByLedger(data.spending), book.currency)}</div>
-        ${table(categories, '<th>Expense ledger account</th><th>Total paid</th>')}
-        ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>')}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
+        ${table(categories, '<th>Expense ledger account</th><th>Total paid</th>', `<tr><td><strong>Total</strong></td><td><strong>${format(data.spendingCents)}</strong></td></tr>`)}
+        ${table(itemRows(data.spending, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>',
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(data.spendingCents)}</strong></td><td colspan="2"></td></tr>`)}<p><strong>Total spending: ${format(data.spendingCents)}</strong></p>`;
     } else if (tab === 'income') {
       title = 'Income';
-      const rows = data.customerRows.filter((row) => row.totalCents || row.periodEarnedCents).map((row) =>
+      const customerIncomeRows = data.customerRows.filter((row) => row.totalCents || row.periodEarnedCents);
+      const rows = customerIncomeRows.map((row) =>
         `<tr>${invoiceCells(row)}<td>${format(row.totalCents)}</td><td>${row.workPercent}%</td><td>${format(row.earnedCents)}</td><td>${format(row.periodEarnedCents)}</td></tr>`).join('');
       content = `<p>Customer income is counted as work is completed: invoice total × work % recorded on the linked project. Money received before the work is done is a customer advance, shown under Liabilities.</p>
-        ${table(rows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Invoice total</th><th>Work done</th><th>Income to date</th><th>Income in period</th>')}
+        ${table(rows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Invoice total</th><th>Work done</th><th>Income to date</th><th>Income in period</th>',
+          `<tr><td colspan="3"><strong>Total</strong></td><td><strong>${format(sum(customerIncomeRows, 'totalCents'))}</strong></td><td>—</td><td><strong>${format(sum(customerIncomeRows, 'earnedCents'))}</strong></td><td><strong>${format(data.customerIncomeCents)}</strong></td></tr>`)}
         <p><strong>Customer income in period: ${format(data.customerIncomeCents)}</strong></p>
-        <h3>Other income</h3>${table(itemRows(data.otherIncome, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>')}
+        <h3>Other income</h3>${table(itemRows(data.otherIncome, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Project</th>',
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(data.otherIncomeCents)}</strong></td><td colspan="2"></td></tr>`)}
         <p><strong>Other income in period: ${format(data.otherIncomeCents)}</strong></p>
         <p><strong>Total income in period: ${format(data.customerIncomeCents + data.otherIncomeCents)}</strong></p>`;
     } else if (tab === 'liabilities') {
       title = 'Liabilities';
-      const advanceRows = data.customerRows.filter((row) => row.advanceCents).map((row) =>
+      const advanceItems = data.customerRows.filter((row) => row.advanceCents);
+      const advanceRows = advanceItems.map((row) =>
         `<tr>${invoiceCells(row)}<td>${format(row.receivedCents)}</td><td>${format(row.earnedCents)}</td><td>${format(row.advanceCents)}</td></tr>`).join('');
       const movements = data.periodEntries.filter((entry) => ['liability-in', 'liability-out'].includes(entry.type));
       content = `<p>What the business owes as of ${escapeHtml(through)}. A customer advance is money received on an invoice before that much work is done; it reduces as the project's work % is recorded.</p>
         <div class="stat-grid">${[['Customer advances', data.customerAdvances], ['Vendor bills due', payable], ['Other liabilities', data.liabilitiesCents],
           ['Total liabilities', data.customerAdvances + payable + data.liabilitiesCents]].map(([label, cents]) =>
           `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${format(cents)}</div></div></article>`).join('')}</div>
-        <h3>Customer advances</h3>${table(advanceRows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Received</th><th>Value of work done</th><th>Advance held</th>')}
-        ${data.ownerProjectReceipts.length ? `<h3>Independent project advances retained by owner</h3>${table(itemRows(data.ownerProjectReceipts))}
+        <h3>Customer advances</h3>${table(advanceRows, '<th>Invoice</th><th>Customer</th><th>Project</th><th>Received</th><th>Value of work done</th><th>Advance held</th>',
+          `<tr><td colspan="3"><strong>Total</strong></td><td><strong>${format(sum(advanceItems, 'receivedCents'))}</strong></td><td><strong>${format(sum(advanceItems, 'earnedCents'))}</strong></td><td><strong>${format(sum(advanceItems, 'advanceCents'))}</strong></td></tr>`)}
+        ${data.ownerProjectReceipts.length ? `<h3>Independent project advances retained by owner</h3>${table(itemRows(data.ownerProjectReceipts), undefined,
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(sum(data.ownerProjectReceipts))}</strong></td></tr>`)}
           <p class="field-help">These receipts remain customer advances until the project is linked to an invoice. They also count as owner withdrawals; business bank balances are unchanged.</p>` : ''}
-        <h3>Liability ledger accounts</h3>${table(data.liabilities.map((entry) => `<tr><td>${escapeHtml(entry.name)}</td><td>${format(entry.balanceCents)}</td></tr>`).join(''), '<th>Ledger account</th><th>Balance owed</th>')}
-        <h3>Liability entries in period</h3>${table(itemRows(movements, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Movement</th>')}
+        <h3>Liability ledger accounts</h3>${table(data.liabilities.map((entry) => `<tr><td>${escapeHtml(entry.name)}</td><td>${format(entry.balanceCents)}</td></tr>`).join(''), '<th>Ledger account</th><th>Balance owed</th>',
+          `<tr><td><strong>Total</strong></td><td><strong>${format(data.liabilitiesCents)}</strong></td></tr>`)}
+        <h3>Liability entries in period</h3>${table(itemRows(movements, true), '<th>Date</th><th>Name</th><th>Details</th><th>Account</th><th>Amount</th><th>Ledger account</th><th>Movement</th>',
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(sum(movements))}</strong></td><td colspan="2"></td></tr>`)}
         <p class="field-help">Vendor bills due are listed in the Vendors report.</p>`;
     } else if (tab === 'vendors') {
       title = 'Vendor payments by project';
@@ -8261,8 +8279,10 @@ function renderBookkeepingReport(tab, period) {
         <div class="stat-grid"><article class="stat-card"><div><div class="stat-label">Total payment made</div><div class="stat-value">${format(report.totals.paid)}</div></div></article>
         <article class="stat-card"><div><div class="stat-label">Total pending</div><div class="stat-value">${format(report.totals.pending)}</div></div></article>
         <article class="stat-card"><div><div class="stat-label">Payments in period</div><div class="stat-value">${format(report.totals.periodPaid)}</div></div></article></div>
-        ${table(rows, '<th>Vendor</th><th>Project</th><th>Bills / direct expenses</th><th>Paid to date</th><th>Pending</th><th>Paid in period</th>')}
-        <h3>Payments by account and project</h3>${table(accountRows, '<th>Vendor</th><th>Project</th><th>Account</th><th>Paid to date</th><th>Paid in period</th>')}
+        ${table(rows, '<th>Vendor</th><th>Project</th><th>Bills / direct expenses</th><th>Paid to date</th><th>Pending</th><th>Paid in period</th>',
+          `<tr><td colspan="2"><strong>Total</strong></td><td><strong>${format(report.totals.billed)}</strong></td><td><strong>${format(report.totals.paid)}</strong></td><td><strong>${format(report.totals.pending)}</strong></td><td><strong>${format(report.totals.periodPaid)}</strong></td></tr>`)}
+        <h3>Payments by account and project</h3>${table(accountRows, '<th>Vendor</th><th>Project</th><th>Account</th><th>Paid to date</th><th>Paid in period</th>',
+          `<tr><td colspan="3"><strong>Total</strong></td><td><strong>${format(sum(report.accounts, 'paid'))}</strong></td><td><strong>${format(sum(report.accounts, 'periodPaid'))}</strong></td></tr>`)}
         <p class="field-help">Unmapped historical entries remain Unassigned. For a legacy bill, pending remains on its original unassigned bill; newly mapped payments appear against their selected project. Corrections and reversals restate earlier reports.</p>`;
     } else if (tab === 'profit-loss') {
       title = 'Profit & loss';
@@ -8297,9 +8317,9 @@ function renderBookkeepingReport(tab, period) {
         ]),
         ...(data.depreciationCents ? [line('Depreciation on assets', data.depreciationCents)] : []),
         ...(data.assetLossCents ? [line('Loss on sale / write-off of assets', data.assetLossCents)] : []),
-        line('Total expenses', expenses, true),
-        line(income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, true)
+        line('Total expenses', expenses, true)
       ].join('');
+      const profitFoot = line(income - expenses >= 0 ? 'Net profit' : 'Net loss', income - expenses, true);
       const monthly = bookkeepingMonthlyProfit(state, period, through);
       const expenseBars = [['Vendor bills', data.billExpenseCents], ...[...groups.values()].map((group) => [group.label, group.total]), ['Depreciation', data.depreciationCents], ['Asset losses', data.assetLossCents]]
         .filter(([, cents]) => cents).sort((a, b) => b[1] - a[1]);
@@ -8310,13 +8330,15 @@ function renderBookkeepingReport(tab, period) {
       </div>`;
       content = `<p>Income is counted when work is completed, not when money arrives. Vendor bills are costs on their bill date; paying a bill only reduces vendor dues. Other expenses are counted when paid. Asset purchases are not expenses: their cost is spread over their useful life as depreciation. Amounts include tax. Owner transactions, transfers and liability entries are excluded. This is a management report, not a statutory or tax statement.</p>
         ${charts}
-        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody><tfoot>${profitFoot}</tfoot></table></div>
         <p class="field-help">Direct expenses use each ledger account's current header, including in past periods. Vendor bills, depreciation and asset losses remain separate. Money received from customers in this period: ${format(data.collectionsCents)}. Any part received ahead of the work is held as a customer advance (liability), not income. Bills dated before the bookkeeping opening date and Old project dues are earlier years' costs, so they appear only on the balance sheet.</p>`;
     } else if (tab === 'owners') {
       title = 'Owners';
       content = `<p>Includes manual owner transactions and automatic equity movements from Owner account. Personal payments are contributions; money received and retained personally is a withdrawal. Do not record the automatic movements again.</p>
-        <h3>Contributions: ${format(data.ownerContributionCents)}</h3>${table(itemRows(data.ownerContributions))}
-        <h3>Withdrawals: ${format(data.ownerWithdrawalCents)}</h3>${table(itemRows(data.ownerWithdrawals))}`;
+        <h3>Contributions: ${format(data.ownerContributionCents)}</h3>${table(itemRows(data.ownerContributions), undefined,
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(data.ownerContributionCents)}</strong></td></tr>`)}
+        <h3>Withdrawals: ${format(data.ownerWithdrawalCents)}</h3>${table(itemRows(data.ownerWithdrawals), undefined,
+          `<tr><td colspan="4"><strong>Total</strong></td><td><strong>${format(data.ownerWithdrawalCents)}</strong></td></tr>`)}`;
     } else if (tab === 'balance-sheet') {
       title = 'Balance sheet';
       // Equity always uses everything since the opening date, whatever report period is selected.
@@ -8362,9 +8384,9 @@ function renderBookkeepingReport(tab, period) {
         section('Owner equity', [line(`Opening capital (as of ${escapeHtml(book.openingDate)})`, openingCapital),
           line('Owner contributions', ownerIn), line('Owner withdrawals', -ownerOut),
           ...(all.oldDuesAfterOpeningCents ? [line('Old project dues recorded after opening (earlier years\' costs)', -all.oldDuesAfterOpeningCents)] : []),
-          line(`Profit / loss since ${escapeHtml(book.openingDate)}`, profit), line('Total equity', equity, true)]),
-        line('Total liabilities and equity', liabilities + equity, true)
+          line(`Profit / loss since ${escapeHtml(book.openingDate)}`, profit), line('Total equity', equity, true)])
       ].join('');
+      const balanceFoot = line('Total liabilities and equity', liabilities + equity, true);
       const assetParts = [['Current assets', currentAssets], ['Non-current assets', all.assetBookCents]];
       const fundingParts = [['Current liabilities', currentLiabilities], ['Unclassified liabilities', all.liabilitiesCents], ['Owner equity', equity]];
       const positive = (parts) => parts.reduce((total, [, cents]) => total + Math.max(0, cents), 0);
@@ -8381,7 +8403,7 @@ function renderBookkeepingReport(tab, period) {
         <p class="field-help">Automatic report grouping: bank/cash balances and dues for completed work are current assets; Asset ledger accounts are non-current assets. Vendor dues and customer advances are current liabilities. Loans and other liabilities remain unclassified because repayment dates are not recorded; no non-current liability amount is assumed. This grouping assumes normal operating-cycle settlement and long-term use of assets; deposit maturity and restricted bank balances are not recorded. No transactions or Settings are changed.</p>
         <p class="${difference ? 'report-notice' : 'field-help'}" role="status">${difference ? `Not balanced: difference of ${format(difference)}. Usually caused by unallocated or undated invoice payments; open the invoice and choose the received-in account on each payment.` : 'Balanced ✔ Assets equal liabilities plus equity.'}</p>
         ${charts}
-        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Item</th><th>Amount</th></tr></thead><tbody>${rows}</tbody><tfoot>${balanceFoot}</tfoot></table></div>
         <p class="field-help">Invoice balance still to be received (payment pending): ${format(all.receivables)}. This includes work not yet done, so it is not an asset yet.</p>`;
     }
   } catch (error) {
@@ -8433,13 +8455,26 @@ function renderReports() {
     }
   }
   const currencyRows = [...invoiceGroups].map(([currency, group]) => `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.invoiceTotal / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('');
+  const currencyFoot = invoiceGroups.size
+    ? [...invoiceGroups].map(([currency, group]) => `<tr><td><strong>${invoiceGroups.size > 1 ? `Total (${escapeHtml(currency)})` : 'Total'}</strong></td><td><strong>${group.count}</strong></td><td><strong>${money(group.invoiceTotal / 100, currency)}</strong></td><td><strong>${money(group.received / 100, currency)}</strong></td><td><strong>${money(group.due / 100, currency)}</strong></td><td><strong>${money(group.credit / 100, currency)}</strong></td></tr>`).join('')
+    : `<tr><td><strong>Total</strong></td><td><strong>0</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td></tr>`;
   const customerRows = [...customerGroups.values()].map((group) => `<tr><td>${escapeHtml(group.name)}</td><td>${escapeHtml(group.currency)}</td><td>${group.count}</td><td>${money(group.invoiceTotal / 100, group.currency)}</td><td>${money(group.received / 100, group.currency)}</td><td>${money(group.due / 100, group.currency)}</td><td>${money(group.credit / 100, group.currency)}</td></tr>`).join('');
-  const converted = canQuotes && canInvoices
-    ? quotes.filter((quote) => state.invoices.some((invoice) => invoice.quoteId === quote.id)).length
-    : 0;
+  const customerFoot = invoiceGroups.size
+    ? [...invoiceGroups].map(([currency, group]) => `<tr><td><strong>Total</strong></td><td><strong>${escapeHtml(currency)}</strong></td><td><strong>${group.count}</strong></td><td><strong>${money(group.invoiceTotal / 100, currency)}</strong></td><td><strong>${money(group.received / 100, currency)}</strong></td><td><strong>${money(group.due / 100, currency)}</strong></td><td><strong>${money(group.credit / 100, currency)}</strong></td></tr>`).join('')
+    : `<tr><td><strong>Total</strong></td><td><strong>${escapeHtml(state.settings.currency)}</strong></td><td><strong>0</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td></tr>`;
+  const savedQuotes = quotes.filter((quote) => quote.status === 'saved');
+  const draftQuotes = quotes.filter((quote) => quote.status !== 'saved');
+  const countConverted = (list) => canInvoices ? list.filter((quote) => state.invoices.some((invoice) => invoice.quoteId === quote.id)).length : 0;
+  const savedConverted = countConverted(savedQuotes);
+  const draftConverted = countConverted(draftQuotes);
+  const converted = savedConverted + draftConverted;
   const projectFinances = canProjects ? projectFinancialGroups(projects) : null;
   const projectRows = projectFinances ? [...projectFinances.groups].map(([currency, group]) =>
     `<tr><td>${escapeHtml(currency)}</td><td>${group.count}</td><td>${money(group.budget / 100, currency)}</td><td>${money(group.received / 100, currency)}</td><td>${money(group.workValue / 100, currency)}</td><td>${money(group.advance / 100, currency)}</td><td>${money(group.due / 100, currency)}</td><td>${money(group.credit / 100, currency)}</td></tr>`).join('') : '';
+  const projectFoot = projectFinances && projectFinances.groups.size
+    ? [...projectFinances.groups].map(([currency, group]) =>
+      `<tr><td><strong>${projectFinances.groups.size > 1 ? `Total (${escapeHtml(currency)})` : 'Total'}</strong></td><td><strong>${group.count}</strong></td><td><strong>${money(group.budget / 100, currency)}</strong></td><td><strong>${money(group.received / 100, currency)}</strong></td><td><strong>${money(group.workValue / 100, currency)}</strong></td><td><strong>${money(group.advance / 100, currency)}</strong></td><td><strong>${money(group.due / 100, currency)}</strong></td><td><strong>${money(group.credit / 100, currency)}</strong></td></tr>`).join('')
+    : `<tr><td><strong>Total</strong></td><td><strong>0</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td><td><strong>${money(0)}</strong></td></tr>`;
   return `<div class="page-heading"><div><p class="eyebrow">Business overview</p><h1>Reports</h1><p>Figures are based on current saved records and balances.</p></div></div>
     ${state.sampleData ? '<p class="report-notice"><strong>Sample data:</strong> These records are fictional and must not be sent as real business documents.</p>' : ''}
     <nav class="accounting-tabs" aria-label="Report sections">${reportTabs.map(([id, label]) =>
@@ -8452,15 +8487,19 @@ function renderReports() {
     ${financialReport ? renderBookkeepingReport(businessReportTab, businessReportPeriod) : ''}
     <div class="settings-stack">
       ${canInvoices && businessReportTab === 'invoices' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Invoice sales, payments and balances</h2><p>Current invoice versions only; currencies are not combined. Balances and credits are summed per invoice.</p></div></div>
-        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${currencyRows || '<tr><td colspan="6">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${currencyRows || '<tr><td colspan="6">No invoices yet.</td></tr>'}</tbody><tfoot>${currencyFoot}</tfoot></table></div></div></section>` : ''}
       ${canInvoices && canCustomers && businessReportTab === 'customers' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Customer-wise sales and balances</h2><p>Invoices without a linked customer or a unique phone match are shown separately.</p></div></div>
-        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Customer</th><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${customerRows || '<tr><td colspan="7">No invoices yet.</td></tr>'}</tbody></table></div></div></section>` : ''}
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Customer</th><th>Currency</th><th>Invoices</th><th>Invoiced</th><th>Received</th><th>Due</th><th>Credit</th></tr></thead><tbody>${customerRows || '<tr><td colspan="7">No invoices yet.</td></tr>'}</tbody><tfoot>${customerFoot}</tfoot></table></div></div></section>` : ''}
       ${canQuotes && businessReportTab === 'quotations' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Quotation pipeline and conversion</h2><p>Conversion means a quotation has a linked invoice, including draft quotations.</p></div></div><div class="section-card-body">
-        <p>Total quotations: <strong>${quotes.length}</strong> · Saved: <strong>${quotes.filter((quote) => quote.status === 'saved').length}</strong> · Draft: <strong>${quotes.filter((quote) => quote.status !== 'saved').length}</strong></p>
+        <p>Total quotations: <strong>${quotes.length}</strong> · Saved: <strong>${savedQuotes.length}</strong> · Draft: <strong>${draftQuotes.length}</strong></p>
         ${canInvoices ? `<p>Invoiced: <strong>${converted}</strong> · Conversion: <strong>${quotes.length ? Math.round(converted / quotes.length * 100) : 0}%</strong></p>` : ''}
+        <div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Status</th><th>Quotations</th>${canInvoices ? '<th>Converted</th><th>Conversion</th>' : ''}</tr></thead><tbody>
+          <tr><td>Saved</td><td>${savedQuotes.length}</td>${canInvoices ? `<td>${savedConverted}</td><td>${savedQuotes.length ? Math.round(savedConverted / savedQuotes.length * 100) : 0}%</td>` : ''}</tr>
+          <tr><td>Draft</td><td>${draftQuotes.length}</td>${canInvoices ? `<td>${draftConverted}</td><td>${draftQuotes.length ? Math.round(draftConverted / draftQuotes.length * 100) : 0}%</td>` : ''}</tr>
+        </tbody><tfoot><tr><td><strong>Total</strong></td><td><strong>${quotes.length}</strong></td>${canInvoices ? `<td><strong>${converted}</strong></td><td><strong>${quotes.length ? Math.round(converted / quotes.length * 100) : 0}%</strong></td>` : ''}</tr></tfoot></table></div>
       </div></section>` : ''}
       ${canProjects && businessReportTab === 'projects' ? `<section class="section-card"><div class="section-card-heading"><div><h2>Project work and balances</h2><p>Linked projects use invoice totals and payments; independent projects use their own payment list and may overlap invoice payments. Value of work done is the project value × recorded work %; advance held is money received ahead of that work. Do not add project figures to invoice figures.</p></div></div>
-        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Project value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="8">No available project financials.</td></tr>'}</tbody></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
+        <div class="section-card-body"><div class="report-table-wrap"><table class="project-invoice-table"><thead><tr><th>Currency</th><th>Projects</th><th>Project value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Credit</th></tr></thead><tbody>${projectRows || '<tr><td colspan="8">No available project financials.</td></tr>'}</tbody><tfoot>${projectFoot}</tfoot></table></div>${projectFinances.unavailable ? `<p class="field-help">${projectFinances.unavailable} linked project${projectFinances.unavailable === 1 ? '' : 's'} excluded because the invoice is unavailable, restricted, or linked to multiple projects.</p>` : ''}</div></section>` : ''}
     </div>`;
 }
 
@@ -10388,6 +10427,7 @@ function renderInvoicePayments(invoice) {
         <table class="project-invoice-table invoice-payment-table">
           <thead><tr><th>Date</th><th>Mode</th>${book ? '<th>Account</th>' : ''}<th class="text-right">Amount received</th><th>Receipt note</th>${showActions ? '<th>Action</th>' : ''}</tr></thead>
           <tbody>${rows || `<tr><td colspan="${columns}" class="project-invoice-empty">No payments recorded.</td></tr>`}</tbody>
+          ${rows ? `<tfoot><tr><td colspan="${book ? 3 : 2}">Total received</td><td class="text-right">${money(totals.received, invoice.snapshot.companyDetails.currency)}</td><td colspan="${showActions ? 2 : 1}"></td></tr></tfoot>` : ''}
         </table>
       </div>
     </div>
@@ -10486,13 +10526,47 @@ function renderCustomerPicker(customerId, customerName = '') {
   </div>`;
 }
 
+function filterCustomers() {
+  const query = customerSearch.trim().toLowerCase();
+  if (!query) return state.customers;
+  const phoneQuery = customerPhoneKey(customerSearch);
+  const canQuotes = hasPermission('view.quotes');
+  const canInvoices = hasPermission('view.invoices');
+  return state.customers.filter((customer) => {
+    const linkedQuotes = canQuotes
+      ? state.quotes.filter((quote) => customerForDocument(quote)?.id === customer.id)
+        .map((quote) => `${quote.number} ${quote.projectName}`).join(' ')
+      : '';
+    const linkedInvoices = canInvoices
+      ? state.invoices.filter((invoice) => customerForDocument(invoice.snapshot)?.id === customer.id)
+        .map((invoice) => `${invoice.number} ${invoice.projectName}`).join(' ')
+      : '';
+    const text = [customer.name, customer.phone, customer.email, customer.address, customer.googleLocation, linkedQuotes, linkedInvoices]
+      .join(' ').toLowerCase();
+    return text.includes(query) || Boolean(phoneQuery && customerPhoneKey(customer.phone).includes(phoneQuery));
+  });
+}
+
+function renderCustomerList(matches = filterCustomers(), canDelete = hasPermission('customers.edit') && hasPermission(ACTION_PERMISSIONS['delete-customer'])) {
+  return `<div id="customerListTable">${matches.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${matches.map((entry) =>
+    `<tr data-phone-tel="${escapeHtml(entry.phone || '')}"><td>${escapeHtml(entry.name || 'Customer')}${entry.address ? `<span class="field-help">${escapeHtml(entry.address)}</span>` : ''}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
+      ${hasPermission('customers.edit') ? `<button class="table-action" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Edit customer ${escapeHtml(entry.name || 'Customer')}">Edit</button>` : ''}
+      ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
+  ).join('')}</tbody></table></div>` : `<div class="search-empty">${state.customers.length ? 'No customers match that search.' : 'No customers yet. Add a customer to get started.'}</div>`}</div>`;
+}
+
 function renderCustomers() {
   const customer = state.customers.find((entry) => entry.id === currentCustomerId);
   const editing = state.customers.find((entry) => entry.id === editingCustomerId);
   const location = customer ? googleMapsUrl(customer.googleLocation) : '';
   const canDelete = hasPermission('customers.edit') && hasPermission(ACTION_PERMISSIONS['delete-customer']);
+  const matches = filterCustomers();
   return `<div class="page-heading"><div><p class="eyebrow">Contacts and sales history</p><h1>Customers</h1><p>Manage customer details and view their sales statement.</p></div>
     <button class="button button-primary" type="button" data-action="new-customer">+ Add customer</button></div>
+    <div class="toolbar">
+      <label class="search-field"><span class="field-label" hidden>Search customers</span><input class="form-control" id="customerSearch" type="search" placeholder="Search customers by name, phone, email or area…" value="${escapeHtml(customerSearch)}" aria-label="Search customers" autocomplete="off"></label>
+      <span class="field-help" id="customerResultCount">${matches.length} ${matches.length === 1 ? 'customer' : 'customers'}</span>
+    </div>
     ${editingCustomerId ? `<section class="section-card"><div class="section-card-heading"><h2>${editing ? 'Edit customer' : 'New customer'}</h2></div>
       <form id="customerForm" class="section-card-body">${customerFields(editing)}
         <div class="lead-form-actions"><span class="lead-action-spacer"></span><button class="button" type="button" data-action="cancel-customer-edit">Cancel</button><button class="button button-primary" type="submit">Save customer</button></div>
@@ -10507,11 +10581,7 @@ function renderCustomers() {
         ${renderCustomerStatement(customer)}
       </div></section>` : ''}
     <section class="section-card"><div class="section-card-heading"><h2>Customer list</h2></div>
-      ${state.customers.length ? `<div class="quote-table-wrap"><table class="list-table"><thead><tr><th>Name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>${state.customers.map((entry) =>
-        `<tr data-phone-tel="${escapeHtml(entry.phone || '')}"><td>${escapeHtml(entry.name || 'Customer')}</td><td>${escapeHtml(entry.phone)}</td><td class="mobile-cell-wide">${escapeHtml(entry.email || '—')}</td><td><div class="table-actions"><button class="table-action" type="button" data-action="open-customer" data-customer-id="${escapeHtml(entry.id)}">Open statement</button>
-          ${hasPermission('customers.edit') ? `<button class="table-action" type="button" data-action="edit-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Edit customer ${escapeHtml(entry.name || 'Customer')}">Edit</button>` : ''}
-          ${canDelete ? `<button class="table-action table-action-danger" type="button" data-action="delete-customer" data-customer-id="${escapeHtml(entry.id)}" aria-label="Delete customer ${escapeHtml(entry.name || 'Customer')}">Delete customer</button>` : ''}</div></td></tr>`
-      ).join('')}</tbody></table></div>` : '<div class="search-empty">No customers yet. Add a customer to get started.</div>'}</section>`;
+      ${renderCustomerList(matches, canDelete)}</section>`;
 }
 
 function renderCustomerStatement(customer) {
@@ -12228,11 +12298,17 @@ function renderProjectRow({ project, finance, progress, position, overdue }) {
   const mapUrl = googleMapsUrl(project.googleLocation);
   const receivedPercent = projectReceivedPercent(finance);
   const amounts = finance
-    ? [finance.budget, finance.received, position.workValue, position.advance, position.pending]
-      .map((value) => `<td class="project-invoice-amount">${format(value)}</td>`).join('')
-    : `<td colspan="5">${escapeHtml(projectFinancialIssue(project))}</td>`;
+    ? [
+      format(finance.budget),
+      project.internalCostEstimate != null ? format(project.internalCostEstimate) : '—',
+      format(finance.received),
+      format(position.workValue),
+      format(position.advance),
+      format(position.pending)
+    ].map((value) => `<td class="project-invoice-amount">${value}</td>`).join('')
+    : `<td colspan="6">${escapeHtml(projectFinancialIssue(project))}</td>`;
   return `<tr data-phone-tel="${escapeHtml(project.phone || '')}">
-    <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div>${project.internalCostEstimate != null ? `<div class="field-help">Estimated cost: ${money(project.internalCostEstimate, finance?.currency || state.settings.currency)}</div>` : ''}</td>
+    <td><strong>${escapeHtml(project.name)}</strong><div class="field-help">${escapeHtml(project.clientName)}${project.phone ? ` / ${escapeHtml(project.phone)}` : ''}${finance?.invoice ? ` / Invoice ${escapeHtml(finance.invoice.number)}` : ''}</div></td>
     <td><span class="project-phase-badge">${escapeHtml(progress.label)}</span>${project.status === 'on_hold' ? ' <span class="project-risk-badge">On hold</span>' : ''}${pendingMilestoneRequest(project) ? ` <span class="project-pending-badge" title="Waiting for Super admin approval">Pending approval: ${escapeHtml(pendingMilestoneRequest(project).milestoneLabel)}</span>` : ''}</td>
     <td><div class="project-work-cell" role="img" aria-label="${progress.workPercent}% of work completed"><div class="project-milestone-track"><i style="width:${progress.workPercent}%"></i></div><strong>${progress.workPercent}%</strong></div></td>
     <td>${receivedPercent === null ? '<span aria-label="Payment percentage unavailable">—</span>' : `<div class="project-work-cell" role="img" aria-label="${receivedPercent}% of ${finance.invoice ? 'invoice' : 'project'} value received"><div class="project-milestone-track project-received-track"><i style="width:${Math.min(100, receivedPercent)}%"></i></div><strong>${receivedPercent}%</strong></div>`}</td>
@@ -12413,11 +12489,12 @@ function renderProjectList(matches = filterProjects()) {
   }
   const entries = projectOverviewData(matches);
   const totals = new Map();
-  for (const { finance, position } of entries) {
+  for (const { project, finance, position } of entries) {
     if (!finance) continue;
-    const group = totals.get(finance.currency) || { count: 0, contract: 0, received: 0, workValue: 0, advance: 0, pending: 0 };
+    const group = totals.get(finance.currency) || { count: 0, contract: 0, estimatedCost: 0, received: 0, workValue: 0, advance: 0, pending: 0 };
     group.count += 1;
     group.contract += Math.round(finance.budget * 100);
+    group.estimatedCost += project.internalCostEstimate != null ? Math.round(project.internalCostEstimate * 100) : 0;
     group.received += Math.round(finance.received * 100);
     group.workValue += Math.round(position.workValue * 100);
     group.advance += Math.round(position.advance * 100);
@@ -12428,10 +12505,10 @@ function renderProjectList(matches = filterProjects()) {
   const unavailable = entries.filter((entry) => !entry.finance).length;
   return `<div class="project-portfolio" id="projectListTable">
     <div class="report-table-wrap"><table class="project-invoice-table project-portfolio-table">
-      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target date</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Project</th><th>Milestone</th><th>Work done</th><th>Payment received %</th><th>Invoice value</th><th>Estimated project cost (${escapeHtml(state.settings.currency)})</th><th>Received</th><th>Value of work done</th><th>Advance held</th><th>Payment pending</th><th>Target date</th><th>Actions</th></tr></thead>
       <tbody>${entries.map(renderProjectRow).join('')}</tbody>
       <tfoot>${[...totals].map(([currency, group]) => `<tr><td colspan="4">Total ${escapeHtml(currency)} / ${group.count} ${group.count === 1 ? 'project' : 'projects'}</td>${
-        [group.contract, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
+        [group.contract, group.estimatedCost, group.received, group.workValue, group.advance, group.pending].map((cents) => `<td class="project-invoice-amount">${money(cents / 100, currency)}</td>`).join('')}<td colspan="2"></td></tr>`).join('')}</tfoot>
     </table></div>
     ${unavailable ? `<p class="report-notice">${unavailable} ${unavailable === 1 ? 'project has' : 'projects have'} no money figures because the linked invoice is unavailable, restricted or linked to more than one project.</p>` : ''}
     <p class="field-help">Payment received % = money received ÷ invoice value (or project value when no invoice is linked). It can exceed 100% and is unavailable when the value is zero or financial details are unavailable. Value of work done = invoice value × work done. Advance held is money received ahead of that work (a liability). Payment pending is the invoice value not yet received.</p>
@@ -17974,6 +18051,21 @@ function refreshLeadList({refreshInsights = false} = {}) {
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'lead' : 'leads'}`;
 }
 
+function refreshCustomerList() {
+  const list = document.getElementById('customerListTable');
+  if (!list) return;
+  const matches = filterCustomers();
+  const template = document.createElement('div');
+  template.innerHTML = renderCustomerList(matches);
+  const replacement = template.querySelector('#customerListTable');
+  if (replacement) list.replaceWith(replacement);
+  applyRoleUi();
+  updateHorizontalScrollRegions();
+  updateMobileLayout();
+  const count = document.getElementById('customerResultCount');
+  if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'customer' : 'customers'}`;
+}
+
 function refreshProjectList() {
   const list = document.getElementById('projectListTable');
   if (!list) return;
@@ -17987,6 +18079,8 @@ function refreshProjectList() {
   const overview = document.getElementById('projectOverview');
   if (overview) overview.innerHTML = renderProjectOverview(matches);
   applyRoleUi();
+  updateHorizontalScrollRegions();
+  updateMobileLayout();
   const count = document.getElementById('projectResultCount');
   if (count) count.textContent = `${matches.length} ${matches.length === 1 ? 'project' : 'projects'}`;
 }
@@ -18502,6 +18596,12 @@ document.addEventListener('input', (event) => {
     && (target.name === 'name' || target.name === 'phone')
     && target.form?.id === 'leadForm') {
     updateLeadDuplicateWarning();
+    return;
+  }
+
+  if (target.id === 'customerSearch') {
+    customerSearch = target.value;
+    refreshCustomerList();
     return;
   }
 
