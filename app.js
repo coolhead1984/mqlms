@@ -2909,6 +2909,7 @@ let bulkExpenseRows = [];
 let bulkExpenseOpen = true;
 let activeBulkRowId = '';
 let quickBookAddMode = '';
+let comboPointerActivation = false;
 let ledgerReportStart = `${currentMonthYear()}-01`;
 let ledgerReportEnd = localDateString();
 let ledgerReportPreset = 'custom';
@@ -5011,7 +5012,16 @@ document.addEventListener('pointerenter', (event) => {
   help.open = true;
 }, true);
 document.addEventListener('pointerdown', (event) => {
+  const targetCombo = event.target.closest?.('[data-book-combo], .catalog-picker') || null;
+  comboPointerActivation = Boolean(targetCombo);
+  if (comboPointerActivation) window.setTimeout(() => { comboPointerActivation = false; }, 120);
   closeAllBookCombos(event.target.closest?.('[data-book-combo]') || null);
+  document.querySelectorAll?.('.catalog-picker .catalog-results:not([hidden])').forEach((menu) => {
+    if (!menu.closest('.catalog-picker')?.contains(event.target)) {
+      menu.hidden = true;
+      menu.closest('.catalog-picker')?.querySelector('[data-catalog-search]')?.setAttribute('aria-expanded', 'false');
+    }
+  });
   document.querySelectorAll('[data-info-tip][open]').forEach((tip) => {
     if (!tip.contains(event.target)) tip.open = false;
   });
@@ -6994,13 +7004,13 @@ function renderBookComboSelect({
   return `<div class="field-group book-combo-field" data-book-combo ${nextFocusSelector ? `data-next-focus="${escapeHtml(nextFocusSelector)}"` : ''}>
     <span class="field-label">${label}</span>
     <div class="book-combo-control">
-      <input class="form-control book-combo-input" type="text" data-book-combo-input value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" aria-label="${escapeHtml(label)}" ${disabled ? 'disabled' : ''}>
-      <span class="book-combo-chevron" aria-hidden="true">▾</span>
+      <input class="form-control book-combo-input" type="text" data-book-combo-input role="combobox" aria-autocomplete="list" aria-expanded="false" value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" aria-label="${escapeHtml(label)}" ${disabled ? 'disabled' : ''}>
+      <button type="button" tabindex="-1" class="book-combo-chevron" data-book-combo-toggle aria-label="Toggle ${escapeHtml(label.toLowerCase())} list" ${disabled ? 'disabled' : ''}>▾</button>
     </div>
     <select class="form-control book-combo-native" name="${escapeHtml(name)}" ${extraSelectAttrs} ${required ? 'required' : ''} ${disabled ? 'disabled' : ''} tabindex="-1" aria-hidden="true">${options.map((opt) =>
       `<option value="${escapeHtml(opt.value)}" ${opt.value === current.value ? 'selected' : ''}>${escapeHtml(opt.label)}</option>`).join('')}</select>
     <div class="catalog-results book-combo-results" data-book-combo-results role="listbox" hidden>${options.map((opt) =>
-      `<button type="button" role="option" class="book-combo-option${opt.value === current.value ? ' is-selected' : ''}" data-book-combo-value="${escapeHtml(opt.value)}" data-book-combo-label="${escapeHtml(opt.label)}" data-book-combo-search="${escapeHtml(`${opt.label} ${opt.meta || ''}`.toLocaleLowerCase())}">
+      `<button type="button" tabindex="-1" role="option" class="book-combo-option${opt.value === current.value ? ' is-selected' : ''}" data-book-combo-value="${escapeHtml(opt.value)}" data-book-combo-label="${escapeHtml(opt.label)}" data-book-combo-search="${escapeHtml(`${opt.label} ${opt.meta || ''}`.toLocaleLowerCase())}">
         <span class="book-combo-option-main">${escapeHtml(opt.label)}${opt.frequent ? '<span class="book-combo-badge">★ Frequent</span>' : ''}</span>
         ${opt.meta ? `<small class="book-combo-option-meta">${escapeHtml(opt.meta)}</small>` : ''}
       </button>`).join('')}
@@ -7731,6 +7741,8 @@ function syncBookComboDisplay(combo) {
   if (!input || !select) return;
   const selectedOption = [...(select.options || [])].find((opt) => opt.value === select.value) || select.options?.[0];
   input.value = selectedOption && selectedOption.value ? selectedOption.textContent : '';
+  input.setAttribute?.('aria-expanded', 'false');
+  if (combo?.dataset) delete combo.dataset.typed;
 }
 
 function closeAllBookCombos(exceptCombo = null) {
@@ -7747,12 +7759,15 @@ function closeAllBookCombos(exceptCombo = null) {
 
 function filterBookCombo(combo, queryText = '', showAll = false) {
   const results = combo?.querySelector?.('[data-book-combo-results]');
+  const input = combo?.querySelector?.('[data-book-combo-input]');
   if (!results) return;
   closeAllBookCombos(combo);
   const terms = showAll ? [] : String(queryText || '').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   const buttons = [...results.querySelectorAll('[data-book-combo-value]')];
   let visibleCount = 0;
   let firstVisible = null;
+  let selectedVisible = null;
+  const select = combo?.querySelector?.('select');
   for (const btn of buttons) {
     const hay = btn.dataset.bookComboSearch || '';
     const match = !terms.length || terms.every((term) => hay.includes(term));
@@ -7761,28 +7776,35 @@ function filterBookCombo(combo, queryText = '', showAll = false) {
     if (match) {
       visibleCount += 1;
       if (!firstVisible) firstVisible = btn;
+      if (showAll && select && btn.dataset.bookComboValue === select.value) selectedVisible = btn;
     }
   }
   const empty = results.querySelector('[data-book-combo-empty]');
   if (empty) empty.hidden = visibleCount > 0;
-  if (firstVisible) firstVisible.classList.add('is-highlighted');
+  const highlightTarget = selectedVisible || firstVisible;
+  if (highlightTarget) highlightTarget.classList.add('is-highlighted');
   results.hidden = false;
+  input?.setAttribute?.('aria-expanded', 'true');
 }
 
-function selectBookComboOption(combo, optionBtn) {
+function selectBookComboOption(combo, optionBtn, { advanceFocus = true } = {}) {
   if (!combo || !optionBtn) return;
   const select = combo.querySelector('select');
   const input = combo.querySelector('[data-book-combo-input]');
   const results = combo.querySelector('[data-book-combo-results]');
   const nextVal = optionBtn.dataset.bookComboValue ?? '';
   const nextLabel = optionBtn.dataset.bookComboLabel ?? '';
+  if (combo.dataset) delete combo.dataset.typed;
   if (select) {
     const changed = select.value !== nextVal;
     select.value = nextVal;
     for (const opt of select.options || []) {
       opt.selected = opt.value === nextVal;
     }
-    if (input) input.value = nextVal ? nextLabel : '';
+    if (input) {
+      input.value = nextVal ? nextLabel : '';
+      input.setAttribute?.('aria-expanded', 'false');
+    }
     if (results) {
       results.querySelectorAll('[data-book-combo-value]').forEach((btn) => {
         btn.classList.toggle('is-selected', btn === optionBtn);
@@ -7798,12 +7820,34 @@ function selectBookComboOption(combo, optionBtn) {
       select.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
+  if (!advanceFocus) return;
   const nextSelector = combo.dataset?.nextFocus;
   if (nextSelector) {
     const scope = combo.closest?.('[data-bulk-expense-row], form') || combo.parentElement;
     const nextField = [...(scope?.querySelectorAll?.(nextSelector) || [])].find((el) => !el.disabled && !el.hidden);
     nextField?.focus?.();
   }
+}
+
+function focusNextBulkField(currentEl, form) {
+  if (!form || !currentEl) return false;
+  const controls = [...(form.querySelectorAll?.('[data-bulk-expense-rows] input:not([type="hidden"]):not(.book-combo-native), [data-bulk-expense-rows] select:not(.book-combo-native)') || [])]
+    .filter((el) => !el.disabled && !el.hidden && !el.closest?.('[hidden]'));
+  const idx = controls.indexOf(currentEl);
+  if (idx >= 0 && idx + 1 < controls.length) {
+    controls[idx + 1].focus?.();
+    return true;
+  }
+  if (idx === controls.length - 1 && currentEl.name === 'description') {
+    const row = currentEl.closest?.('[data-bulk-expense-row]');
+    const amt = row?.querySelector?.('input[name="amount"]')?.value?.trim();
+    if (amt) {
+      handleAction({ dataset: { action: 'bulk-expense-add-row' }, closest: () => form });
+      return true;
+    }
+  }
+  form.querySelector?.('[data-bulk-expense-submit]')?.focus?.();
+  return true;
 }
 
 function quickAddBookkeepingLedger(form) {
@@ -7976,14 +8020,14 @@ function bookkeepingBulkExpenseForm(book) {
       <span class="bulk-quick-label">Frequent ledgers:</span>
       <div class="bulk-quick-chips">${topLedgers.map((item) => {
         const isCurrent = activeRow?.ledgerAccountId === item.id;
-        return `<button type="button" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-ledger" data-ledger-id="${escapeHtml(item.id)}" data-ledger-type="${escapeHtml(item.type)}" title="Apply ${escapeHtml(item.name)} to active row">${escapeHtml(item.name)}</button>`;
+        return `<button type="button" tabindex="-1" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-ledger" data-ledger-id="${escapeHtml(item.id)}" data-ledger-type="${escapeHtml(item.type)}" title="Apply ${escapeHtml(item.name)} to active row">${escapeHtml(item.name)}</button>`;
       }).join('')}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'ledger' ? ' is-open' : ''}" data-action="toggle-quick-add-ledger">+ New ledger</button>` : ''}</div>
     </div>
     ${topVendors.length || canConfigure ? `<div class="bulk-quick-group">
       <span class="bulk-quick-label">Frequent vendors:</span>
       <div class="bulk-quick-chips">${topVendors.map((vendor) => {
         const isCurrent = activeRow?.vendorId === vendor.id;
-        return `<button type="button" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Apply ${escapeHtml(vendor.name)} to active row">${escapeHtml(vendor.name)}</button>`;
+        return `<button type="button" tabindex="-1" class="bulk-quick-chip${isCurrent ? ' is-selected' : ''}" data-action="bulk-quick-vendor" data-vendor-id="${escapeHtml(vendor.id)}" title="Apply ${escapeHtml(vendor.name)} to active row">${escapeHtml(vendor.name)}</button>`;
       }).join('') || '<span class="field-help">No vendors added yet.</span>'}${canConfigure ? `<button type="button" class="bulk-quick-chip bulk-quick-add-btn${quickBookAddMode === 'vendor' ? ' is-open' : ''}" data-action="toggle-quick-add-vendor">+ New vendor</button>` : ''}</div>
     </div>` : ''}
   </div>${renderBulkQuickAddPanel()}`;
@@ -8026,8 +8070,8 @@ function bookkeepingBulkExpenseForm(book) {
             `<option value="${escapeHtml(kind)}" ${kind === entryKind ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>
         </div>
         <div class="bulk-expense-row-actions">
-          <button class="table-action" type="button" data-action="bulk-expense-copy-row" data-row-id="${escapeHtml(row.id)}" title="Duplicate this row">Duplicate</button>
-          <button class="table-action table-action-danger" type="button" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove entry row ${index + 1}">Remove</button>
+          <button class="table-action" type="button" tabindex="-1" data-action="bulk-expense-copy-row" data-row-id="${escapeHtml(row.id)}" title="Duplicate this row (Alt+D)">Duplicate</button>
+          <button class="table-action table-action-danger" type="button" tabindex="-1" data-action="bulk-expense-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove entry row ${index + 1}">Remove</button>
         </div>
       </div>
       <div class="bulk-expense-row-grid">
@@ -14217,7 +14261,7 @@ function renderCatalogPicker(lineId, quoteName = null) {
     <label class="field-label" for="catalog-search-${escapeHtml(lineId)}">${isQuote ? 'Line item name or library search' : 'Line Item'}</label>
     <input class="form-control line-detail-control" id="catalog-search-${escapeHtml(lineId)}" data-catalog-search="${escapeHtml(lineId)}" ${isQuote ? `data-quote-catalog-name value="${escapeHtml(quoteName)}" maxlength="120"` : ''} role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="catalog-results-${escapeHtml(lineId)}" placeholder="${isQuote ? 'Type an item name or select from the library' : 'Search item name or words'}" autocomplete="off">
     <div class="catalog-results" id="catalog-results-${escapeHtml(lineId)}" role="listbox" hidden>
-      ${items.map((item) => `<button type="button" role="option" data-catalog-option="${escapeHtml(item.id)}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(item.name)}</button>`).join('')}
+      ${items.map((item) => `<button type="button" tabindex="-1" role="option" data-catalog-option="${escapeHtml(item.id)}" data-line-id="${escapeHtml(lineId)}">${escapeHtml(item.name)}</button>`).join('')}
       <span class="catalog-no-results" hidden>${isQuote ? 'No matching library items; your typed name will be used.' : 'No matching items'}</span>
     </div>
   </div>`;
@@ -20056,6 +20100,31 @@ document.addEventListener('click', (event) => {
     return;
   }
 
+  const comboInput = event.target.closest?.('[data-book-combo-input]');
+  if (comboInput && !comboInput.disabled) {
+    const combo = comboInput.closest('[data-book-combo]');
+    const results = combo?.querySelector?.('[data-book-combo-results]');
+    if (combo && results?.hidden) filterBookCombo(combo, comboInput.value, true);
+    return;
+  }
+
+  const comboToggle = event.target.closest?.('[data-book-combo-toggle]');
+  if (comboToggle) {
+    const combo = comboToggle.closest('[data-book-combo]');
+    const results = combo?.querySelector?.('[data-book-combo-results]');
+    const input = combo?.querySelector?.('[data-book-combo-input]');
+    if (combo && results && input && !input.disabled) {
+      if (results.hidden) {
+        input.focus();
+        filterBookCombo(combo, input.value, true);
+      } else {
+        results.hidden = true;
+        syncBookComboDisplay(combo);
+      }
+    }
+    return;
+  }
+
   const comboOption = event.target.closest?.('[data-book-combo-value]');
   if (comboOption) {
     selectBookComboOption(comboOption.closest('[data-book-combo]'), comboOption);
@@ -20581,7 +20650,7 @@ document.addEventListener('selectionchange', () => {
 });
 
 document.addEventListener('mousedown', (event) => {
-  if (event.target.closest?.('[data-terms-command], [data-book-combo-value]')) event.preventDefault();
+  if (event.target.closest?.('[data-terms-command], [data-book-combo-value], [data-book-combo-toggle], [data-catalog-option]')) event.preventDefault();
 });
 
 document.addEventListener('click', (event) => {
@@ -20640,7 +20709,10 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.bookComboInput !== undefined) {
     const combo = target.closest?.('[data-book-combo]');
-    if (combo) filterBookCombo(combo, target.value, false);
+    if (combo) {
+      combo.dataset.typed = '1';
+      filterBookCombo(combo, target.value, false);
+    }
     return;
   }
   if (target.dataset?.quickLedgerType !== undefined) {
@@ -21179,20 +21251,33 @@ document.addEventListener('focusin', (event) => {
     if (target.dataset?.bookComboInput !== undefined && !target.disabled) {
       const combo = target.closest?.('[data-book-combo]');
       if (combo) {
-        filterBookCombo(combo, target.value, true);
+        if (comboPointerActivation) filterBookCombo(combo, target.value, true);
         if (typeof target.select === 'function') window.setTimeout(() => target.select(), 0);
       }
     }
   }
   const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
   if (target instanceof HTMLInputElement && target.dataset.catalogSearch && hasPermission(permission)) {
-    updateCatalogResults(target);
+    if (comboPointerActivation) updateCatalogResults(target);
   }
 });
 
 document.addEventListener('focusout', (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  const catalogPicker = target.closest?.('.catalog-picker');
+  if (catalogPicker) {
+    const related = event.relatedTarget;
+    if (!(related instanceof Node && catalogPicker.contains(related))) {
+      window.setTimeout(() => {
+        if (!catalogPicker.contains(document.activeElement)) {
+          const menu = catalogPicker.querySelector?.('.catalog-results');
+          if (menu) menu.hidden = true;
+          catalogPicker.querySelector?.('[data-catalog-search]')?.setAttribute('aria-expanded', 'false');
+        }
+      }, 80);
+    }
+  }
   const combo = target.closest?.('[data-book-combo]');
   if (!combo) return;
   const related = event.relatedTarget;
@@ -21263,6 +21348,20 @@ document.addEventListener('keydown', (event) => {
     if (combo && target.dataset?.bookComboInput !== undefined) {
       const results = combo.querySelector?.('[data-book-combo-results]');
       const visible = results ? [...results.querySelectorAll('[data-book-combo-value]')].filter((btn) => !btn.hidden) : [];
+      if (event.key === 'Tab') {
+        if (combo.dataset.typed === '1') {
+          if (!String(target.value || '').trim()) {
+            const emptyOpt = results?.querySelector?.('[data-book-combo-value=""]');
+            if (emptyOpt) selectBookComboOption(combo, emptyOpt, { advanceFocus: false });
+          } else if (results && !results.hidden) {
+            const highlighted = visible.find((btn) => btn.classList.contains('is-highlighted')) || visible[0];
+            if (highlighted) selectBookComboOption(combo, highlighted, { advanceFocus: false });
+          }
+        }
+        if (results) results.hidden = true;
+        syncBookComboDisplay(combo);
+        return;
+      }
       if (event.key === 'Escape' && results && !results.hidden) {
         event.preventDefault();
         results.hidden = true;
@@ -21271,6 +21370,7 @@ document.addEventListener('keydown', (event) => {
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
+        combo.dataset.typed = '1';
         if (results?.hidden) filterBookCombo(combo, target.value, true);
         const shown = results ? [...results.querySelectorAll('[data-book-combo-value]')].filter((btn) => !btn.hidden) : [];
         if (!shown.length) return;
@@ -21282,10 +21382,19 @@ document.addEventListener('keydown', (event) => {
         shown[nextIdx]?.scrollIntoView?.({ block: 'nearest' });
         return;
       }
-      if (event.key === 'Enter' && results && !results.hidden) {
+      if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
         event.preventDefault();
-        const highlighted = visible.find((btn) => btn.classList.contains('is-highlighted')) || visible[0];
-        if (highlighted) selectBookComboOption(combo, highlighted);
+        if (results && !results.hidden) {
+          const highlighted = visible.find((btn) => btn.classList.contains('is-highlighted')) || visible[0];
+          if (highlighted) {
+            selectBookComboOption(combo, highlighted, { advanceFocus: true });
+            return;
+          }
+          results.hidden = true;
+          syncBookComboDisplay(combo);
+        }
+        const ownerForm = combo.closest?.('[data-bookkeeping-form="bulk-expense"]');
+        if (ownerForm) focusNextBulkField(target, ownerForm);
         return;
       }
     }
@@ -21301,6 +21410,20 @@ document.addEventListener('keydown', (event) => {
         handleAction({ dataset: { action: 'bulk-expense-add-row' }, closest: () => bulkForm });
         return;
       }
+      if (event.altKey && (event.key === 'd' || event.key === 'D')) {
+        const activeRow = target.closest?.('[data-bulk-expense-row]');
+        if (activeRow?.dataset?.bulkExpenseRow) {
+          event.preventDefault();
+          handleAction({ dataset: { action: 'bulk-expense-copy-row', rowId: activeRow.dataset.bulkExpenseRow }, closest: () => bulkForm });
+          return;
+        }
+      }
+      if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey
+        && target.closest?.('[data-bulk-expense-row]') && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) {
+        event.preventDefault();
+        focusNextBulkField(target, bulkForm);
+        return;
+      }
     }
   }
   const permission = currentView === 'invoice' ? 'invoices.edit' : 'quotes.edit';
@@ -21310,6 +21433,11 @@ document.addEventListener('keydown', (event) => {
     const input = picker.querySelector('[data-catalog-search]');
     const results = picker.querySelector('.catalog-results');
     const options = [...results.querySelectorAll('[data-catalog-option]')].filter((option) => !option.hidden);
+    if (event.key === 'Tab' && !results.hidden) {
+      results.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      return;
+    }
     if (event.key === 'Escape' && !results.hidden) {
       event.preventDefault();
       input.focus();

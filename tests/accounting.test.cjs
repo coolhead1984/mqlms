@@ -3747,27 +3747,61 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
         contains(c) { return this._set.has(c); }
       }
     });
+    const b0 = makeBtn('', 'None', '');
     const b1 = makeBtn('l1', 'Office expense', 'Admin overhead');
     const b2 = makeBtn('l2', 'Site labour', 'Site execution · Project required');
+    const resultsObj = {
+      hidden: true,
+      querySelectorAll: () => [b0, b1, b2],
+      querySelector: (s) => s === '[data-book-combo-value=""]' ? b0 : emptyEl
+    };
     const emptyEl = { hidden: true };
-    const selectEl = { name: 'ledgerAccountId', value: 'l1', options: [{ value: 'l1', selected: true }, { value: 'l2', selected: false }], dispatchEvent() {} };
-    const inputEl = { value: 'Office expense' };
+    const selectEl = {
+      name: 'ledgerAccountId',
+      value: 'l1',
+      options: [
+        { value: '', textContent: 'None', selected: false },
+        { value: 'l1', textContent: 'Office expense', selected: true },
+        { value: 'l2', textContent: 'Site labour', selected: false }
+      ],
+      dispatchEvent() {}
+    };
+    HTMLElement = class {};
+    HTMLInputElement = class extends HTMLElement {};
+    const inputEl = Object.assign(new HTMLInputElement(), {
+      value: 'Office expense',
+      disabled: false,
+      dataset: { bookComboInput: '' },
+      setAttribute() {},
+      closest: (s) => s === '[data-book-combo]' ? comboMock : null
+    });
     const comboMock = {
       dataset: {},
       querySelector(sel) {
-        if (sel === '[data-book-combo-results]') return {
-          hidden: true,
-          querySelectorAll: () => [b1, b2],
-          querySelector: () => emptyEl
-        };
+        if (sel === '[data-book-combo-results]') return resultsObj;
         if (sel === 'select') return selectEl;
         if (sel === '[data-book-combo-input]') return inputEl;
         return null;
       }
     };
-    filterBookCombo(comboMock, 'site req', false);
-    const filteredVisible = [b1, b2].filter((b) => !b.hidden).map((b) => b.dataset.bookComboValue);
-    selectBookComboOption(comboMock, b2);
+
+    // 1) Keyboard focusin (Tab in) must NOT open dropdown list
+    comboPointerActivation = false;
+    listeners.focusin.forEach((fn) => fn({ target: inputEl }));
+    const closedOnKeyboardTabIn = resultsObj.hidden === true;
+
+    // 2) Typing filters and pressing Tab auto-selects highlighted match and closes dropdown without preventing Tab
+    listeners.input.forEach((fn) => fn({ target: inputEl })); // with 'Office expense'
+    inputEl.value = 'site req';
+    listeners.input.forEach((fn) => fn({ target: inputEl }));
+    const filteredVisible = [b0, b1, b2].filter((b) => !b.hidden).map((b) => b.dataset.bookComboValue);
+    let tabPrevented = false;
+    listeners.keydown.forEach((fn) => fn({ target: inputEl, key: 'Tab', preventDefault() { tabPrevented = true; } }));
+    const closedAfterTabOut = resultsObj.hidden === true;
+
+    // Verify rendered HTML puts tabindex="-1" on all dropdown option buttons and row utility buttons
+    const optionTags = [...html.matchAll(/<button[^>]*class="book-combo-option[^"]*"[^>]*>/g)].map((m) => m[0]);
+    const noTabbableOptionBtns = optionTags.length > 0 && optionTags.every((tag) => tag.includes('tabindex="-1"'));
 
     return JSON.stringify({
       buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
@@ -3779,6 +3813,10 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
       addedLedgerSelected: Boolean(newLedger && rowLedgerAfterAdd === newLedger.id),
       addedVendorSelected: Boolean(newVendor && rowVendorAfterAdd === newVendor.id && rowPartyAfterAdd === 'Rapid Logistics'),
       preservedFirstRowAmount: bulkExpenseRows[0].amount,
+      closedOnKeyboardTabIn,
+      tabPrevented,
+      closedAfterTabOut,
+      noTabbableOptionBtns,
       filteredVisible,
       comboSelectedValue: selectEl.value,
       comboDisplayText: inputEl.value
@@ -3796,6 +3834,10 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
   assert.equal(result.addedLedgerSelected, true);
   assert.equal(result.addedVendorSelected, true);
   assert.equal(result.preservedFirstRowAmount, '750');
+  assert.equal(result.closedOnKeyboardTabIn, true);
+  assert.equal(result.tabPrevented, false);
+  assert.equal(result.closedAfterTabOut, true);
+  assert.equal(result.noTabbableOptionBtns, true);
   assert.deepEqual(result.filteredVisible, ['l2']);
   assert.equal(result.comboSelectedValue, 'l2');
   assert.equal(result.comboDisplayText, 'Site labour');
