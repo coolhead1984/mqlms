@@ -384,7 +384,10 @@ if (typeof window !== 'undefined') window.installQuoteStudioWhatsApp = ({client,
 
   const paintSettings = () => {
     const panel = pageContent.querySelector('[data-wa-settings]');
-    if (panel && currentView === 'settings' && settingsPage === section) panel.innerHTML = settingsMarkup();
+    if (panel && currentView === 'settings' && settingsPage === section) {
+      panel.innerHTML = settingsMarkup();
+      if (typeof enhanceSortableColumns === 'function') enhanceSortableColumns(panel);
+    }
   };
 
   const originalSettings = renderSettings;

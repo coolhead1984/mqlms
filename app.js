@@ -4778,18 +4778,21 @@ function updateSortHeaderIndicators(headerDefs, active) {
   for (const def of headerDefs) {
     const isSorted = Boolean(active && active.colIndex === def.colIndex);
     const aria = isSorted ? (active.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-    def.cell.setAttribute('aria-sort', aria);
+    if (def.cell.getAttribute('aria-sort') !== aria) def.cell.setAttribute('aria-sort', aria);
     def.cell.classList.toggle('is-sorted', isSorted);
     if (def.button) {
-      def.button.title = columnSortTitle(def.label, def.type, isSorted ? active.dir : '');
-      def.button.setAttribute('aria-label', def.button.title);
+      const nextTitle = columnSortTitle(def.label, def.type, isSorted ? active.dir : '');
+      if (def.button.title !== nextTitle) def.button.title = nextTitle;
+      if (def.button.getAttribute('aria-label') !== nextTitle) def.button.setAttribute('aria-label', nextTitle);
       const icon = def.button.querySelector('.column-sort-icon');
-      if (icon) icon.textContent = isSorted ? (active.dir === 'asc' ? '▲' : '▼') : '↕';
+      const nextIcon = isSorted ? (active.dir === 'asc' ? '▲' : '▼') : '↕';
+      if (icon && icon.textContent !== nextIcon) icon.textContent = nextIcon;
     }
   }
 }
 
 function enhanceSortableTable(table, tableIndex) {
+  if (table.dataset?.sortEnhanced === '1') return;
   if (table.closest?.('.quotation-paper, .project-invoice-paper, .pdf-render')) return;
   const headRow = table.tHead?.rows?.[0];
   if (!headRow || table.tHead.rows.length !== 1 || !table.tBodies?.length) return;
@@ -4827,6 +4830,7 @@ function enhanceSortableTable(table, tableIndex) {
   }
   if (!headerDefs.length) return;
   const stateKey = getSortableContainerKey(table, allLabels, tableIndex);
+  table.dataset.sortEnhanced = '1';
   table.dataset.sortTableKey = stateKey;
   table._sortHeaderDefs = headerDefs;
   const saved = columnSortState.get(stateKey);
@@ -4857,6 +4861,7 @@ function sortGridRowsByColumn(rowsHost, colIndex, type, dir, allowPlainUnit) {
 }
 
 function enhanceSortableGridList(headings, gridIndex) {
+  if (headings.dataset?.sortEnhanced === '1') return;
   const rowsHost = headings.parentElement?.querySelector?.('#catalogRows, #stockRows');
   if (!rowsHost) return;
   headings.setAttribute('role', 'row');
@@ -4888,6 +4893,7 @@ function enhanceSortableGridList(headings, gridIndex) {
   });
   if (!headerDefs.length) return;
   const stateKey = `grid:${getSortableContainerKey(headings, allLabels, gridIndex)}`;
+  headings.dataset.sortEnhanced = '1';
   headings.dataset.sortGridKey = stateKey;
   headings._sortHeaderDefs = headerDefs;
   headings._sortRowsHost = rowsHost;
@@ -4954,12 +4960,6 @@ function handleColumnSortClick(button) {
       columnSortApplying = false;
     }
   }
-}
-
-if (typeof MutationObserver !== 'undefined' && typeof Node !== 'undefined' && pageContent instanceof Node) {
-  new MutationObserver(() => {
-    if (!columnSortApplying) enhanceSortableColumns(pageContent);
-  }).observe(pageContent, { childList: true, subtree: true });
 }
 
 window.addEventListener('resize', updateMobileLayout);
@@ -13229,7 +13229,10 @@ function refreshProjectProgress() {
   const draft = { progress: { history: projectDraftProgress } };
   const current = projectProgressState(draft);
   const list = document.getElementById('projectProgressList');
-  if (list) list.innerHTML = renderProjectProgressRows(projectDraftProgress, projectEditorRequests());
+  if (list) {
+    list.innerHTML = renderProjectProgressRows(projectDraftProgress, projectEditorRequests());
+    enhanceSortableColumns(list);
+  }
   const summary = document.getElementById('projectProgressSummary');
   if (summary) summary.innerHTML = renderProjectProgressSummary(draft, projectDraftFinance());
   const form = document.getElementById('projectForm');
@@ -18195,14 +18198,20 @@ function addProjectPayment() {
   dateInput.value = dateInputValue(localDateString());
   modeInput.value = '';
   const list = document.getElementById('projectPaymentList');
-  if (list) list.innerHTML = renderProjectPaymentRows(projectDraftPayments);
+  if (list) {
+    list.innerHTML = renderProjectPaymentRows(projectDraftPayments);
+    enhanceSortableColumns(list);
+  }
   refreshProjectPaymentSummary();
 }
 
 function removeProjectPayment(button) {
   projectDraftPayments = projectDraftPayments.filter((payment) => payment.id !== button.dataset.paymentId);
   const list = document.getElementById('projectPaymentList');
-  if (list) list.innerHTML = renderProjectPaymentRows(projectDraftPayments);
+  if (list) {
+    list.innerHTML = renderProjectPaymentRows(projectDraftPayments);
+    enhanceSortableColumns(list);
+  }
   refreshProjectPaymentSummary();
 }
 

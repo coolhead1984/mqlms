@@ -1617,6 +1617,11 @@ test('column sorting uniformly sorts text A-Z/Z-A, numbers high-to-low/low-to-hi
 
     currentView = 'projects';
     enhanceSortableColumns(root);
+    let extraMutations = 0;
+    const origSetAttr = thName.setAttribute.bind(thName);
+    thName.setAttribute = (...args) => { extraMutations += 1; return origSetAttr(...args); };
+    enhanceSortableColumns(root);
+    const repeatEnhanceMutations = extraMutations;
 
     const rowIds = () => tbody.rows.map((r) => r.id);
     // Text column: 1st click A-Z, 2nd click Z-A, missing '—' stays at bottom, inline form stays paired with r1
@@ -1648,6 +1653,7 @@ test('column sorting uniformly sorts text A-Z/Z-A, numbers high-to-low/low-to-hi
     const gridPriceDesc = rowsHost.children.map((r) => r.id);
 
     return JSON.stringify({
+      extraMutations: repeatEnhanceMutations,
       actionSkipped: Boolean(thAction._sortBtn),
       paperSkipped: Boolean(paperTable.dataset.sortTableKey),
       textAsc, textAscAria, textDesc, textDescAria,
@@ -1657,6 +1663,7 @@ test('column sorting uniformly sorts text A-Z/Z-A, numbers high-to-low/low-to-hi
     });
   })()`, context));
 
+  assert.equal(result.extraMutations, 0);
   assert.equal(result.actionSkipped, false);
   assert.equal(result.paperSkipped, false);
   assert.equal(result.textAscAria, 'ascending');
