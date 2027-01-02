@@ -10854,6 +10854,9 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
+.bulk-expense-row-grid .bulk-span-3 {
+  grid-column: span 3;
+}
 .book-combo-field {
   position: relative;
 }
@@ -11048,6 +11051,7 @@ h2 .record-in { color: var(--green); font-weight: 800; white-space: nowrap; }
   .bulk-expense-workspace { grid-template-columns: 1fr; }
   .bulk-expense-sidebar { position: static; }
   .bulk-expense-row-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bulk-expense-row-grid .bulk-span-3 { grid-column: auto; }
 }
 @media (max-width: 640px) {
   .bulk-expense-row-grid { grid-template-columns: 1fr; }

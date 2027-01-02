@@ -3985,5 +3985,135 @@ test('Ledger account search ranks prefix, initials, and fuzzy matches ahead of f
   assert.deepEqual(result.restoredAll.order, ['electricity', 'office-expense', 'printing', 'salary', 'site-labour']);
 });
 
+test('Customer payment matches Expenses voucher workspace layout without Frequent bar and saves multi-row receipts with live balance preview', async () => {
+  const context = customerPaymentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    HTMLElement = class {};
+    HTMLInputElement = class extends HTMLElement {};
+    HTMLSelectElement = class extends HTMLElement {};
+
+    const inv2 = {
+      ...JSON.parse(JSON.stringify(state.invoices[0])),
+      id: 'invoice-2',
+      quoteId: 'quote-2',
+      number: 'INV-SECOND',
+      payments: [],
+      updatedAt: '2025-01-10T00:00:00.000Z'
+    };
+    state.invoices.push(inv2);
+    state.projects.push({
+      ...JSON.parse(JSON.stringify(state.projects[0])),
+      id: 'proj-2',
+      name: 'Second Villa',
+      sourceInvoiceId: 'invoice-2'
+    });
+    state = hydrateState(state);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+
+    customerPaymentRows = [];
+    const cpHtml = bookkeepingCustomerPaymentForm(state.bookkeeping);
+    const hasWorkspace = cpHtml.includes('class="bulk-expense-workspace"')
+      && cpHtml.includes('data-customer-payment-rows')
+      && cpHtml.includes('data-customer-payment-sidebar')
+      && cpHtml.includes('class="bulk-expense-footer"')
+      && cpHtml.includes('data-book-combo-input');
+    const hasFrequent = /bulk-quick-bar|Frequent/i.test(cpHtml);
+    const rowsIndex = cpHtml.indexOf('data-customer-payment-rows');
+    const toolbarIndex = cpHtml.indexOf('customer-payment-toolbar bulk-expense-toolbar');
+    const submitIndex = cpHtml.indexOf('data-customer-payment-submit');
+
+    // Row actions (+5, duplicate, remove, clear)
+    handleAction({ dataset: { action: 'customer-payment-add-five' } });
+    const afterAddFive = customerPaymentRows.length;
+    customerPaymentRows[0].amount = '500';
+    handleAction({ dataset: { action: 'customer-payment-copy-row', rowId: customerPaymentRows[0].id } });
+    const copiedAmount = customerPaymentRows[1].amount;
+    handleAction({ dataset: { action: 'customer-payment-remove-row', rowId: customerPaymentRows[1].id } });
+    const afterRemove = customerPaymentRows.length;
+    handleAction({ dataset: { action: 'customer-payment-clear' } });
+    const afterClear = customerPaymentRows.length;
+
+    // Live balance preview & Owner account mode sync
+    const sidebar = { innerHTML: '' };
+    const submitBtn = { textContent: '' };
+    const rowData = [
+      { id: 'cp1', date: '2025-01-12', projectId: state.projects[0].id, amount: '450', accountId: 'bank1', mode: 'Bank Transfer', description: 'UTR 111' },
+      { id: 'cp2', date: '2025-01-13', projectId: 'proj-2', amount: '250.50', accountId: 'cash', mode: 'Cash', description: 'Cash receipt' },
+      { id: 'cp3', date: '2025-01-14', projectId: 'proj-2', amount: '100', accountId: 'bank1', mode: 'UPI', description: 'Owner test' },
+      { id: 'cp4', date: '2025-01-14', projectId: '', amount: '', accountId: 'bank2', mode: 'UPI', description: '' }
+    ];
+    const row3Controls = {
+      mode: Object.assign(new HTMLSelectElement(), { name: 'mode', value: BOOK_OWNER_MODE }),
+      accountId: Object.assign(new HTMLSelectElement(), { name: 'accountId', value: 'bank1', disabled: false })
+    };
+    const makeRowNode = (row, idx) => ({
+      dataset: { customerPaymentRow: row.id },
+      querySelector(sel) {
+        if (idx === 2 && sel === '[name="mode"]') return row3Controls.mode;
+        if (idx === 2 && sel === '[name="accountId"]') return row3Controls.accountId;
+        const m = sel.match(/\\[name="([^"]+)"\\]/);
+        return m ? { value: row[m[1]] ?? '' } : null;
+      }
+    });
+    const rowNodes = rowData.map((r, i) => makeRowNode(r, i));
+    const formMock = {
+      dataset: { bookkeepingForm: 'customer-payment' },
+      querySelectorAll: (sel) => sel === '[data-customer-payment-row]' ? rowNodes : [],
+      querySelector: (sel) => sel === '[data-customer-payment-submit]' ? submitBtn : null,
+      closest: () => ({ querySelector: (sel) => sel === '[data-customer-payment-sidebar]' ? sidebar : null })
+    };
+    row3Controls.mode.closest = (sel) => sel === '[data-customer-payment-row]' ? rowNodes[2] : formMock;
+    updateOwnerPaymentSelection(formMock, row3Controls.mode);
+    const ownerSynced = row3Controls.accountId.value === BOOK_OWNER_ACCOUNT_ID && row3Controls.accountId.disabled === true;
+    const livePreviewHtml = sidebar.innerHTML;
+    const liveSubmitText = submitBtn.textContent;
+
+    const beforeData = bookkeepingData(state, period, '2025-01-31');
+    const saved = await saveBookkeepingCustomerPayment(formMock);
+    const afterData = bookkeepingData(state, period, '2025-01-31');
+
+    return JSON.stringify({
+      hasWorkspace,
+      hasFrequent,
+      buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
+      afterAddFive,
+      copiedAmount,
+      afterRemove,
+      afterClear,
+      ownerSynced,
+      livePreviewHtml,
+      liveSubmitText,
+      saved,
+      lastMessage,
+      bank1Delta: afterData.balances.get('bank1') - beforeData.balances.get('bank1'),
+      cashDelta: afterData.balances.get('cash') - beforeData.balances.get('cash'),
+      collectionsDelta: afterData.collectionsCents - beforeData.collectionsCents,
+      ownerWithdrawalDelta: afterData.ownerWithdrawalCents - beforeData.ownerWithdrawalCents,
+      resetDraftBlank: customerPaymentRows.length === 3 && customerPaymentRows.every((r) => !r.amount)
+    });
+  })()`, context));
+
+  assert.equal(result.hasWorkspace, true);
+  assert.equal(result.hasFrequent, false);
+  assert.equal(result.buttonsAtBottom, true);
+  assert.equal(result.afterAddFive, 8);
+  assert.equal(result.copiedAmount, '500');
+  assert.equal(result.afterRemove, 8);
+  assert.equal(result.afterClear, 3);
+  assert.equal(result.ownerSynced, true);
+  assert.match(result.livePreviewHtml, /3 payments<\/strong> · Total <strong>\+₹800\.50/);
+  assert.match(result.livePreviewHtml, /\+₹450\.00/);
+  assert.match(result.livePreviewHtml, /\+₹250\.50/);
+  assert.match(result.livePreviewHtml, /Owner account:[\s\S]*₹100\.00 retained personally/);
+  assert.equal(result.liveSubmitText, 'Record 3 customer payments (₹800.50)');
+  assert.equal(result.saved, true, result.lastMessage);
+  assert.equal(result.bank1Delta, 45000);
+  assert.equal(result.cashDelta, 25050);
+  assert.equal(result.collectionsDelta, 80050);
+  assert.equal(result.ownerWithdrawalDelta, 10000);
+  assert.equal(result.resetDraftBlank, true);
+});
+
+
 
 

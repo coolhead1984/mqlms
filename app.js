@@ -580,6 +580,11 @@ const ACTION_PERMISSIONS = {
   'bulk-expense-copy-row': 'accounting.edit',
   'bulk-expense-remove-row': 'accounting.edit',
   'bulk-expense-clear': 'accounting.edit',
+  'customer-payment-add-row': 'accounting.edit',
+  'customer-payment-add-five': 'accounting.edit',
+  'customer-payment-copy-row': 'accounting.edit',
+  'customer-payment-remove-row': 'accounting.edit',
+  'customer-payment-clear': 'accounting.edit',
   'bulk-quick-ledger': 'accounting.edit',
   'bulk-quick-vendor': 'accounting.edit',
   'toggle-pin-frequent-ledger': 'accounting.edit',
@@ -2913,6 +2918,9 @@ let bookkeepingEditEntryId = '';
 let bulkExpenseRows = [];
 let bulkExpenseOpen = true;
 let activeBulkRowId = '';
+let customerPaymentRows = [];
+let customerPaymentOpen = false;
+let activeCustomerPaymentRowId = '';
 let quickBookAddMode = '';
 let comboPointerActivation = false;
 let ledgerReportStart = `${currentMonthYear()}-01`;
@@ -6502,6 +6510,25 @@ function invoicePaymentAccountField(invoice, selected = '') {
 }
 
 function updateOwnerPaymentSelection(form, changed) {
+  const cpRow = changed?.closest?.('[data-customer-payment-row]');
+  if (cpRow) {
+    const mode = cpRow.querySelector('[name="mode"]');
+    const account = cpRow.querySelector('[name="accountId"]');
+    if (!mode || !account) return;
+    if (changed === account) {
+      if (account.value === BOOK_OWNER_ACCOUNT_ID) mode.value = BOOK_OWNER_MODE;
+      else if (mode.value === BOOK_OWNER_MODE) mode.value = PAYMENT_INVOICE_MODES[0];
+    }
+    const owner = mode.value === BOOK_OWNER_MODE;
+    if (owner) account.value = BOOK_OWNER_ACCOUNT_ID;
+    else if (account.value === BOOK_OWNER_ACCOUNT_ID || !account.value) {
+      const book = getCachedNormalizedBook(state.bookkeeping);
+      account.value = book?.accounts?.[0]?.id || '';
+    }
+    account.disabled = owner;
+    updateCustomerPaymentPreview(form);
+    return;
+  }
   const mode = form.querySelector('[name="mode"]');
   const account = form.querySelector('[name="accountId"]');
   if (!mode || !account) return;
@@ -7745,7 +7772,7 @@ function bulkSubmitButtonLabel(book, evaluation) {
   return `Save ${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'entry' : 'entries'} (${money(totalMoved / 100, book.currency)})`;
 }
 
-function renderBulkExpenseImpact(book, evaluation) {
+function renderBulkExpenseImpact(book, evaluation, { customerPayment = false } = {}) {
   const format = (cents) => money(cents / 100, book.currency);
   const accountCards = evaluation.accounts.map((eff) => {
     const affected = eff.spendCents > 0 || eff.inflowCents > 0;
@@ -7757,18 +7784,24 @@ function renderBulkExpenseImpact(book, evaluation) {
           : affected ? `<span class="status-pill status-partial">${eff.rowCount} ${eff.rowCount === 1 ? 'entry' : 'entries'}</span>` : ''}
       </div>
       <div class="bulk-impact-line"><span>Current</span><span>${format(eff.beforeCents)}</span></div>
-      ${eff.inflowCents > 0 ? `<div class="bulk-impact-line"><span>Inflow</span><span class="record-in">+${format(eff.inflowCents)}</span></div>` : ''}
-      <div class="bulk-impact-line"><span>Outflow</span><span class="${eff.spendCents ? 'record-due' : ''}">${eff.spendCents ? `−${format(eff.spendCents)}` : 'No change'}</span></div>
+      ${customerPayment
+        ? `<div class="bulk-impact-line"><span>Inflow</span><span class="${eff.inflowCents ? 'record-in' : ''}">${eff.inflowCents ? `+${format(eff.inflowCents)}` : 'No change'}</span></div>`
+        : `${eff.inflowCents > 0 ? `<div class="bulk-impact-line"><span>Inflow</span><span class="record-in">+${format(eff.inflowCents)}</span></div>` : ''}
+      <div class="bulk-impact-line"><span>Outflow</span><span class="${eff.spendCents ? 'record-due' : ''}">${eff.spendCents ? `−${format(eff.spendCents)}` : 'No change'}</span></div>`}
       <div class="bulk-impact-line bulk-impact-after"><span>Balance after</span><strong class="${negative ? 'record-due' : ''}">${format(eff.afterCents)}</strong></div>
       ${eff.futureCents ? `<small class="field-help">Includes ${format(eff.futureCents)} dated after today.</small>` : ''}
     </div>`;
   }).join('');
 
   const summaryLabel = !evaluation.filledCount
-    ? 'Enter one or more entries on the left to see how each bank or cash balance changes before saving.'
-    : !evaluation.nonExpenseCount
-      ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'}</strong> · Total <strong>${format(evaluation.totalSpendCents)}</strong>`
-      : `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'entry' : 'entries'}</strong>${evaluation.totalInflowCents ? ` · In <strong>+${format(evaluation.totalInflowCents)}</strong>` : ''}${evaluation.totalSpendCents ? ` · Out <strong>−${format(evaluation.totalSpendCents)}</strong>` : ''}`;
+    ? (customerPayment
+      ? 'Enter one or more customer payments on the left to see how each bank or cash balance changes before saving.'
+      : 'Enter one or more entries on the left to see how each bank or cash balance changes before saving.')
+    : customerPayment
+      ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'payment' : 'payments'}</strong> · Total <strong>+${format(evaluation.totalInflowCents)}</strong>`
+      : !evaluation.nonExpenseCount
+        ? `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'expense' : 'expenses'}</strong> · Total <strong>${format(evaluation.totalSpendCents)}</strong>`
+        : `<strong>${evaluation.filledCount} ${evaluation.filledCount === 1 ? 'entry' : 'entries'}</strong>${evaluation.totalInflowCents ? ` · In <strong>+${format(evaluation.totalInflowCents)}</strong>` : ''}${evaluation.totalSpendCents ? ` · Out <strong>−${format(evaluation.totalSpendCents)}</strong>` : ''}`;
 
   return `<div class="bulk-impact-head">
       <p class="eyebrow">Live balance preview</p>
@@ -7778,8 +7811,10 @@ function renderBulkExpenseImpact(book, evaluation) {
     <div class="bulk-impact-accounts">${accountCards}</div>
     <div class="bulk-impact-total">
       <div><span>Total bank &amp; cash before</span><strong>${format(evaluation.totalBeforeCents)}</strong></div>
-      ${evaluation.totalBusinessInflowCents ? `<div><span>Bank &amp; cash inflow</span><strong class="record-in">+${format(evaluation.totalBusinessInflowCents)}</strong></div>` : ''}
-      <div><span>Bank &amp; cash outflow</span><strong class="${evaluation.totalBusinessSpendCents ? 'record-due' : ''}">${evaluation.totalBusinessSpendCents ? `−${format(evaluation.totalBusinessSpendCents)}` : format(0)}</strong></div>
+      ${customerPayment
+        ? `<div><span>Bank &amp; cash inflow</span><strong class="${evaluation.totalBusinessInflowCents ? 'record-in' : ''}">${evaluation.totalBusinessInflowCents ? `+${format(evaluation.totalBusinessInflowCents)}` : format(0)}</strong></div>`
+        : `${evaluation.totalBusinessInflowCents ? `<div><span>Bank &amp; cash inflow</span><strong class="record-in">+${format(evaluation.totalBusinessInflowCents)}</strong></div>` : ''}
+      <div><span>Bank &amp; cash outflow</span><strong class="${evaluation.totalBusinessSpendCents ? 'record-due' : ''}">${evaluation.totalBusinessSpendCents ? `−${format(evaluation.totalBusinessSpendCents)}` : format(0)}</strong></div>`}
       <div><span>Total bank &amp; cash after</span><strong class="${evaluation.totalAfterCents < 0 ? 'record-due' : ''}">${format(evaluation.totalAfterCents)}</strong></div>
     </div>
     ${evaluation.ownerEffect.spendCents ? `<p class="bulk-impact-owner"><strong>${escapeHtml(BOOK_OWNER_MODE)}:</strong> ${format(evaluation.ownerEffect.spendCents)} (${evaluation.ownerEffect.rowCount} ${evaluation.ownerEffect.rowCount === 1 ? 'entry' : 'entries'}) — recorded as an owner contribution; business bank &amp; cash balances stay unchanged.</p>` : ''}
@@ -8095,7 +8130,7 @@ function selectBookComboOption(combo, optionBtn, { advanceFocus = true } = {}) {
   if (!advanceFocus) return;
   const nextSelector = combo.dataset?.nextFocus;
   if (nextSelector) {
-    const scope = combo.closest?.('[data-bulk-expense-row], form') || combo.parentElement;
+    const scope = combo.closest?.('[data-bulk-expense-row], [data-customer-payment-row], form') || combo.parentElement;
     const nextField = [...(scope?.querySelectorAll?.(nextSelector) || [])].find((el) => !el.disabled && !el.hidden);
     nextField?.focus?.();
   }
@@ -8103,7 +8138,12 @@ function selectBookComboOption(combo, optionBtn, { advanceFocus = true } = {}) {
 
 function focusNextBulkField(currentEl, form) {
   if (!form || !currentEl) return false;
-  const controls = [...(form.querySelectorAll?.('[data-bulk-expense-rows] input:not([type="hidden"]):not(.book-combo-native), [data-bulk-expense-rows] select:not(.book-combo-native)') || [])]
+  const isCustomerPayment = form.dataset?.bookkeepingForm === 'customer-payment';
+  const rowsAttr = isCustomerPayment ? '[data-customer-payment-rows]' : '[data-bulk-expense-rows]';
+  const rowAttr = isCustomerPayment ? '[data-customer-payment-row]' : '[data-bulk-expense-row]';
+  const addAction = isCustomerPayment ? 'customer-payment-add-row' : 'bulk-expense-add-row';
+  const submitSel = isCustomerPayment ? '[data-customer-payment-submit]' : '[data-bulk-expense-submit]';
+  const controls = [...(form.querySelectorAll?.(`${rowsAttr} input:not([type="hidden"]):not(.book-combo-native), ${rowsAttr} select:not(.book-combo-native)`) || [])]
     .filter((el) => !el.disabled && !el.hidden && !el.closest?.('[hidden]'));
   const idx = controls.indexOf(currentEl);
   if (idx >= 0 && idx + 1 < controls.length) {
@@ -8111,14 +8151,14 @@ function focusNextBulkField(currentEl, form) {
     return true;
   }
   if (idx === controls.length - 1 && currentEl.name === 'description') {
-    const row = currentEl.closest?.('[data-bulk-expense-row]');
+    const row = currentEl.closest?.(rowAttr);
     const amt = row?.querySelector?.('input[name="amount"]')?.value?.trim();
     if (amt) {
-      handleAction({ dataset: { action: 'bulk-expense-add-row' }, closest: () => form });
+      handleAction({ dataset: { action: addAction }, closest: () => form });
       return true;
     }
   }
-  form.querySelector?.('[data-bulk-expense-submit]')?.focus?.();
+  form.querySelector?.(submitSel)?.focus?.();
   return true;
 }
 
@@ -8482,46 +8522,295 @@ function customerPaymentBaseline(data, projectId, invoiceId) {
     data.invoices.find((invoice) => invoice.id === invoiceId) || null];
 }
 
+function makeCustomerPaymentRow(book, defaults = {}) {
+  const mode = PAYMENT_INVOICE_MODES.includes(defaults.mode) ? defaults.mode : PAYMENT_INVOICE_MODES[0];
+  const isOwner = mode === BOOK_OWNER_MODE || defaults.accountId === BOOK_OWNER_ACCOUNT_ID;
+  const validAccount = isOwner
+    ? BOOK_OWNER_ACCOUNT_ID
+    : book?.accounts?.some((entry) => entry.id === defaults.accountId)
+      ? defaults.accountId
+      : book?.accounts?.[0]?.id || '';
+  return {
+    id: makeId('cust-pay-row'),
+    date: validAccountingDate(defaults.date) ? defaults.date : localDateString(),
+    projectId: String(defaults.projectId ?? ''),
+    amount: String(defaults.amount ?? ''),
+    accountId: validAccount,
+    mode: isOwner ? BOOK_OWNER_MODE : mode,
+    description: String(defaults.description ?? '')
+  };
+}
+
+function ensureCustomerPaymentRows(book, projects = []) {
+  const validProjectIds = new Set(projects.map((project) => project.id));
+  if (!customerPaymentRows.length) {
+    customerPaymentRows = [makeCustomerPaymentRow(book), makeCustomerPaymentRow(book), makeCustomerPaymentRow(book)];
+    return customerPaymentRows;
+  }
+  customerPaymentRows = customerPaymentRows.map((row) => {
+    const isOwner = row.mode === BOOK_OWNER_MODE || row.accountId === BOOK_OWNER_ACCOUNT_ID;
+    return {
+      ...row,
+      projectId: validProjectIds.has(row.projectId) ? row.projectId : '',
+      mode: isOwner ? BOOK_OWNER_MODE : (PAYMENT_INVOICE_MODES.includes(row.mode) ? row.mode : PAYMENT_INVOICE_MODES[0]),
+      accountId: isOwner ? BOOK_OWNER_ACCOUNT_ID
+        : book.accounts.some((entry) => entry.id === row.accountId) ? row.accountId : book.accounts[0]?.id || ''
+    };
+  });
+  return customerPaymentRows;
+}
+
+function syncCustomerPaymentRowsFromDom(form) {
+  if (!form || typeof form.querySelectorAll !== 'function') return customerPaymentRows;
+  const nodes = [...form.querySelectorAll('[data-customer-payment-row]')];
+  if (!nodes.length) return customerPaymentRows;
+  const read = (node, name) => String(node.querySelector(`[name="${name}"]`)?.value ?? '');
+  customerPaymentRows = nodes.map((node) => ({
+    id: node.dataset.customerPaymentRow || makeId('cust-pay-row'),
+    date: read(node, 'date'),
+    projectId: read(node, 'projectId'),
+    amount: read(node, 'amount'),
+    accountId: read(node, 'accountId'),
+    mode: read(node, 'mode'),
+    description: read(node, 'description')
+  }));
+  return customerPaymentRows;
+}
+
+function evaluateCustomerPayments(book, rows = customerPaymentRows, baseState = state) {
+  const today = localDateString();
+  const baseBalances = getCachedBulkBaseBalances(baseState, book, today);
+  const accountEffects = new Map(book.accounts.map((account) => [account.id, {
+    account,
+    beforeCents: baseBalances.get(account.id) || 0,
+    spendCents: 0,
+    inflowCents: 0,
+    rowCount: 0,
+    futureCents: 0
+  }]));
+  const ownerEffect = { spendCents: 0, inflowCents: 0, rowCount: 0 };
+  const payments = [];
+  const rowErrors = [];
+  let filledCount = 0;
+  let totalInflowCents = 0;
+
+  rows.forEach((row, index) => {
+    const isBlank = !String(row.amount ?? '').trim()
+      && !String(row.projectId ?? '').trim()
+      && !String(row.description ?? '').trim();
+    if (isBlank) return;
+    filledCount += 1;
+
+    const mode = String(row.mode ?? '').trim();
+    const effectiveAccountId = mode === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : String(row.accountId ?? '').trim();
+    const date = String(row.date ?? '').trim();
+    const note = String(row.description ?? '').trim();
+    const rawAmount = String(row.amount ?? '').trim();
+
+    let parsedCents = 0;
+    if (rawAmount) {
+      try { parsedCents = bookkeepingAmount(rawAmount); } catch { parsedCents = 0; }
+    }
+    if (parsedCents > 0) {
+      totalInflowCents += parsedCents;
+      if (!Number.isSafeInteger(totalInflowCents)) throw new Error('Customer payment total exceeds supported precision.');
+      if (effectiveAccountId === BOOK_OWNER_ACCOUNT_ID) {
+        ownerEffect.inflowCents += parsedCents;
+        ownerEffect.rowCount += 1;
+        if (!Number.isSafeInteger(ownerEffect.inflowCents)) throw new Error('Customer payment total exceeds supported precision.');
+      } else if (accountEffects.has(effectiveAccountId)) {
+        const eff = accountEffects.get(effectiveAccountId);
+        eff.inflowCents += parsedCents;
+        eff.rowCount += 1;
+        if (!Number.isSafeInteger(eff.inflowCents)) throw new Error('Customer payment total exceeds supported precision.');
+        if (validAccountingDate(date) && date > today) eff.futureCents += parsedCents;
+      }
+    }
+
+    try {
+      const { project, invoice } = bookkeepingCustomerInvoice(baseState, String(row.projectId ?? '').trim(), book);
+      const account = bookkeepingPaymentAccount(book, effectiveAccountId);
+      const amountCents = bookkeepingAmount(rawAmount);
+      if (!account || !validAccountingDate(date) || date < book.openingDate || date < (account.openingDate || book.openingDate)) {
+        throw new Error('Choose a valid account and date on or after its opening date.');
+      }
+      if (!PAYMENT_INVOICE_MODES.includes(mode) || (mode === BOOK_OWNER_MODE) !== (effectiveAccountId === BOOK_OWNER_ACCOUNT_ID)
+        || note.length > 2000) {
+        throw new Error('Choose a payment mode matching the selected account and a valid note.');
+      }
+      payments.push({
+        project,
+        invoice,
+        accountId: effectiveAccountId,
+        payment: { id: makeId('payment'), amount: amountCents / 100, date, mode, note }
+      });
+    } catch (error) {
+      rowErrors.push({
+        rowNumber: index + 1,
+        rowId: row.id,
+        message: error instanceof Error ? error.message : 'The customer payment could not be validated.'
+      });
+    }
+  });
+
+  const accounts = [...accountEffects.values()].map((eff) => {
+    const afterCents = eff.beforeCents + eff.inflowCents;
+    if (!Number.isSafeInteger(afterCents)) throw new Error('Bookkeeping balances exceed the supported precision.');
+    return { ...eff, afterCents };
+  });
+  const totalBeforeCents = accounts.reduce((sum, eff) => sum + eff.beforeCents, 0);
+  const totalBusinessInflowCents = accounts.reduce((sum, eff) => sum + eff.inflowCents, 0);
+  const totalAfterCents = totalBeforeCents + totalBusinessInflowCents;
+  if (![totalBeforeCents, totalBusinessInflowCents, totalAfterCents].every(Number.isSafeInteger)) {
+    throw new Error('Bookkeeping balances exceed the supported precision.');
+  }
+  const latestClose = bookkeepingDayCloses(book)[0];
+  let closedError = '';
+  if (payments.length && latestClose && payments.some((item) => item.payment.date <= latestClose.date && item.accountId !== BOOK_OWNER_ACCOUNT_ID)) {
+    const paymentsByInvoice = new Map();
+    for (const item of payments) {
+      paymentsByInvoice.set(item.invoice.id, [...(paymentsByInvoice.get(item.invoice.id) || []), item.payment]);
+    }
+    const previewInvoices = baseState.invoices.map((inv) => paymentsByInvoice.has(inv.id)
+      ? { ...inv, payments: [...inv.payments, ...paymentsByInvoice.get(inv.id)] }
+      : inv);
+    const previewAllocations = payments.map((item) => bookkeepingEntry('allocation', {
+      accountId: item.accountId,
+      invoiceId: item.invoice.id,
+      paymentId: item.payment.id
+    }));
+    closedError = closedBooksError(baseState, {
+      ...baseState,
+      invoices: previewInvoices,
+      bookkeeping: { ...book, entries: [...book.entries, ...previewAllocations] }
+    });
+  }
+
+  return {
+    filledCount,
+    nonExpenseCount: filledCount,
+    payments,
+    rowErrors,
+    closedError,
+    totalSpendCents: 0,
+    totalInflowCents,
+    accounts,
+    ownerEffect,
+    totalBeforeCents,
+    totalBusinessSpendCents: 0,
+    totalBusinessInflowCents,
+    totalAfterCents
+  };
+}
+
+function customerPaymentSubmitLabel(book, evaluation) {
+  if (!evaluation?.filledCount) return 'Record customer payment';
+  return `Record ${evaluation.filledCount === 1 ? 'customer payment' : `${evaluation.filledCount} customer payments`} (${money(evaluation.totalInflowCents / 100, book.currency)})`;
+}
+
+function updateCustomerPaymentPreview(form) {
+  if (!form || !state.bookkeeping) return;
+  syncCustomerPaymentRowsFromDom(form);
+  const book = getCachedNormalizedBook(state.bookkeeping);
+  if (!book) return;
+  const sidebar = form.closest?.('.bulk-expense-workspace')?.querySelector?.('[data-customer-payment-sidebar]')
+    || document.querySelector?.('[data-customer-payment-sidebar]');
+  const submit = form.querySelector?.('[data-customer-payment-submit]');
+  try {
+    const evaluation = evaluateCustomerPayments(book, customerPaymentRows, state);
+    if (sidebar) sidebar.innerHTML = renderBulkExpenseImpact(book, evaluation, { customerPayment: true });
+    if (submit) submit.textContent = customerPaymentSubmitLabel(book, evaluation);
+  } catch (error) {
+    if (sidebar) {
+      sidebar.innerHTML = `<p class="report-notice" role="alert">${escapeHtml(error instanceof Error ? error.message : 'Balance preview could not be calculated.')}</p>`;
+    }
+  }
+}
+
 async function saveBookkeepingCustomerPayment(form) {
   if (!hasPermission('accounting.edit') || !hasPermission('invoices.edit') || !hasPermission('view.projects')
     || !driveHistoryReady || !navigator.onLine || replacingHistory || driveSyncInProgress) {
     return showToast('A connected bookkeeping and invoice editor with Projects access is required.', true);
   }
-  if (!form.reportValidity()) return;
-  const values = new FormData(form);
-  const read = (key) => String(values.get(key) || '').trim();
-  let project, invoice, payment, accountId;
+  const domRows = typeof form?.querySelectorAll === 'function' ? [...form.querySelectorAll('[data-customer-payment-row]')] : [];
+  if (!domRows.length && typeof form?.reportValidity === 'function' && !form.reportValidity()) return;
+
+  let evaluation;
   try {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) throw new Error('Set up opening balances first.');
-    ({ project, invoice } = bookkeepingCustomerInvoice(state, read('projectId'), book));
-    accountId = read('mode') === BOOK_OWNER_MODE ? BOOK_OWNER_ACCOUNT_ID : read('accountId');
-    const account = bookkeepingPaymentAccount(book, accountId);
-    const date = read('date');
-    const amountCents = bookkeepingAmount(read('amount'));
-    if (!account || !validAccountingDate(date) || date < book.openingDate || date < (account.openingDate || book.openingDate)) {
-      throw new Error('Choose a valid account and date on or after its opening date.');
+    let rowsToEvaluate;
+    if (domRows.length) {
+      rowsToEvaluate = syncCustomerPaymentRowsFromDom(form);
+    } else {
+      const values = new FormData(form);
+      const read = (key) => String(values.get(key) || '').trim();
+      if (read('projectId') || read('amount') || read('mode') || read('accountId') || read('date') || read('description')) {
+        rowsToEvaluate = [{
+          id: 'single-customer-payment',
+          projectId: read('projectId'),
+          mode: read('mode'),
+          accountId: read('accountId'),
+          date: read('date'),
+          amount: read('amount'),
+          description: read('description')
+        }];
+      } else {
+        rowsToEvaluate = customerPaymentRows;
+      }
     }
-    const mode = read('mode');
-    const note = read('description');
-    if (!PAYMENT_INVOICE_MODES.includes(mode) || (mode === BOOK_OWNER_MODE) !== (accountId === BOOK_OWNER_ACCOUNT_ID)
-      || note.length > 2000) throw new Error('Choose a payment mode matching the selected account and a valid note.');
-    payment = { id: makeId('payment'), amount: amountCents / 100, date, mode, note };
+    evaluation = evaluateCustomerPayments(book, rowsToEvaluate, state);
+    if (!evaluation.filledCount) throw new Error('Enter at least one customer payment to save.');
+    if (evaluation.rowErrors.length) {
+      const first = evaluation.rowErrors[0];
+      throw new Error(evaluation.filledCount === 1 && first.rowNumber === 1 ? first.message : `Row ${first.rowNumber}: ${first.message}`);
+    }
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The customer payment could not be validated.', true);
   }
-  return commitSharedChange((data) => {
+
+  const items = evaluation.payments;
+  const baseline = items.length === 1
+    ? (data) => customerPaymentBaseline(data, items[0].project.id, items[0].invoice.id)
+    : (data) => {
+      const projectIds = new Set(items.map((item) => item.project.id));
+      const invoiceIds = new Set(items.map((item) => item.invoice.id));
+      const b = normalizeBookkeeping(data.bookkeeping);
+      return [
+        b ? { ...b, entries: [...b.entries].sort((a, c) => a.id.localeCompare(c.id)) } : null,
+        data.projects.filter((p) => projectIds.has(p.id) || invoiceIds.has(p.sourceInvoiceId))
+          .slice().sort((a, c) => a.id.localeCompare(c.id)),
+        data.invoices.filter((inv) => invoiceIds.has(inv.id))
+          .slice().sort((a, c) => a.id.localeCompare(c.id))
+      ];
+    };
+  const successMessage = items.length === 1
+    ? 'Customer payment recorded and verified.'
+    : `${items.length} customer payments recorded and verified.`;
+
+  const saved = await commitSharedChange((data) => {
     if (!hasPermissionForSettings(data.settings, 'invoices.edit') || !hasPermissionForSettings(data.settings, 'view.projects')) {
       throw new Error('Your invoice or project permission changed. Reconnect before saving.');
     }
     const book = normalizeBookkeeping(data.bookkeeping);
-    const latest = bookkeepingCustomerInvoice(data, project.id, book).invoice;
-    latest.payments.push(payment);
-    latest.updatedAt = new Date(Math.max(Date.now(), (Date.parse(latest.updatedAt) || 0) + 1)).toISOString();
-    const allocation = bookkeepingEntry('allocation', { accountId, invoiceId: latest.id, paymentId: payment.id });
-    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, allocation] });
-  }, 'Customer payment recorded and verified.',
-  'accounting.edit', 'customer payment', (data) => customerPaymentBaseline(data, project.id, invoice.id), { requireRemoteMatch: true });
+    const allocations = [];
+    for (const item of items) {
+      const latest = bookkeepingCustomerInvoice(data, item.project.id, book).invoice;
+      latest.payments.push(item.payment);
+      latest.updatedAt = new Date(Math.max(Date.now(), (Date.parse(latest.updatedAt) || 0) + 1)).toISOString();
+      allocations.push(bookkeepingEntry('allocation', { accountId: item.accountId, invoiceId: latest.id, paymentId: item.payment.id }));
+    }
+    data.bookkeeping = normalizeBookkeeping({ ...book, entries: [...book.entries, ...allocations] });
+  }, successMessage, 'accounting.edit', 'customer payment', baseline, { requireRemoteMatch: true });
+
+  if (saved && (domRows.length || customerPaymentRows.length)) {
+    customerPaymentRows = state.bookkeeping
+      ? [makeCustomerPaymentRow(state.bookkeeping), makeCustomerPaymentRow(state.bookkeeping), makeCustomerPaymentRow(state.bookkeeping)]
+      : [];
+    activeCustomerPaymentRowId = customerPaymentRows[0]?.id || '';
+    if (domRows.length) showView('bookkeeping', { syncDrive: false });
+  }
+  return saved;
 }
 
 function bookkeepingFormFields(book, { partyLabel = '', destination = false, allowOwner = true } = {}) {
@@ -8567,24 +8856,107 @@ function bookkeepingCustomerPaymentForm(book) {
   if (!hasPermission('invoices.edit') || !hasPermission('view.projects')) {
     return '<p class="report-notice">Recording a customer payment here requires invoice edit and project view access.</p>';
   }
-  const projects = state.projects.filter((project) => project.sourceInvoiceId
-    && state.projects.filter((item) => item.sourceInvoiceId === project.sourceInvoiceId).length === 1
-    && state.invoices.some((invoice) => invoice.id === project.sourceInvoiceId && invoice.snapshot.companyDetails.currency === book.currency));
-  return `<details class="section-card bookkeeping-entry-choice"><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Customer payment</strong>
+  const projects = state.projects
+    .filter((project) => project.sourceInvoiceId
+      && state.projects.filter((item) => item.sourceInvoiceId === project.sourceInvoiceId).length === 1
+      && state.invoices.some((invoice) => invoice.id === project.sourceInvoiceId && invoice.snapshot.companyDetails.currency === book.currency))
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (!projects.length) {
+    return `<details class="section-card bookkeeping-entry-choice"${customerPaymentOpen ? ' open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Customer payment</strong>
     <small>Money received from a customer</small></span></summary><div class="section-card-body">
-    <p class="field-help">The receipt appears on the project invoice, in this history and in reports once.</p>
-    ${projects.length ? `<form data-bookkeeping-form="customer-payment"><div class="form-grid form-grid-three">
-      <label class="field-group"><span class="field-label">Project / invoice</span><select class="form-control" name="projectId" required><option value="">Choose project</option>
-        ${projects.map((project) => {
-    const invoice = state.invoices.find((item) => item.id === project.sourceInvoiceId);
-    return `<option value="${escapeHtml(project.id)}">${escapeHtml(`${project.name} · ${invoice.number}`)}</option>`;
-  }).join('')}</select></label>
-      <label class="field-group"><span class="field-label">Payment mode</span><select class="form-control" name="mode" required><option value="">Choose mode</option>
-        ${PAYMENT_INVOICE_MODES.map((mode) => `<option value="${escapeHtml(mode)}">${escapeHtml(mode)}</option>`).join('')}</select></label>
-      ${bookkeepingFormFields(book)}
-      </div><button class="button button-primary" type="submit">Record customer payment</button></form>`
-    : '<p class="field-help">Create or link an invoice to a project before recording its customer payment here.</p>'}
-    <p class="field-help">Amounts received ahead of completed work are customer advances, not yet earned income. Use Other income below for money that is not a customer payment.</p></div></details>`;
+    <p class="field-help">Create or link an invoice to a project before recording its customer payment here.</p>
+    <p class="field-help">Amounts received ahead of completed work are customer advances, not yet earned income. Use Expenses, other income &amp; liabilities below for money that is not a customer payment.</p></div></details>`;
+  }
+
+  const rows = ensureCustomerPaymentRows(book, projects);
+  if (!activeCustomerPaymentRowId || !rows.some((row) => row.id === activeCustomerPaymentRowId)) {
+    const firstOpen = rows.find((row) => !String(row.amount || '').trim()) || rows.at(-1);
+    activeCustomerPaymentRowId = firstOpen?.id || rows[0]?.id || '';
+  }
+  const allAccounts = [...book.accounts, bookkeepingPaymentAccount(book, BOOK_OWNER_ACCOUNT_ID)];
+  const projectOptions = [
+    { value: '', label: 'Choose project / invoice', searchMeta: '' },
+    ...projects.map((project) => {
+      const invoice = state.invoices.find((item) => item.id === project.sourceInvoiceId);
+      const totals = invoicePaymentTotals(invoice);
+      const metaParts = [
+        invoice.clientName || project.clientName || '',
+        totals.due > 0 ? `Due ${money(totals.due, book.currency)}` : 'Paid in full'
+      ].filter(Boolean);
+      return {
+        value: project.id,
+        label: `${project.name} · ${invoice.number}`,
+        meta: metaParts.join(' · '),
+        searchMeta: `${invoice.clientName || ''} ${project.clientName || ''} ${project.phone || ''} ${invoice.number}`.trim()
+      };
+    })
+  ];
+
+  let evaluation;
+  try {
+    evaluation = evaluateCustomerPayments(book, rows, state);
+  } catch (error) {
+    evaluation = null;
+  }
+  const submitLabel = customerPaymentSubmitLabel(book, evaluation);
+
+  const rowMarkup = rows.map((row, index) => {
+    const isOwner = row.mode === BOOK_OWNER_MODE || row.accountId === BOOK_OWNER_ACCOUNT_ID;
+    const selectedAccountId = isOwner ? BOOK_OWNER_ACCOUNT_ID : row.accountId;
+    return `<div class="bulk-expense-row${row.id === activeCustomerPaymentRowId ? ' is-active-row' : ''}" data-customer-payment-row="${escapeHtml(row.id)}">
+      <div class="bulk-expense-row-head">
+        <div class="bulk-expense-row-title">
+          <span class="bulk-expense-row-number">Payment #${index + 1}</span>
+        </div>
+        <div class="bulk-expense-row-actions">
+          <button class="table-action" type="button" tabindex="-1" data-action="customer-payment-copy-row" data-row-id="${escapeHtml(row.id)}" title="Duplicate this row (Alt+D)">Duplicate</button>
+          <button class="table-action table-action-danger" type="button" tabindex="-1" data-action="customer-payment-remove-row" data-row-id="${escapeHtml(row.id)}" ${rows.length <= 1 ? 'disabled' : ''} aria-label="Remove customer payment row ${index + 1}">Remove</button>
+        </div>
+      </div>
+      <div class="bulk-expense-row-grid">
+        <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-customer-payment-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
+        ${renderBookComboSelect({
+          label: 'Project / invoice',
+          name: 'projectId',
+          options: projectOptions,
+          selectedValue: row.projectId,
+          placeholder: 'Search project, client or invoice…',
+          extraSelectAttrs: 'data-customer-payment-input',
+          nextFocusSelector: 'input[name="amount"]'
+        })}
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-customer-payment-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
+        <label class="field-group"><span class="field-label">Received in</span><select class="form-control" name="accountId" data-customer-payment-input ${isOwner ? 'disabled' : ''}>${allAccounts.map((account) =>
+          `<option value="${escapeHtml(account.id)}" ${account.id === selectedAccountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
+        <label class="field-group"><span class="field-label">Payment mode</span><select class="form-control" name="mode" data-customer-payment-input>${PAYMENT_INVOICE_MODES.map((mode) =>
+          `<option value="${escapeHtml(mode)}" ${mode === row.mode ? 'selected' : ''}>${escapeHtml(mode)}</option>`).join('')}</select></label>
+        <label class="field-group bulk-span-3"><span class="field-label">Note (optional)</span><input class="form-control" name="description" data-customer-payment-input maxlength="2000" placeholder="UTR, cheque no. or receipt note" value="${escapeHtml(row.description)}"></label>
+      </div>
+    </div>`;
+  }).join('');
+
+  return `<details class="section-card bookkeeping-entry-choice"${customerPaymentOpen ? ' open' : ''}><summary class="section-card-heading bookkeeping-entry-summary"><span><strong>Customer payment</strong>
+    <small>Fast single or multi-row customer receipt entry with searchable projects &amp; live balance preview</small></span></summary><div class="section-card-body">
+    <div class="bulk-expense-workspace">
+      <form data-bookkeeping-form="customer-payment" class="bulk-expense-main" novalidate>
+        <div class="bulk-expense-rows" data-customer-payment-rows>${rowMarkup}</div>
+        <div class="bulk-expense-footer">
+          <div class="customer-payment-toolbar bulk-expense-toolbar">
+            <button class="button button-secondary button-small" type="button" data-action="customer-payment-add-row" title="Add another row (Alt+N)">+ Add row</button>
+            <button class="button button-secondary button-small" type="button" data-action="customer-payment-add-five">+ Add 5 rows</button>
+            <button class="button button-small" type="button" data-action="customer-payment-clear">Clear rows</button>
+            <span class="field-help">${rows.length} ${rows.length === 1 ? 'row' : 'rows'} · Blank rows skipped · Ctrl+Enter to save</span>
+          </div>
+          <div class="accounting-form-actions">
+            <button class="button button-primary" type="submit" data-customer-payment-submit title="Record customer payments (Ctrl+Enter)">${escapeHtml(submitLabel)}</button>
+          </div>
+        </div>
+      </form>
+      <aside class="bulk-expense-sidebar" data-customer-payment-sidebar aria-live="polite">
+        ${evaluation ? renderBulkExpenseImpact(book, evaluation, { customerPayment: true }) : '<p class="report-notice" role="alert">Balance preview could not be calculated.</p>'}
+      </aside>
+    </div>
+    <p class="field-help">The receipt appears on the project invoice, in this history and in reports once. Amounts received ahead of completed work are customer advances, not yet earned income. Use Expenses, other income &amp; liabilities below for money that is not a customer payment.</p></div></details>`;
 }
 
 function bookkeepingLedgerEntryForm(book) {
@@ -18893,6 +19265,7 @@ async function resetBookkeeping(sample = false) {
     if (!workspaceSaveMatches(verified,replacement)) throw new Error('The reset could not be verified.');
     state = verified;
     bulkExpenseRows = [];
+    customerPaymentRows = [];
     if (!saveState({ syncDrive: false })) throw new Error('Bookkeeping was reset, but local settings could not be saved.');
   } catch (error) {
     failure = error instanceof Error ? error.message : 'An unexpected error occurred.';
@@ -19852,6 +20225,68 @@ function handleAction(button) {
     bulkExpenseOpen = true;
     return showView('bookkeeping', { syncDrive: false });
   }
+  if (action === 'customer-payment-add-row' || action === 'customer-payment-add-five') {
+    const form = button.closest?.('[data-bookkeeping-form="customer-payment"]') || document.querySelector?.('[data-bookkeeping-form="customer-payment"]');
+    syncCustomerPaymentRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    if (customerPaymentRows.length >= 100) return showToast('Save the current customer payments before adding more than 100 rows.', true);
+    const last = customerPaymentRows.at(-1) || {};
+    const count = action === 'customer-payment-add-five' ? Math.min(5, 100 - customerPaymentRows.length) : 1;
+    let firstAddedId = '';
+    for (let index = 0; index < count; index += 1) {
+      const created = makeCustomerPaymentRow(book, {
+        date: last.date,
+        accountId: last.accountId,
+        mode: last.mode
+      });
+      if (!firstAddedId) firstAddedId = created.id;
+      customerPaymentRows.push(created);
+    }
+    if (firstAddedId) activeCustomerPaymentRowId = firstAddedId;
+    customerPaymentOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (firstAddedId && typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-customer-payment-row="${CSS.escape(firstAddedId)}"] [data-book-combo-input], [data-customer-payment-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'customer-payment-copy-row') {
+    const form = button.closest?.('[data-bookkeeping-form="customer-payment"]') || document.querySelector?.('[data-bookkeeping-form="customer-payment"]');
+    syncCustomerPaymentRowsFromDom(form);
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    if (customerPaymentRows.length >= 100) return showToast('Save the current customer payments before adding more than 100 rows.', true);
+    const idx = customerPaymentRows.findIndex((row) => row.id === button.dataset.rowId);
+    const source = idx >= 0 ? customerPaymentRows[idx] : customerPaymentRows.at(-1);
+    if (!source) return;
+    const copy = makeCustomerPaymentRow(book, { ...source });
+    customerPaymentRows.splice((idx >= 0 ? idx : customerPaymentRows.length - 1) + 1, 0, copy);
+    activeCustomerPaymentRowId = copy.id;
+    customerPaymentOpen = true;
+    showView('bookkeeping', { syncDrive: false });
+    if (typeof CSS !== 'undefined' && CSS.escape) {
+      document.querySelector?.(`[data-customer-payment-row="${CSS.escape(copy.id)}"] input[name="amount"]`)?.focus?.();
+    }
+    return;
+  }
+  if (action === 'customer-payment-remove-row') {
+    const form = button.closest?.('[data-bookkeeping-form="customer-payment"]') || document.querySelector?.('[data-bookkeeping-form="customer-payment"]');
+    syncCustomerPaymentRowsFromDom(form);
+    if (customerPaymentRows.length <= 1) return;
+    customerPaymentRows = customerPaymentRows.filter((row) => row.id !== button.dataset.rowId);
+    if (activeCustomerPaymentRowId === button.dataset.rowId) activeCustomerPaymentRowId = customerPaymentRows[0]?.id || '';
+    customerPaymentOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
+  }
+  if (action === 'customer-payment-clear') {
+    const book = normalizeBookkeeping(state.bookkeeping);
+    if (!book) return;
+    customerPaymentRows = [makeCustomerPaymentRow(book), makeCustomerPaymentRow(book), makeCustomerPaymentRow(book)];
+    activeCustomerPaymentRowId = customerPaymentRows[0]?.id || '';
+    customerPaymentOpen = true;
+    return showView('bookkeeping', { syncDrive: false });
+  }
   if (action === 'bookkeeping-reopen-day') return reopenBookkeepingDay(button.dataset.entryId);
   if (action === 'settings-edit-record') {
     settingsEditRecord = settingsEditRecord === button.dataset.recordKey ? '' : String(button.dataset.recordKey || '');
@@ -20643,6 +21078,10 @@ document.addEventListener('change', (event) => {
     updateBulkExpensePreview(target.closest('[data-bookkeeping-form="bulk-expense"]'), target);
     return;
   }
+  if (target?.dataset?.customerPaymentInput !== undefined && typeof target.closest === 'function') {
+    updateCustomerPaymentPreview(target.closest('[data-bookkeeping-form="customer-payment"]'));
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.name === 'entryKind') {
     if (!hasPermission('accounting.edit')) return showToast('Your assigned role cannot change bookkeeping entries.', true);
     const type = target.value.split('-')[0];
@@ -21128,6 +21567,10 @@ document.addEventListener('input', (event) => {
   }
   if (target.dataset.bulkExpenseInput !== undefined) {
     updateBulkExpensePreview(target.closest('[data-bookkeeping-form="bulk-expense"]'), target);
+    return;
+  }
+  if (target.dataset.customerPaymentInput !== undefined) {
+    updateCustomerPaymentPreview(target.closest('[data-bookkeeping-form="customer-payment"]'));
     return;
   }
 
@@ -21644,6 +22087,16 @@ document.addEventListener('change', (event) => {
   }
 });
 
+document.addEventListener('toggle', (event) => {
+  const target = event.target;
+  if (!target || typeof target.matches !== 'function') return;
+  if (target.matches('[data-bulk-expense-section]')) {
+    bulkExpenseOpen = Boolean(target.open);
+  } else if (target.matches('details.bookkeeping-entry-choice') && target.querySelector?.('[data-bookkeeping-form="customer-payment"]')) {
+    customerPaymentOpen = Boolean(target.open);
+  }
+}, true);
+
 document.addEventListener('focusin', (event) => {
   const target = event.target;
   if (target instanceof HTMLElement) {
@@ -21654,6 +22107,13 @@ document.addEventListener('focusin', (event) => {
         row.classList.toggle('is-active-row', row === bulkRow);
       });
       syncBulkQuickChipHighlights(bulkRow);
+    }
+    const cpRow = target.closest?.('[data-customer-payment-row]');
+    if (cpRow && cpRow.dataset.customerPaymentRow) {
+      activeCustomerPaymentRowId = cpRow.dataset.customerPaymentRow;
+      document.querySelectorAll?.('[data-customer-payment-row]').forEach((row) => {
+        row.classList.toggle('is-active-row', row === cpRow);
+      });
     }
     if (target.dataset?.bookComboInput !== undefined && !target.disabled) {
       const combo = target.closest?.('[data-book-combo]');
@@ -21803,7 +22263,7 @@ document.addEventListener('keydown', (event) => {
           results.hidden = true;
           syncBookComboDisplay(combo);
         }
-        const ownerForm = combo.closest?.('[data-bookkeeping-form="bulk-expense"]');
+        const ownerForm = combo.closest?.('[data-bookkeeping-form="bulk-expense"], [data-bookkeeping-form="customer-payment"]');
         if (ownerForm) focusNextBulkField(target, ownerForm);
         return;
       }
@@ -21832,6 +22292,33 @@ document.addEventListener('keydown', (event) => {
         && target.closest?.('[data-bulk-expense-row]') && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) {
         event.preventDefault();
         focusNextBulkField(target, bulkForm);
+        return;
+      }
+    }
+    const cpForm = target.closest?.('[data-bookkeeping-form="customer-payment"]');
+    if (cpForm && hasPermission('accounting.edit') && hasPermission('invoices.edit')) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        void saveBookkeepingCustomerPayment(cpForm);
+        return;
+      }
+      if (event.altKey && (event.key === 'n' || event.key === 'N')) {
+        event.preventDefault();
+        handleAction({ dataset: { action: 'customer-payment-add-row' }, closest: () => cpForm });
+        return;
+      }
+      if (event.altKey && (event.key === 'd' || event.key === 'D')) {
+        const activeRow = target.closest?.('[data-customer-payment-row]');
+        if (activeRow?.dataset?.customerPaymentRow) {
+          event.preventDefault();
+          handleAction({ dataset: { action: 'customer-payment-copy-row', rowId: activeRow.dataset.customerPaymentRow }, closest: () => cpForm });
+          return;
+        }
+      }
+      if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey
+        && target.closest?.('[data-customer-payment-row]') && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) {
+        event.preventDefault();
+        focusNextBulkField(target, cpForm);
         return;
       }
     }
