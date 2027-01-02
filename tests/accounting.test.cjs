@@ -3714,6 +3714,13 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
     const rowsIndex = html.indexOf('data-bulk-expense-rows');
     const toolbarIndex = html.indexOf('class="bulk-expense-toolbar"');
     const submitIndex = html.indexOf('data-bulk-expense-submit');
+    const rowSlice = html.slice(rowsIndex, toolbarIndex);
+    const bulkDateIdx = rowSlice.indexOf('name="date"');
+    const bulkAmountIdx = rowSlice.indexOf('name="amount"');
+    const bulkLedgerIdx = rowSlice.indexOf('name="ledgerAccountId"');
+    const bulkAccountIdx = rowSlice.indexOf('name="accountId"');
+    const amountBeforeLedger = bulkDateIdx > 0 && bulkAmountIdx > bulkDateIdx && bulkLedgerIdx > bulkAmountIdx && bulkAccountIdx > bulkLedgerIdx;
+    const ledgerNextFocusToAccount = rowSlice.includes('data-next-focus="select[name=&quot;accountId&quot;]"');
 
     // Frequent ledger & vendor chips apply in 1 click to active row
     activeBulkRowId = bulkExpenseRows[0].id;
@@ -3820,6 +3827,8 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
 
     return JSON.stringify({
       buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
+      amountBeforeLedger,
+      ledgerNextFocusToAccount,
       cornerAndFrequentLayout: ledgerPinIdx > 0 && ledgerCornerIdx > ledgerPinIdx && vendorPinIdx > 0 && vendorCornerIdx > vendorPinIdx,
       afterPinLedgers,
       afterUnpinLedgers,
@@ -3842,6 +3851,8 @@ test('bookkeeping voucher entry places row buttons at bottom, provides searchabl
   })()`, context));
 
   assert.equal(result.buttonsAtBottom, true);
+  assert.equal(result.amountBeforeLedger, true);
+  assert.equal(result.ledgerNextFocusToAccount, true);
   assert.equal(result.cornerAndFrequentLayout, true);
   assert.deepEqual(result.afterPinLedgers, ['office-expense', 'salary']);
   assert.deepEqual(result.afterUnpinLedgers, ['salary']);
@@ -4024,6 +4035,13 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
     const rowsIndex = cpHtml.indexOf('data-customer-payment-rows');
     const toolbarIndex = cpHtml.indexOf('customer-payment-toolbar bulk-expense-toolbar');
     const submitIndex = cpHtml.indexOf('data-customer-payment-submit');
+    const cpRowSlice = cpHtml.slice(rowsIndex, toolbarIndex);
+    const cpDateIdx = cpRowSlice.indexOf('name="date"');
+    const cpAmountIdx = cpRowSlice.indexOf('name="amount"');
+    const cpProjectIdx = cpRowSlice.indexOf('name="projectId"');
+    const cpAccountIdx = cpRowSlice.indexOf('name="accountId"');
+    const cpAmountBeforeProject = cpDateIdx > 0 && cpAmountIdx > cpDateIdx && cpProjectIdx > cpAmountIdx && cpAccountIdx > cpProjectIdx;
+    const cpProjectNextFocus = cpRowSlice.includes('data-next-focus="select[name=&quot;accountId&quot;], select[name=&quot;mode&quot;]"');
 
     // Row actions (+5, duplicate, remove, clear)
     handleAction({ dataset: { action: 'customer-payment-add-five' } });
@@ -4080,6 +4098,8 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
       hasWorkspace,
       hasFrequent,
       buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
+      cpAmountBeforeProject,
+      cpProjectNextFocus,
       afterAddFive,
       copiedAmount,
       afterRemove,
@@ -4101,6 +4121,8 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
   assert.equal(result.hasWorkspace, true);
   assert.equal(result.hasFrequent, false);
   assert.equal(result.buttonsAtBottom, true);
+  assert.equal(result.cpAmountBeforeProject, true);
+  assert.equal(result.cpProjectNextFocus, true);
   assert.equal(result.afterAddFive, 6);
   assert.equal(result.copiedAmount, '500');
   assert.equal(result.afterRemove, 6);
@@ -4117,6 +4139,91 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
   assert.equal(result.collectionsDelta, 80050);
   assert.equal(result.ownerWithdrawalDelta, 10000);
   assert.equal(result.resetDraftBlank, true);
+});
+
+test('Add vendor bill saves, displays, corrects and validates optional bill number', async () => {
+  const context = adjustmentContext();
+  const result = JSON.parse(await vm.runInContext(`(async () => {
+    const vendor = state.ledgerVendors[0];
+    const project = state.projects[0];
+    bookkeepingTab = 'vendors';
+    const initialHtml = renderBookkeeping();
+    const hasBillNumberInput = /data-bookkeeping-form="bill"[\\s\\S]*name="billNumber"/.test(initialHtml);
+
+    saveVendorBill({
+      reportValidity: () => true,
+      values: {
+        date: '2025-01-12',
+        billNumber: '  INV-2025/<42>  ',
+        vendorId: vendor.id,
+        projectId: project.id,
+        amount: '350.00',
+        description: 'Plywood sheets'
+      }
+    });
+    const created = state.bookkeeping.entries.find((e) => e.type === 'bill' && e.amountCents === 35000);
+    remoteData = hydrateState(JSON.parse(JSON.stringify(state)));
+    const tableHtml = renderBookkeeping();
+    const reportHtml = renderBookkeepingReport('project-costs', period);
+
+    await correctVendorBill({
+      reportValidity: () => true,
+      values: {
+        billId: created.id,
+        date: '2025-01-12',
+        billNumber: 'INV-2025/42-REV',
+        vendorId: vendor.id,
+        projectId: project.id,
+        amount: '350.00',
+        description: 'Plywood sheets',
+        reason: 'Fixed bill number'
+      }
+    });
+    const afterCorrectionHtml = renderBookkeeping();
+
+    saveVendorBill({
+      reportValidity: () => true,
+      values: {
+        date: '2025-01-12',
+        billNumber: 'X'.repeat(81),
+        vendorId: vendor.id,
+        projectId: project.id,
+        amount: '100',
+        description: 'Too long'
+      }
+    });
+    const tooLongToast = lastMessage;
+
+    let nonBillRejected = false;
+    try {
+      normalizeBookkeeping({
+        ...state.bookkeeping,
+        entries: [...state.bookkeeping.entries, { ...state.bookkeeping.entries.find((e) => e.type === 'transfer'), id: 'bad-bill-no', billNumber: 'B1' }]
+      });
+    } catch {
+      nonBillRejected = true;
+    }
+
+    return JSON.stringify({
+      hasBillNumberInput,
+      savedBillNumber: created?.billNumber,
+      tableHtml,
+      reportHtml,
+      afterCorrectionHtml,
+      tooLongToast,
+      nonBillRejected
+    });
+  })()`, context));
+
+  assert.equal(result.hasBillNumberInput, true);
+  assert.equal(result.savedBillNumber, 'INV-2025/<42>');
+  assert.match(result.tableHtml, /<th[^>]*>Bill no\.<\/th>/);
+  assert.match(result.tableHtml, /data-mobile-label="Bill no\.">INV-2025\/&lt;42&gt;<\/td>/);
+  assert.match(result.reportHtml, /Bill INV-2025\/&lt;42&gt; · Plywood sheets/);
+  assert.match(result.afterCorrectionHtml, /data-mobile-label="Bill no\.">INV-2025\/42-REV<\/td>/);
+  assert.match(result.afterCorrectionHtml, /Bill INV-2025\/&lt;42&gt;[\s\S]*Fixed bill number/);
+  assert.match(result.tooLongToast, /valid bill date, bill number/i);
+  assert.equal(result.nonBillRejected, true);
 });
 
 

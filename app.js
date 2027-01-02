@@ -1293,6 +1293,12 @@ function normalizeBookkeeping(value) {
     if (entry.type === 'allocation' && (!entry.invoiceId || !entry.paymentId)) invalid();
     if (entry.type === 'void' && !entry.targetId) invalid();
     const links = {};
+    if (entry.billNumber !== undefined) {
+      if (entry.type !== 'bill' || typeof entry.billNumber !== 'string') invalid();
+      const trimmedBillNumber = entry.billNumber.trim();
+      if (trimmedBillNumber.length > 80) invalid();
+      if (trimmedBillNumber) links.billNumber = trimmedBillNumber;
+    }
     for (const key of ['vendorId', 'projectId', 'projectName', 'expenseCategoryId', 'expenseCategoryName', 'ledgerAccountId', 'ledgerAccountName', 'assetId', 'sourceId', 'batchId']) {
       if (entry[key] === undefined) continue;
       const limit = { expenseCategoryId: 200, expenseCategoryName: 80, ledgerAccountId: 200, ledgerAccountName: 80, assetId: 200, sourceId: 300, batchId: 200 }[key] || 260;
@@ -6682,11 +6688,13 @@ async function saveBankConfiguration(form) {
 }
 
 function bookkeepingEntry(type, values = {}) {
+  const trimmedBillNumber = values.billNumber !== undefined ? String(values.billNumber).trim() : '';
   return {
     id: makeId('book'), type, date: values.date || localDateString(), createdAt: new Date().toISOString(),
     accountId: values.accountId || '', toAccountId: values.toAccountId || '', billId: values.billId || '',
     invoiceId: values.invoiceId || '', paymentId: values.paymentId || '', targetId: values.targetId || '',
     party: values.party || '', description: values.description || '', amountCents: values.amountCents || 0,
+    ...(trimmedBillNumber ? { billNumber: trimmedBillNumber } : {}),
     ...(values.vendorId !== undefined ? { vendorId: values.vendorId } : {}),
     ...(values.projectId !== undefined ? { projectId: values.projectId, projectName: values.projectName || '' } : {}),
     ...(values.expenseCategoryId !== undefined ? { expenseCategoryId: values.expenseCategoryId, expenseCategoryName: values.expenseCategoryName } : {}),
@@ -7361,11 +7369,14 @@ function saveVendorBill(form) {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) throw new Error('Set up opening balances first.');
     const date = String(values.get('date') || '');
+    const billNumber = String(values.get('billNumber') || '').trim();
     const description = String(values.get('description') || '').trim();
     const amountCents = bookkeepingAmount(values.get('amount'));
-    if (!validAccountingDate(date) || description.length > 500) throw new Error('Enter a valid bill date and description.');
+    if (!validAccountingDate(date) || billNumber.length > 80 || description.length > 500) {
+      throw new Error('Enter a valid bill date, bill number and description.');
+    }
     const links = bookkeepingVendorProject((key) => String(values.get(key) || '').trim());
-    const entry = bookkeepingEntry('bill', { date, description, amountCents, ...links });
+    const entry = bookkeepingEntry('bill', { date, ...(billNumber ? { billNumber } : {}), description, amountCents, ...links });
     return saveBookkeeping({ ...book, entries: [...book.entries, entry] }, 'Vendor bill recorded.');
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The vendor bill could not be saved.', true);
@@ -7388,17 +7399,18 @@ async function correctVendorBill(form) {
     if (!bill) throw new Error('This bill is no longer available. Reconnect and review it.');
     payments = book.entries.filter((entry) => entry.type === 'vendor-payment' && entry.billId === bill.id && !voided.has(entry.id));
     const date = read('date');
+    const billNumber = values.get('billNumber') === null ? (bill.billNumber || '') : read('billNumber');
     const amountCents = bookkeepingAmount(read('amount'));
     reason = read('reason');
     const description = read('description');
-    if (!validAccountingDate(date) || description.length > 500 || !reason || reason.length > 300) {
-      throw new Error('Enter a valid bill date, note and correction reason.');
+    if (!validAccountingDate(date) || billNumber.length > 80 || description.length > 500 || !reason || reason.length > 300) {
+      throw new Error('Enter a valid bill date, bill number, note and correction reason.');
     }
     if (payments.some((payment) => payment.date < date)) throw new Error('The bill date cannot be after an existing payment.');
     const paid = payments.reduce((sum, payment) => sum + payment.amountCents, 0);
     if (!Number.isSafeInteger(paid) || amountCents < paid) throw new Error('The corrected bill amount cannot be less than payments already made.');
     const links = bookkeepingVendorProject((key) => key === 'oldDues' && read('projectId') === OLD_DUES_PROJECT.id ? 'on' : read(key));
-    corrected = bookkeepingEntry('bill', { date, description, amountCents, ...links, sourceId: `bill-correction:${bill.id}` });
+    corrected = bookkeepingEntry('bill', { date, ...(billNumber ? { billNumber } : {}), description, amountCents, ...links, sourceId: `bill-correction:${bill.id}` });
   } catch (error) {
     return showToast(error instanceof Error ? error.message : 'The bill correction could not be validated.', true);
   }
@@ -8282,7 +8294,9 @@ function quickAddBookkeepingLedger(form) {
   quickBookAddMode = '';
   showView('bookkeeping', { syncDrive: false });
   if (typeof CSS !== 'undefined' && CSS.escape) {
-    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] input[name="amount"]`)?.focus?.();
+    const activeRow = bulkExpenseRows.find((row) => row.id === activeBulkRowId);
+    const selector = !String(activeRow?.amount || '').trim() ? 'input[name="amount"]' : 'select[name="accountId"]';
+    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] ${selector}`)?.focus?.();
   }
   showToast(`Ledger account "${created.name}" added and selected.`);
   return true;
@@ -8325,7 +8339,9 @@ async function quickAddBookkeepingVendor(form) {
   quickBookAddMode = '';
   showView('bookkeeping', { syncDrive: false });
   if (typeof CSS !== 'undefined' && CSS.escape) {
-    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] input[name="amount"]`)?.focus?.();
+    const activeRow = bulkExpenseRows.find((row) => row.id === activeBulkRowId);
+    const selector = !String(activeRow?.amount || '').trim() ? 'input[name="amount"]' : 'input[name="description"]';
+    document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(activeBulkRowId)}"] ${selector}`)?.focus?.();
   }
   return true;
 }
@@ -8518,6 +8534,7 @@ function bookkeepingBulkExpenseForm(book) {
       </div>
       <div class="bulk-expense-row-grid">
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-bulk-expense-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         ${renderBookComboSelect({
           label: 'Ledger account',
           name: 'ledgerAccountId',
@@ -8525,9 +8542,8 @@ function bookkeepingBulkExpenseForm(book) {
           selectedValue: ledger?.id || '',
           placeholder: 'Search ledger…',
           extraSelectAttrs: 'data-bulk-expense-input',
-          nextFocusSelector: 'input[name="amount"]'
+          nextFocusSelector: 'select[name="accountId"]'
         })}
-        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-bulk-expense-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         <label class="field-group"><span class="field-label">${isInflow ? 'Received in' : 'Paid from'}</span><select class="form-control" name="accountId" data-bulk-expense-input>${allAccounts.map((account) =>
           `<option value="${escapeHtml(account.id)}" ${account.id === row.accountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId" data-bulk-expense-input ${projectRequired ? 'required' : 'disabled'}><option value="">${projectRequired ? 'Choose project' : ENTRY_PROJECT_NOT_NEEDED}</option>${projects.map((project) =>
@@ -8990,6 +9006,7 @@ function bookkeepingCustomerPaymentForm(book) {
       </div>
       <div class="bulk-expense-row-grid">
         <label class="field-group"><span class="field-label">Date</span><input class="form-control" type="date" name="date" data-customer-payment-input min="${escapeHtml(book.openingDate)}" value="${escapeHtml(row.date)}"></label>
+        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-customer-payment-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         ${renderBookComboSelect({
           label: 'Project / invoice',
           name: 'projectId',
@@ -8997,9 +9014,8 @@ function bookkeepingCustomerPaymentForm(book) {
           selectedValue: row.projectId,
           placeholder: 'Search project, client or invoice…',
           extraSelectAttrs: 'data-customer-payment-input',
-          nextFocusSelector: 'input[name="amount"]'
+          nextFocusSelector: 'select[name="accountId"], select[name="mode"]'
         })}
-        <label class="field-group"><span class="field-label">Amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" data-customer-payment-input min="0.01" step="0.01" max="1000000000" inputmode="decimal" placeholder="0.00" value="${escapeHtml(row.amount)}"></label>
         <label class="field-group"><span class="field-label">Received in</span><select class="form-control" name="accountId" data-customer-payment-input ${isOwner ? 'disabled' : ''}>${allAccounts.map((account) =>
           `<option value="${escapeHtml(account.id)}" ${account.id === selectedAccountId ? 'selected' : ''}>${escapeHtml(account.name)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Payment mode</span><select class="form-control" name="mode" data-customer-payment-input>${PAYMENT_INVOICE_MODES.map((mode) =>
@@ -9177,7 +9193,7 @@ function bookkeepingProjectCostReportData(data, period, through, projectFilter =
       categoryKey: 'vendor-bills',
       category: 'Vendor bills',
       vendor: state.ledgerVendors.find((vendor) => vendor.id === bill.vendorId)?.name || bill.party || '—',
-      details: bill.description || 'Vendor bill',
+      details: [bill.billNumber ? `Bill ${bill.billNumber}` : '', bill.description].filter(Boolean).join(' · ') || 'Vendor bill',
       incurredCents: bill.amountCents,
       paidCents: bill.paidCents,
       pendingCents: bill.dueCents
@@ -9384,10 +9400,10 @@ function renderVendorBillsTable(book, data) {
   const bills = [...data.billRows].sort((a, b) => Number(b.dueCents > 0) - Number(a.dueCents > 0) || b.date.localeCompare(a.date));
   const total = (key) => bills.reduce((sum, bill) => sum + bill[key], 0);
   if (bookkeepingPayBillId && !bills.some((bill) => bill.id === bookkeepingPayBillId && bill.dueCents > 0)) bookkeepingPayBillId = '';
-  const columns = canEdit ? 8 : 7;
+  const columns = canEdit ? 9 : 8;
   const payForm = (bill) => `<tr class="record-form-row"><td colspan="${columns}"><form data-bookkeeping-form="vendor-payment" data-pay-bill-form>
       <input type="hidden" name="billId" value="${escapeHtml(bill.id)}">
-      <p class="record-form-title">Pay <strong>${escapeHtml(bill.party)}</strong> · Due <strong>${amount(bill.dueCents)}</strong></p>
+      <p class="record-form-title">Pay <strong>${escapeHtml(bill.party)}</strong>${bill.billNumber ? ` · Bill <strong>${escapeHtml(bill.billNumber)}</strong>` : ''} · Due <strong>${amount(bill.dueCents)}</strong></p>
       <div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Payment date</span><input class="form-control" type="date" name="date" value="${localDateString()}" min="${escapeHtml(bill.date)}" required></label>
         <label class="field-group"><span class="field-label">Amount paid (${escapeHtml(book.currency)})</span><input class="form-control" name="amount" type="number" min="0.01" step="0.01" max="${(bill.dueCents / 100).toFixed(2)}" value="${(bill.dueCents / 100).toFixed(2)}" required></label>
@@ -9402,6 +9418,7 @@ function renderVendorBillsTable(book, data) {
       <p class="record-form-title">Correct <strong>${escapeHtml(bill.party)}</strong> · Paid <strong>${amount(bill.paidCents)}</strong></p>
       <div class="form-grid form-grid-three">
         <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${escapeHtml(bill.date)}" required></label>
+        <label class="field-group"><span class="field-label">Bill number (optional)</span><input class="form-control" name="billNumber" maxlength="80" value="${escapeHtml(bill.billNumber || '')}" placeholder="Vendor bill / invoice no."></label>
         <label class="field-group"><span class="field-label">Vendor</span><select class="form-control" name="vendorId" required><option value="">Choose vendor</option>${state.ledgerVendors.map((entry) =>
     `<option value="${escapeHtml(entry.id)}"${entry.id === bill.vendorId ? ' selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>
         <label class="field-group"><span class="field-label">Project</span><select class="form-control" name="projectId" required><option value="">Choose project</option>${[...state.projects, OLD_DUES_PROJECT].map((entry) =>
@@ -9429,7 +9446,7 @@ function renderVendorBillsTable(book, data) {
         break;
       }
       const reversal = book.entries.find((entry) => entry.type === 'void' && entry.targetId === originalId);
-      history.push(`<li>${escapeHtml(original.date)} · ${escapeHtml(original.party)} · ${amount(original.amountCents)} · ${escapeHtml(original.projectName || 'Unassigned')}${original.description ? ` · ${escapeHtml(original.description)}` : ''}${reversal ? ` · ${escapeHtml(reversal.description)} · ${escapeHtml(reversal.party || 'Unknown account')} · ${escapeHtml(formatActivityDate(reversal.createdAt))}` : ''}</li>`);
+      history.push(`<li>${escapeHtml(original.date)} · ${escapeHtml(original.party)}${original.billNumber ? ` · Bill ${escapeHtml(original.billNumber)}` : ''} · ${amount(original.amountCents)} · ${escapeHtml(original.projectName || 'Unassigned')}${original.description ? ` · ${escapeHtml(original.description)}` : ''}${reversal ? ` · ${escapeHtml(reversal.description)} · ${escapeHtml(reversal.party || 'Unknown account')} · ${escapeHtml(formatActivityDate(reversal.createdAt))}` : ''}</li>`);
       current = original;
     }
     return history.length ? `<details><summary>Correction history (${history.length})</summary><ul>${history.join('')}</ul></details>` : '';
@@ -9439,6 +9456,7 @@ function renderVendorBillsTable(book, data) {
     const open = bookkeepingPayBillId === bill.id;
     return `<tr${open ? ' class="record-open"' : ''}><td data-mobile-label="Bill date">${escapeHtml(bill.date)}</td>
       <td data-mobile-label="Vendor"><strong>${escapeHtml(bill.party)}</strong>${bill.description ? `<div class="field-help">${escapeHtml(bill.description)}</div>` : ''}${billHistory(bill)}</td>
+      <td data-mobile-label="Bill no.">${bill.billNumber ? escapeHtml(bill.billNumber) : '—'}</td>
       <td data-mobile-label="Project">${escapeHtml(bill.projectName || 'Unassigned (legacy bill)')}</td>
       <td data-mobile-label="Bill amount" class="record-money"><strong>${amount(bill.amountCents)}</strong></td>
       <td data-mobile-label="Paid" class="record-money">${amount(bill.paidCents)}</td>
@@ -9450,13 +9468,13 @@ function renderVendorBillsTable(book, data) {
   return `<div class="stat-grid">${[['Total billed', total('amountCents')], ['Paid to vendors', total('paidCents')], ['Total vendor bills pending', total('dueCents')]].map(([label, cents]) =>
     `<article class="stat-card"><div><div class="stat-label">${label}</div><div class="stat-value">${amount(cents)}</div></div></article>`).join('')}</div>
     <section class="section-card"><div class="section-card-heading"><div><h2>Vendor bills · Total pending <strong class="record-due">${amount(total('dueCents'))}</strong></h2><p>Each row is one bill. Use <strong>Record payment</strong> when you pay the vendor; <strong>Reverse bill</strong> only cancels a bill entered by mistake.</p></div></div><div class="section-card-body">
-    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Project</th><th class="record-money">Bill amount</th><th class="record-money">Paid</th><th class="record-money">Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+    <div class="report-table-wrap"><table class="project-invoice-table mobile-record-table record-table"><thead><tr><th>Bill date</th><th>Vendor</th><th>Bill no.</th><th>Project</th><th class="record-money">Bill amount</th><th class="record-money">Paid</th><th class="record-money">Due</th><th>Status</th>${canEdit ? '<th></th>' : ''}</tr></thead>
     <tbody>${rows || `<tr><td colspan="${columns}">No vendor bills yet. Add the first bill above.</td></tr>`}</tbody>
-    ${bills.length ? `<tfoot><tr class="record-total-row"><td colspan="3"><strong>Total (${bills.length} bill${bills.length === 1 ? '' : 's'})</strong></td>
+    ${bills.length ? `<tfoot><tr class="record-total-row"><td colspan="4"><strong>Total (${bills.length} bill${bills.length === 1 ? '' : 's'})</strong></td>
       <td data-mobile-label="Bill amount" class="record-money"><strong>${amount(total('amountCents'))}</strong></td>
       <td data-mobile-label="Paid" class="record-money"><strong>${amount(total('paidCents'))}</strong></td>
       <td data-mobile-label="Total pending" class="record-money record-due"><strong>${amount(total('dueCents'))}</strong></td>
-      <td colspan="${columns - 6}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
+      <td colspan="${columns - 7}"></td></tr></tfoot>` : ''}</table></div></div></section>`;
 }
 
 // ---- WhatsApp payment inbox ----
@@ -10191,7 +10209,7 @@ function renderPaymentInbox(book, data) {
     if (kind === 'paid') {
       const bills = data.billRows.filter((bill) => bill.dueCents > 0 && bill.vendorId && bill.projectId && (!draft.vendorId || bill.vendorId === draft.vendorId));
       specific = field('Vendor bill', `<select class="form-control" name="billId" required>${options(bills.map((bill) =>
-        [bill.id, `${bill.party} · ${bill.projectName || 'No project'} · ${bill.date} · due ${amount(bill.dueCents)}`]), draft.billId, 'bill')}</select>`);
+        [bill.id, `${bill.party}${bill.billNumber ? ` · ${bill.billNumber}` : ''} · ${bill.projectName || 'No project'} · ${bill.date} · due ${amount(bill.dueCents)}`]), draft.billId, 'bill')}</select>`);
     } else if (kind === 'exp') {
       const ledgers = normalizeExpenseCategories(state.settings.expenseCategories).filter((item) => item.active && item.type === 'expense');
       specific = field('Expense ledger account', `<select class="form-control" name="ledgerAccountId" required>${options(ledgers.map((item) => [item.id, item.name]), draft.ledgerAccountId, 'account')}</select>`)
@@ -10527,6 +10545,7 @@ function renderBookkeeping() {
   } else if (bookkeepingTab === 'vendors') {
     content = `${renderExpenseGuide('vendor')}${hasPermission('accounting.edit') ? `<section class="section-card"><div class="section-card-heading"><div><h2>Add vendor bill</h2><p>Enter a bill when a vendor invoices you. It is added to the list below as money you owe; pay it from that row.</p></div></div><div class="section-card-body"><form data-bookkeeping-form="bill"><div class="form-grid form-grid-three">
       <label class="field-group"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${localDateString()}" required></label>
+      <label class="field-group"><span class="field-label">Bill number (optional)</span><input class="form-control" name="billNumber" maxlength="80" placeholder="Vendor bill / invoice no."></label>
       ${bookkeepingVendorProjectFields()}
       <div class="field-group"><span class="field-label">Old dues</span><label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label></div>
       <label class="field-group"><span class="field-label">Bill amount (${escapeHtml(book.currency)})</span><input class="form-control" type="number" name="amount" min="0.01" max="1000000000" step="0.01" required></label>
@@ -11011,7 +11030,7 @@ function addSampleBookkeeping(sample) {
   if (!project) throw new Error('The sample vendor bill requires a sample project.');
   const projectLink = { projectId: project.id, projectName: project.name };
   const bill = create('bill', { vendorId: sample.ledgerVendors[0].id, ...projectLink, party: 'Sample Vendor',
-    description: 'Fictional cabinet materials', amountCents: 1500000 });
+    billNumber: 'SAMPLE-BILL-001', description: 'Fictional cabinet materials', amountCents: 1500000 });
   const allocations = sample.invoices.filter((invoice) => invoice.snapshot.companyDetails.currency === sample.settings.currency)
     .flatMap((invoice) => invoice.payments.map((payment) => create('allocation', {
       accountId: 'bank1', invoiceId: invoice.id, paymentId: payment.id
@@ -11147,8 +11166,10 @@ function makeSampleBooks(data, today = localDateString()) {
   ledger('opening-liability', 'loans', opening, { description: 'Fictional opening loan', amountCents: 300000,
     sourceId: `opening-liability:${ledgers.get('loans').id}` });
   ledger('opening-asset', 'sample-book-computers', opening, { description: 'Fictional opening asset', amountCents: 100000, lifeMonths: 12 });
+  let sampleBillSeq = 1;
   const bill = (vendorIndex, link, date, amountCents, description) =>
-    add('bill', date, { vendorId: vendor(vendorIndex).id, ...link, party: vendor(vendorIndex).name, description, amountCents });
+    add('bill', date, { vendorId: vendor(vendorIndex).id, ...link, party: vendor(vendorIndex).name,
+      billNumber: `SAMPLE-BILL-${String(sampleBillSeq++).padStart(3, '0')}`, description, amountCents });
   const pay = (target, offset, accountId, amountCents, description) => add('vendor-payment', offset, { vendorId: target.vendorId,
     projectId: target.projectId, projectName: target.projectName, accountId, billId: target.id, party: target.party, description, amountCents });
   const currency = data.bookkeeping?.currency || data.settings.currency;
@@ -11676,6 +11697,7 @@ function renderPhoneQuickForm(kind, selectedId = '') {
       + phoneField('Project', `<select class="form-control" name="projectId" required><option value="">Choose project</option>${options(state.projects)}</select>`)
       + `<label class="field-group phone-field"><span class="field-label">Bill date</span><input class="form-control" type="date" name="date" value="${today}" required></label>`,
       `<label class="package-share-tax"><input type="checkbox" name="oldDues" data-old-dues-toggle><span>Old project dues (no project needed)</span></label>
+      <label class="field-group"><span class="field-label">Bill number</span><input class="form-control" name="billNumber" maxlength="80" placeholder="Optional bill / invoice no."></label>
       <label class="field-group"><span class="field-label">Note</span><input class="form-control" name="description" maxlength="500"></label>`);
   }
   if (kind === 'payment') {
@@ -20184,7 +20206,7 @@ function handleAction(button) {
     bulkExpenseOpen = true;
     showView('bookkeeping', { syncDrive: false });
     if (firstAddedId && typeof CSS !== 'undefined' && CSS.escape) {
-      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(firstAddedId)}"] [data-book-combo-input], [data-bulk-expense-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
     }
     return;
   }
@@ -20222,7 +20244,8 @@ function handleAction(button) {
     bulkExpenseOpen = true;
     showView('bookkeeping', { syncDrive: false });
     if (typeof CSS !== 'undefined' && CSS.escape) {
-      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(targetRow.id)}"] input[name="amount"]`)?.focus?.();
+      const selector = !String(targetRow.amount || '').trim() ? 'input[name="amount"]' : 'select[name="accountId"]';
+      document.querySelector?.(`[data-bulk-expense-row="${CSS.escape(targetRow.id)}"] ${selector}`)?.focus?.();
     }
     return;
   }
@@ -20321,7 +20344,7 @@ function handleAction(button) {
     customerPaymentOpen = true;
     showView('bookkeeping', { syncDrive: false });
     if (firstAddedId && typeof CSS !== 'undefined' && CSS.escape) {
-      document.querySelector?.(`[data-customer-payment-row="${CSS.escape(firstAddedId)}"] [data-book-combo-input], [data-customer-payment-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
+      document.querySelector?.(`[data-customer-payment-row="${CSS.escape(firstAddedId)}"] input[name="amount"]`)?.focus?.();
     }
     return;
   }
