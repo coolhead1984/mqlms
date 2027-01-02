@@ -6109,53 +6109,27 @@ function renderExpenseGuide(mode = 'expense') {
   const projectLedgerCount = projectBranches.reduce((sum, branch) => sum + branch.items.length, 0);
   const generalLedgerCount = generalBranches.reduce((sum, branch) => sum + branch.items.length, 0);
 
-  const renderLeafList = (items) => items.length
-    ? `<ul>${items.map((account) => `<li>
-        <div class="expense-org-card is-ledger">
-          <div class="expense-org-card-title">${escapeHtml(account.name)}</div>
-          ${guide.examples[account.id] ? `<div class="expense-org-card-bullet">› ${escapeHtml(guide.examples[account.id])}</div>` : ''}
-        </div>
-      </li>`).join('')}</ul>`
-    : `<ul><li><div class="expense-org-card is-empty"><div class="expense-org-card-title">No active ledgers</div><div class="expense-org-card-bullet">› Assign in Settings</div></div></li></ul>`;
-
-  const renderHeaderList = (branches, emptyTitle) => branches.length
-    ? `<ul>${branches.map((branch) => `<li>
-        <div class="expense-org-card is-header">
-          <div class="expense-org-card-title">${escapeHtml(branch.headerName)}</div>
-          <div class="expense-org-card-bullet">› ${branch.isUnassigned ? 'Unassigned header · No project' : `${branch.items.length} ${branch.items.length === 1 ? 'ledger' : 'ledgers'} · ${branch.projectRule}`}</div>
-        </div>
-        ${renderLeafList(branch.items)}
-      </li>`).join('')}</ul>`
-    : `<ul><li><div class="expense-org-card is-empty"><div class="expense-org-card-title">${escapeHtml(emptyTitle)}</div><div class="expense-org-card-bullet">› Add in Settings › Ledger accounts</div></div></li></ul>`;
+  const renderRuleSection = (variant, heading, subtitle, branches, ledgerCount, emptyTitle) => `<section class="expense-guide-rule ${variant}">
+      <header class="expense-guide-rule-head">
+        <div class="expense-guide-rule-title"><strong>${heading}</strong><span>${subtitle}</span></div>
+        <span class="expense-guide-rule-count">${branches.length} ${branches.length === 1 ? 'header' : 'headers'} · ${ledgerCount} ${ledgerCount === 1 ? 'ledger' : 'ledgers'}</span>
+      </header>
+      <div class="expense-guide-headers">${branches.length ? branches.map((branch) => `<div class="expense-guide-header-group">
+          <div class="expense-guide-header-label"><strong>${branch.isUnassigned ? 'Unassigned header · No project' : escapeHtml(branch.headerName)}</strong><span>${branch.items.length} ${branch.items.length === 1 ? 'ledger' : 'ledgers'}${branch.isUnassigned ? '' : ` · ${branch.projectRule}`}</span></div>
+          <div class="expense-guide-ledgers">${branch.items.length ? branch.items.map((account) => `<div class="expense-guide-ledger"><strong>${escapeHtml(account.name)}</strong>${guide.examples[account.id] ? `<span>· ${escapeHtml(guide.examples[account.id])}</span>` : ''}</div>`).join('') : '<span class="expense-guide-empty">No active ledgers · Assign in Settings</span>'}</div>
+        </div>`).join('') : `<div class="expense-guide-empty-box"><strong>${escapeHtml(emptyTitle)}</strong><span>Add in Settings › Ledger accounts</span></div>`}</div>
+    </section>`;
 
   const treeMarkup = accounts.length || activeHeads.length
-    ? `<div class="expense-org-scroll" role="region" aria-label="Expense account hierarchy tree">
-        <ul class="expense-org-tree">
-          <li>
-            <div class="expense-org-card is-root">
-              <div class="expense-org-card-title">Expense accounts</div>
-              <div class="expense-org-card-bullet">› ${accounts.length} active ${accounts.length === 1 ? 'ledger' : 'ledgers'}</div>
-            </div>
-            <ul>
-              <li>
-                <div class="expense-org-card is-rule">
-                  <div class="expense-org-card-title">Project required</div>
-                  <div class="expense-org-card-bullet">› Select project when booking</div>
-                  <div class="expense-org-card-bullet">› ${projectBranches.length} ${projectBranches.length === 1 ? 'header' : 'headers'} · ${projectLedgerCount} ${projectLedgerCount === 1 ? 'ledger' : 'ledgers'}</div>
-                </div>
-                ${renderHeaderList(projectBranches, 'No project headers yet')}
-              </li>
-              <li>
-                <div class="expense-org-card is-rule">
-                  <div class="expense-org-card-title">Project not required</div>
-                  <div class="expense-org-card-bullet">› General &amp; office expenses</div>
-                  <div class="expense-org-card-bullet">› ${generalBranches.length} ${generalBranches.length === 1 ? 'header' : 'headers'} · ${generalLedgerCount} ${generalLedgerCount === 1 ? 'ledger' : 'ledgers'}</div>
-                </div>
-                ${renderHeaderList(generalBranches, 'No general headers yet')}
-              </li>
-            </ul>
-          </li>
-        </ul>
+    ? `<div class="expense-guide-map" role="region" aria-label="Expense account hierarchy">
+        <div class="expense-guide-map-head">
+          <span class="expense-guide-root-badge">Expense accounts</span>
+          <span class="expense-guide-root-meta">${accounts.length} active ${accounts.length === 1 ? 'ledger' : 'ledgers'} · ${allBranches.length} ${allBranches.length === 1 ? 'header' : 'headers'}</span>
+        </div>
+        <div class="expense-guide-rules">
+          ${renderRuleSection('is-project', 'Project required', 'Select project when booking', projectBranches, projectLedgerCount, 'No project headers yet')}
+          ${renderRuleSection('is-general', 'Project not required', 'General &amp; office expenses', generalBranches, generalLedgerCount, 'No general headers yet')}
+        </div>
       </div>`
     : '<p class="field-help">No active expense accounts. Ask an Admin to add them in Settings.</p>';
 
