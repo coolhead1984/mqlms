@@ -424,7 +424,7 @@ test('expense guide reflects active ledgers and saves configurable, escaped exam
   assert.equal(result.guide.accent,'blue');
   assert.equal(result.guide.examples[result.account.id],'Example <material>');
   assert.match(result.entry,/expense-guide-blue/);
-  assert.match(result.entry,/class="expense-guide-lines"[\s\S]*<strong>Vendor bill:<\/strong>[\s\S]*<strong>Expense already paid:<\/strong>[\s\S]*class="expense-guide-tree"/);
+  assert.match(result.entry,/class="expense-guide-lines"[\s\S]*<strong>Vendor bill:<\/strong>[\s\S]*<strong>Expense already paid:<\/strong>[\s\S]*class="expense-org-tree"[\s\S]*Project required[\s\S]*Project not required/);
   assert.doesNotMatch(result.entry,/expense-guide-flow|expense-guide-choice/);
   assert.ok(result.entry.includes(result.account.name));
   assert.match(result.entry,/Example &lt;material&gt;/);

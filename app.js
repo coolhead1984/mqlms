@@ -5052,7 +5052,7 @@ document.addEventListener('pointerleave', (event) => {
 }, true);
 
 // Feature and use-case descriptions are moved behind an (i) icon next to their heading or field label.
-const INFO_TIP_SKIP = 'table, summary, button, .info-tip, .dashboard-help, .report-notice, .stat-card, .quotation-paper, .project-invoice-paper, .preview-column, [contenteditable], [role="status"], [role="alert"], [aria-live]';
+const INFO_TIP_SKIP = 'table, summary, button, .info-tip, .dashboard-help, .expense-guide, .report-notice, .stat-card, .quotation-paper, .project-invoice-paper, .preview-column, [contenteditable], [role="status"], [role="alert"], [aria-live]';
 
 function isDescription(element) {
   if (element.hidden || element.parentElement?.closest(INFO_TIP_SKIP) || (element.matches(INFO_TIP_SKIP) && !element.matches('[data-description]'))
@@ -6052,48 +6052,118 @@ function renderExpenseCategorySettings() {
 function renderExpenseGuide(mode = 'expense') {
   const guide = normalizeExpenseGuide(state.settings.expenseGuide);
   const allHeads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const activeHeads = allHeads.filter((head) => head.active);
   const heads = new Map(allHeads.map((head) => [head.id, head]));
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories)
     .filter((entry) => entry.active && entry.type === 'expense')
     .sort((a, b) => a.name.localeCompare(b.name));
   const title = mode === 'vendor' ? 'Vendor bill or expense?' : guide.title;
 
-  const grouped = new Map();
+  const byHeader = new Map(activeHeads.map((head) => [head.id, {
+    id: head.id,
+    isUnassigned: false,
+    headerName: head.name,
+    requiresProject: !head.general,
+    projectRule: !head.general ? 'Project required' : 'No project',
+    items: []
+  }]));
   for (const account of accounts) {
     const head = heads.get(account.expenseSubheadId);
-    const key = head ? head.id : '__unassigned__';
-    if (!grouped.has(key)) {
-      grouped.set(key, {
-        isUnassigned: !head,
-        headerName: head ? head.name : 'Unassigned header',
-        projectRule: ledgerProjectRule('expense', account, allHeads) === 'required' ? 'Project required' : 'No project',
-        items: []
-      });
+    if (head && byHeader.has(head.id)) {
+      byHeader.get(head.id).items.push(account);
+    } else if (head) {
+      const requiresProject = !head.general;
+      if (!byHeader.has(head.id)) {
+        byHeader.set(head.id, {
+          id: head.id,
+          isUnassigned: false,
+          headerName: head.name,
+          requiresProject,
+          projectRule: requiresProject ? 'Project required' : 'No project',
+          items: []
+        });
+      }
+      byHeader.get(head.id).items.push(account);
+    } else {
+      if (!byHeader.has('__unassigned__')) {
+        byHeader.set('__unassigned__', {
+          id: '__unassigned__',
+          isUnassigned: true,
+          headerName: 'Unassigned header',
+          requiresProject: false,
+          projectRule: 'No project',
+          items: []
+        });
+      }
+      byHeader.get('__unassigned__').items.push(account);
     }
-    grouped.get(key).items.push(account);
   }
-  const branches = [...grouped.values()].sort((a, b) => {
+
+  const sortBranches = (list) => list.sort((a, b) => {
     if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
     return a.headerName.localeCompare(b.headerName);
   });
+  const allBranches = [...byHeader.values()];
+  const projectBranches = sortBranches(allBranches.filter((branch) => branch.requiresProject));
+  const generalBranches = sortBranches(allBranches.filter((branch) => !branch.requiresProject));
+  const projectLedgerCount = projectBranches.reduce((sum, branch) => sum + branch.items.length, 0);
+  const generalLedgerCount = generalBranches.reduce((sum, branch) => sum + branch.items.length, 0);
 
-  const treeMarkup = branches.length
-    ? `<div class="expense-guide-tree-wrap">
-        <div class="expense-guide-tree-root">Available expense accounts</div>
-        <ul class="expense-guide-tree">${branches.map((branch) => `<li class="expense-guide-branch">
-          <div class="expense-guide-branch-head">${escapeHtml(branch.headerName)} · ${branch.projectRule}</div>
-          <ul class="expense-guide-leaves">${branch.items.map((account) => `<li class="expense-guide-leaf">
-            <strong>${escapeHtml(account.name)}</strong>${guide.examples[account.id] ? `<span class="expense-guide-example"> — ${escapeHtml(guide.examples[account.id])}</span>` : ''}
-          </li>`).join('')}</ul>
-        </li>`).join('')}</ul>
+  const renderLeafList = (items) => items.length
+    ? `<ul>${items.map((account) => `<li>
+        <div class="expense-org-card is-ledger">
+          <div class="expense-org-card-title">${escapeHtml(account.name)}</div>
+          ${guide.examples[account.id] ? `<div class="expense-org-card-bullet">› ${escapeHtml(guide.examples[account.id])}</div>` : ''}
+        </div>
+      </li>`).join('')}</ul>`
+    : `<ul><li><div class="expense-org-card is-empty"><div class="expense-org-card-title">No active ledgers</div><div class="expense-org-card-bullet">› Assign in Settings</div></div></li></ul>`;
+
+  const renderHeaderList = (branches, emptyTitle) => branches.length
+    ? `<ul>${branches.map((branch) => `<li>
+        <div class="expense-org-card is-header">
+          <div class="expense-org-card-title">${escapeHtml(branch.headerName)}</div>
+          <div class="expense-org-card-bullet">› ${branch.isUnassigned ? 'Unassigned header · No project' : `${branch.items.length} ${branch.items.length === 1 ? 'ledger' : 'ledgers'} · ${branch.projectRule}`}</div>
+        </div>
+        ${renderLeafList(branch.items)}
+      </li>`).join('')}</ul>`
+    : `<ul><li><div class="expense-org-card is-empty"><div class="expense-org-card-title">${escapeHtml(emptyTitle)}</div><div class="expense-org-card-bullet">› Add in Settings › Ledger accounts</div></div></li></ul>`;
+
+  const treeMarkup = accounts.length || activeHeads.length
+    ? `<div class="expense-org-scroll" role="region" aria-label="Expense account hierarchy tree">
+        <ul class="expense-org-tree">
+          <li>
+            <div class="expense-org-card is-root">
+              <div class="expense-org-card-title">Expense accounts</div>
+              <div class="expense-org-card-bullet">› ${accounts.length} active ${accounts.length === 1 ? 'ledger' : 'ledgers'}</div>
+            </div>
+            <ul>
+              <li>
+                <div class="expense-org-card is-rule">
+                  <div class="expense-org-card-title">Project required</div>
+                  <div class="expense-org-card-bullet">› Select project when booking</div>
+                  <div class="expense-org-card-bullet">› ${projectBranches.length} ${projectBranches.length === 1 ? 'header' : 'headers'} · ${projectLedgerCount} ${projectLedgerCount === 1 ? 'ledger' : 'ledgers'}</div>
+                </div>
+                ${renderHeaderList(projectBranches, 'No project headers yet')}
+              </li>
+              <li>
+                <div class="expense-org-card is-rule">
+                  <div class="expense-org-card-title">Project not required</div>
+                  <div class="expense-org-card-bullet">› General &amp; office expenses</div>
+                  <div class="expense-org-card-bullet">› ${generalBranches.length} ${generalBranches.length === 1 ? 'header' : 'headers'} · ${generalLedgerCount} ${generalLedgerCount === 1 ? 'ledger' : 'ledgers'}</div>
+                </div>
+                ${renderHeaderList(generalBranches, 'No general headers yet')}
+              </li>
+            </ul>
+          </li>
+        </ul>
       </div>`
     : '<p class="field-help">No active expense accounts. Ask an Admin to add them in Settings.</p>';
 
   return `<details class="expense-guide expense-guide-${guide.accent}"><summary>${escapeHtml(title)} · Open visual guide</summary>
     <div class="expense-guide-body">
       <div class="expense-guide-lines">
-        <p><strong>Vendor bill:</strong> ${escapeHtml(guide.vendorNote)}</p>
-        <p><strong>Expense already paid:</strong> Choose an expense account below and the account used to pay.</p>
+        <div><strong>Vendor bill:</strong> ${escapeHtml(guide.vendorNote)}</div>
+        <div><strong>Expense already paid:</strong> Choose an expense account below and the account used to pay.</div>
       </div>
       ${treeMarkup}
     </div></details>`;
