@@ -8544,7 +8544,7 @@ function makeCustomerPaymentRow(book, defaults = {}) {
 function ensureCustomerPaymentRows(book, projects = []) {
   const validProjectIds = new Set(projects.map((project) => project.id));
   if (!customerPaymentRows.length) {
-    customerPaymentRows = [makeCustomerPaymentRow(book), makeCustomerPaymentRow(book), makeCustomerPaymentRow(book)];
+    customerPaymentRows = [makeCustomerPaymentRow(book)];
     return customerPaymentRows;
   }
   customerPaymentRows = customerPaymentRows.map((row) => {
@@ -8805,7 +8805,7 @@ async function saveBookkeepingCustomerPayment(form) {
 
   if (saved && (domRows.length || customerPaymentRows.length)) {
     customerPaymentRows = state.bookkeeping
-      ? [makeCustomerPaymentRow(state.bookkeeping), makeCustomerPaymentRow(state.bookkeeping), makeCustomerPaymentRow(state.bookkeeping)]
+      ? [makeCustomerPaymentRow(state.bookkeeping)]
       : [];
     activeCustomerPaymentRowId = customerPaymentRows[0]?.id || '';
     if (domRows.length) showView('bookkeeping', { syncDrive: false });
@@ -20282,7 +20282,7 @@ function handleAction(button) {
   if (action === 'customer-payment-clear') {
     const book = normalizeBookkeeping(state.bookkeeping);
     if (!book) return;
-    customerPaymentRows = [makeCustomerPaymentRow(book), makeCustomerPaymentRow(book), makeCustomerPaymentRow(book)];
+    customerPaymentRows = [makeCustomerPaymentRow(book)];
     activeCustomerPaymentRowId = customerPaymentRows[0]?.id || '';
     customerPaymentOpen = true;
     return showView('bookkeeping', { syncDrive: false });

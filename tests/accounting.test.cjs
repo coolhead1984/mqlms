@@ -4012,6 +4012,7 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
 
     customerPaymentRows = [];
     const cpHtml = bookkeepingCustomerPaymentForm(state.bookkeeping);
+    const defaultRowCount = customerPaymentRows.length;
     const hasWorkspace = cpHtml.includes('class="bulk-expense-workspace"')
       && cpHtml.includes('data-customer-payment-rows')
       && cpHtml.includes('data-customer-payment-sidebar')
@@ -4073,6 +4074,7 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
     const afterData = bookkeepingData(state, period, '2025-01-31');
 
     return JSON.stringify({
+      defaultRowCount,
       hasWorkspace,
       hasFrequent,
       buttonsAtBottom: rowsIndex > 0 && toolbarIndex > rowsIndex && submitIndex > toolbarIndex,
@@ -4089,17 +4091,18 @@ test('Customer payment matches Expenses voucher workspace layout without Frequen
       cashDelta: afterData.balances.get('cash') - beforeData.balances.get('cash'),
       collectionsDelta: afterData.collectionsCents - beforeData.collectionsCents,
       ownerWithdrawalDelta: afterData.ownerWithdrawalCents - beforeData.ownerWithdrawalCents,
-      resetDraftBlank: customerPaymentRows.length === 3 && customerPaymentRows.every((r) => !r.amount)
+      resetDraftBlank: customerPaymentRows.length === 1 && !customerPaymentRows[0].amount
     });
   })()`, context));
 
+  assert.equal(result.defaultRowCount, 1);
   assert.equal(result.hasWorkspace, true);
   assert.equal(result.hasFrequent, false);
   assert.equal(result.buttonsAtBottom, true);
-  assert.equal(result.afterAddFive, 8);
+  assert.equal(result.afterAddFive, 6);
   assert.equal(result.copiedAmount, '500');
-  assert.equal(result.afterRemove, 8);
-  assert.equal(result.afterClear, 3);
+  assert.equal(result.afterRemove, 6);
+  assert.equal(result.afterClear, 1);
   assert.equal(result.ownerSynced, true);
   assert.match(result.livePreviewHtml, /3 payments<\/strong> · Total <strong>\+₹800\.50/);
   assert.match(result.livePreviewHtml, /\+₹450\.00/);
