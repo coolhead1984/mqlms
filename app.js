@@ -6051,21 +6051,51 @@ function renderExpenseCategorySettings() {
 
 function renderExpenseGuide(mode = 'expense') {
   const guide = normalizeExpenseGuide(state.settings.expenseGuide);
-  const heads = new Map(normalizeExpenseSubheads(state.settings.expenseSubheads).map((head) => [head.id, head]));
+  const allHeads = normalizeExpenseSubheads(state.settings.expenseSubheads);
+  const heads = new Map(allHeads.map((head) => [head.id, head]));
   const accounts = normalizeExpenseCategories(state.settings.expenseCategories)
     .filter((entry) => entry.active && entry.type === 'expense')
     .sort((a, b) => a.name.localeCompare(b.name));
   const title = mode === 'vendor' ? 'Vendor bill or expense?' : guide.title;
-  return `<details class="expense-guide expense-guide-${guide.accent}"><summary>${escapeHtml(title)} · Open visual guide</summary>
-    <div class="expense-guide-flow">
-      <div class="expense-guide-choice"><strong>Vendor bill</strong><span>${escapeHtml(guide.vendorNote)}</span></div>
-      <div class="expense-guide-choice"><strong>Expense already paid</strong><span>Choose an expense account below and the account used to pay.</span></div>
-      <div class="expense-guide-accounts"><strong>Available expense accounts</strong>${accounts.length ? accounts.map((account) => {
+
+  const grouped = new Map();
+  for (const account of accounts) {
     const head = heads.get(account.expenseSubheadId);
-    return `<div class="expense-guide-account"><strong>${escapeHtml(account.name)}</strong>
-      <span>${escapeHtml(head?.name || 'Unassigned header')} · ${ledgerProjectRule('expense', account, [...heads.values()]) === 'required' ? 'Project required' : 'No project'}</span>
-      ${guide.examples[account.id] ? `<span>${escapeHtml(guide.examples[account.id])}</span>` : ''}</div>`;
-  }).join('') : '<span>No active expense accounts. Ask an Admin to add them in Settings.</span>'}</div>
+    const key = head ? head.id : '__unassigned__';
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        isUnassigned: !head,
+        headerName: head ? head.name : 'Unassigned header',
+        projectRule: ledgerProjectRule('expense', account, allHeads) === 'required' ? 'Project required' : 'No project',
+        items: []
+      });
+    }
+    grouped.get(key).items.push(account);
+  }
+  const branches = [...grouped.values()].sort((a, b) => {
+    if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+    return a.headerName.localeCompare(b.headerName);
+  });
+
+  const treeMarkup = branches.length
+    ? `<div class="expense-guide-tree-wrap">
+        <div class="expense-guide-tree-root">Available expense accounts</div>
+        <ul class="expense-guide-tree">${branches.map((branch) => `<li class="expense-guide-branch">
+          <div class="expense-guide-branch-head">${escapeHtml(branch.headerName)} · ${branch.projectRule}</div>
+          <ul class="expense-guide-leaves">${branch.items.map((account) => `<li class="expense-guide-leaf">
+            <strong>${escapeHtml(account.name)}</strong>${guide.examples[account.id] ? `<span class="expense-guide-example"> — ${escapeHtml(guide.examples[account.id])}</span>` : ''}
+          </li>`).join('')}</ul>
+        </li>`).join('')}</ul>
+      </div>`
+    : '<p class="field-help">No active expense accounts. Ask an Admin to add them in Settings.</p>';
+
+  return `<details class="expense-guide expense-guide-${guide.accent}"><summary>${escapeHtml(title)} · Open visual guide</summary>
+    <div class="expense-guide-body">
+      <div class="expense-guide-lines">
+        <p><strong>Vendor bill:</strong> ${escapeHtml(guide.vendorNote)}</p>
+        <p><strong>Expense already paid:</strong> Choose an expense account below and the account used to pay.</p>
+      </div>
+      ${treeMarkup}
     </div></details>`;
 }
 

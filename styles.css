@@ -10580,14 +10580,47 @@ td > span.field-help,
 /* Shared record list style (vendor bills, assets, bookkeeping entries, collections, project payments). */
 .record-table .record-money { text-align: right; white-space: nowrap; }
 .record-table th.record-project-heading { color: var(--ink); background: #f7f4ee; }
-.expense-guide { --guide-accent: #a26d17; border: 1px solid var(--guide-accent); border-radius: 10px; margin: 12px 0; padding: 12px; }
+.expense-guide { --guide-accent: #a26d17; border: 1px solid var(--guide-accent); border-radius: 10px; margin: 12px 0; padding: 12px 14px; background: #fffdf9; }
 .expense-guide-green { --guide-accent: #34704d; }
 .expense-guide-blue { --guide-accent: #35678b; }
 .expense-guide > summary { color: var(--guide-accent); cursor: pointer; font-weight: 700; }
-.expense-guide-flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 12px; }
-.expense-guide-choice, .expense-guide-accounts, .expense-guide-account { display: grid; gap: 5px; align-content: start; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
-.expense-guide-choice > strong, .expense-guide-accounts > strong { color: var(--guide-accent); }
-.expense-guide-account span { font-size: 13px; }
+.expense-guide-body { display: grid; gap: 10px; margin-top: 10px; }
+.expense-guide-lines { display: grid; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line, #e4dccd); font-size: 13px; line-height: 1.45; }
+.expense-guide-lines p { margin: 0; color: #3d372c; }
+.expense-guide-lines strong { color: var(--guide-accent); }
+.expense-guide-tree-wrap { font-size: 13px; }
+.expense-guide-tree-root { font-weight: 700; color: var(--guide-accent); margin-bottom: 4px; }
+.expense-guide-tree,
+.expense-guide-leaves { list-style: none; margin: 0; padding: 0; }
+.expense-guide-tree { margin-left: 8px; }
+.expense-guide-branch,
+.expense-guide-leaf { position: relative; padding-left: 18px; }
+.expense-guide-branch { padding-top: 4px; }
+.expense-guide-leaf { padding-top: 3px; line-height: 1.4; color: #2f2a22; }
+.expense-guide-branch::before,
+.expense-guide-leaf::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid #cfc4ae;
+}
+.expense-guide-branch:last-child::before { bottom: auto; height: 14px; }
+.expense-guide-leaf:last-child::before { bottom: auto; height: 12px; }
+.expense-guide-branch::after,
+.expense-guide-leaf::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 12px;
+  border-top: 1.5px solid #cfc4ae;
+}
+.expense-guide-branch::after { top: 14px; }
+.expense-guide-leaf::after { top: 12px; }
+.expense-guide-branch-head { font-weight: 700; color: var(--guide-accent); line-height: 1.4; }
+.expense-guide-leaves { margin-left: 6px; padding-bottom: 2px; }
+.expense-guide-example { color: #6d6455; font-size: 12.5px; }
 .record-table .record-money strong { font-size: 13px; }
 .record-table .record-due strong { color: var(--red); }
 .record-table .record-in strong { color: var(--green); }
